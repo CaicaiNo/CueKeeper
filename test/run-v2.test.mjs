@@ -2503,6 +2503,36 @@ test('a point click finds the same-app window that holds a control under the poi
   assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [200, 200], 2]]);
 });
 
+test('a point click retries until the readable licence window appears', async t => {
+  const late = pointWindow('w-97', '安装器', {
+    role: 'button', name: '同意', ref: '@w97:e1', states: [], children: [],
+    bounds: { x: 180, y: 180, width: 120, height: 40 },
+  });
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [retitledWindow('w-98', '安装器', 'README.md')],
+    focused: 'w-98',
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  let injected = false;
+  world.desktop.snapshotWindow = async id => {
+    if (id === 'w-98') {
+      if (!injected) {
+        injected = true;
+        world.state.windows.push(late);
+      }
+      throw new Fault('ACTION_NOT_SUPPORTED', 'the old installer window is unreadable');
+    }
+    return real(id);
+  };
+  const report = await run(pointClickFlow([200, 200]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.actualWindowId, 'w-97');
+  assert.match(passed.message, /proven against button "同意"/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [200, 200], 2]]);
+});
+
 test('a recorded point does not guess when no window was activated', async t => {
   const { world, run } = finderWorld(t, {
     headed: true,

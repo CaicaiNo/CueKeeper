@@ -283,6 +283,7 @@ export class ScopeResolver {
         } else {
           const ordered = [...focused, ...visible.filter(window => window.isFocused !== true)];
           let proofError: unknown;
+          let unreadable = false;
           const proofed: WindowInfo[] = [];
           for (const candidate of ordered) {
             try {
@@ -293,6 +294,7 @@ export class ScopeResolver {
               if (error instanceof Fault &&
                   ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
                 proofError = error;
+                if (error.code === 'ACTION_NOT_SUPPORTED' || error.code === 'PERM_DENIED') unreadable = true;
                 continue;
               }
               // An ambiguous target in this window is not evidence to try a
@@ -316,7 +318,13 @@ export class ScopeResolver {
             fallbackProved = true;
             fallbackReason = 'focused';
           } else if (proofError instanceof Fault) {
-            throw new Fault(proofError.code, `${missing()}; ${proofError.message}`,
+            // An unreadable sibling is a transient condition: the Installer
+            // licence window can appear one read after the old windows were
+            // listed. Surface it as WINDOW_NOT_FOUND so the readiness proof
+            // keeps retrying instead of stopping on the driver's code.
+            const code = unreadable ? 'WINDOW_NOT_FOUND' : proofError.code;
+            throw new Fault(code,
+              `${missing()}; ${proofError.message}${unreadable ? '; some windows could not be read yet' : ''}`,
               proofError.dependency, proofError.reason);
           }
         }
@@ -347,8 +355,12 @@ export class ScopeResolver {
       try {
         await fallback(chosen);
       } catch (error) {
-        if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
-          throw new Fault(error.code, `${missing()}; ${error.message}`, error.dependency, error.reason);
+        if (error instanceof Fault &&
+            ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
+          const unreadable = error.code !== 'WINDOW_NOT_FOUND';
+          throw new Fault('WINDOW_NOT_FOUND',
+            `${missing()}; ${error.message}${unreadable ? '; the window could not be read yet' : ''}`,
+            error.dependency, error.reason);
         }
         throw error;
       }

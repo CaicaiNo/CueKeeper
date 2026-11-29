@@ -2008,6 +2008,7 @@ class StepRunner {
       let binding: WindowBinding;
       let snapshot: Snapshot;
       proofBox.tree = undefined;
+      try {
       if (gate && attempt === 0) {
         // The proof hands back the very snapshot the step dispatches from, so
         // the target it accepted is the target that is pressed.
@@ -2027,7 +2028,6 @@ class StepRunner {
           ? provenTree
           : await this.resolver.snapshot(binding);
       }
-      try {
         const outcome = await work(binding, snapshot);
         const notes: string[] = [];
         if (binding.rebound) {
@@ -2063,7 +2063,7 @@ class StepRunner {
         const note = notes.join('; ');
         return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
       } catch (error) {
-        const retryable = error instanceof Fault && error.code === 'NOT_FOUND';
+        const retryable = error instanceof Fault && ['NOT_FOUND', 'WINDOW_NOT_FOUND'].includes(error.code);
         if (!retryable || attempt === 3) throw error;
         lastError = error;
         await sleep(200);
@@ -2222,7 +2222,7 @@ class StepRunner {
         }
         return { binding, snapshot, point, notes };
       } catch (error) {
-        const retryable = error instanceof Fault && error.code === 'NOT_FOUND';
+        const retryable = error instanceof Fault && ['NOT_FOUND', 'WINDOW_NOT_FOUND'].includes(error.code);
         if (!retryable || attempt === 3) throw error;
         lastError = error;
         await sleep(200);
