@@ -10,7 +10,7 @@ import { writeNew } from './files.js';
 import {
   dryRunFlowV2, hashFlowV2, parseFlowV2, pointTargetSteps, screenHoverSteps, windowFallbackSteps,
 } from './flow-v2.js';
-import { Fault } from './locator.js';
+import { Fault, flatten } from './locator.js';
 import { pickCandidates } from './pick.js';
 
 // The MCP surface is deliberately about workflows, never raw input. An
@@ -402,16 +402,38 @@ async function inspectWindow(
       throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the requested one');
     }
     const all = pickCandidates(snapshot);
-    const candidates: McpCandidate[] = all.slice(0, limit).map(candidate => ({
-      role: candidate.role,
-      name: candidate.name,
-      ...(candidate.locator.identifier === undefined ? {} : { identifier: candidate.locator.identifier }),
-      path: candidate.path,
-      ...(candidate.bounds === undefined ? {} : { bounds: candidate.bounds }),
-      ...(candidate.point === undefined ? {} : { point: candidate.point }),
-      interactive: candidate.interactive,
-      locator: candidate.locator as unknown as Record<string, unknown>,
-    }));
+    /** Editable controls often omit AXValue from the tree dump but expose it on demand. */
+    const editableRoles = new Set(['textfield', 'textarea', 'textbox', 'combobox', 'searchfield']);
+    const nodesByRef = new Map(flatten(snapshot.tree)
+      .filter(entry => entry.node.ref !== undefined)
+      .map(entry => [entry.node.ref!, entry.node] as const));
+    const candidates: McpCandidate[] = [];
+    for (const candidate of all.slice(0, limit)) {
+      let value = candidate.value;
+      if (value === undefined && editableRoles.has(candidate.role.toLowerCase())) {
+        const node = nodesByRef.get(candidate.ref);
+        if (node) {
+          try {
+            const read = await desktop.property(node, 'value');
+            if (typeof read === 'string') value = read;
+          } catch {
+            // A value read is evidence, not a requirement; the locator remains usable.
+          }
+        }
+      }
+      candidates.push({
+        role: candidate.role,
+        name: candidate.name,
+        ...(value === undefined ? {} : { value }),
+        ...(candidate.text === undefined ? {} : { text: candidate.text }),
+        ...(candidate.locator.identifier === undefined ? {} : { identifier: candidate.locator.identifier }),
+        path: candidate.path,
+        ...(candidate.bounds === undefined ? {} : { bounds: candidate.bounds }),
+        ...(candidate.point === undefined ? {} : { point: candidate.point }),
+        interactive: candidate.interactive,
+        locator: candidate.locator as unknown as Record<string, unknown>,
+      });
+    }
     return {
       window: {
         ...target,

@@ -137,6 +137,36 @@ test('inspect_window returns locator-ready candidates from a live tree', async t
   });
 });
 
+test('inspect_window reads a text field value on demand', async t => {
+  const { options } = await state(t);
+  const snapshot = {
+    complete: true,
+    windowId: 'w-1',
+    window: { id: 'w-1', title: 'aTrust' },
+    tree: {
+      role: 'window', name: 'aTrust', bounds: { x: 0, y: 0, width: 800, height: 600 },
+      children: [{
+        role: 'textfield', name: '请输入地址', ref: '@w1:e1',
+        bounds: { x: 100, y: 100, width: 300, height: 30 }, states: [], children: [],
+      }],
+    },
+  };
+  const desktop = {
+    async listApps() { return [{ pid: 42, bundleId: 'com.electron.atrust', name: 'aTrust' }]; },
+    async listAllWindows() { return [{ id: 'w-1', title: 'aTrust', pid: 42 }]; },
+    async snapshotWindow() { return snapshot; },
+    async property(node, property) {
+      assert.equal(node.ref, '@w1:e1');
+      assert.equal(property, 'value');
+      return 'https://10.242.5.14';
+    },
+  };
+  const result = await callMcpTool('cuekeeper_inspect_window', {
+    windowId: 'w-1', limit: 5,
+  }, { ...options, withDesktop: async work => work(desktop) });
+  assert.equal(result.candidates[0].value, 'https://10.242.5.14');
+});
+
 test('list_windows filters by bundle id and never invents one from a pid', async t => {
   const { options } = await state(t);
   const desktop = {

@@ -56,7 +56,7 @@ Claude Desktop、Cursor 等支持 stdio MCP 的客户端，把命令指向安装
 | `cuekeeper_guide` | 先读这个：flow v2 结构、scope/locator 规则和示例 |
 | `cuekeeper_list_apps` | 已安装 App 的 bundle id、名称、路径 |
 | `cuekeeper_list_windows` | 当前可见窗口、标题、window id、焦点、所属 bundle id |
-| `cuekeeper_inspect_window` | 只读读取一扇窗口的 AX 树，返回可直接写入 flow 的 locator 候选 |
+| `cuekeeper_inspect_window` | 只读读取一扇窗口的 AX 树，返回可直接写入 flow 的 locator 候选；输入框同时返回当前 value |
 | `cuekeeper_list_flows` | 列出 `~/.cuekeeper` 下的录制和生成工作流 |
 | `cuekeeper_get_flow` | 读取一条 flow，用于克隆/改参数 |
 | `cuekeeper_create_flow` | 校验完整 flow 并写入新的运行目录 `~/.cuekeeper/generated/<name>/flow.json` |
