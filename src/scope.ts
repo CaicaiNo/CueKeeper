@@ -286,7 +286,8 @@ export class ScopeResolver {
                 : candidate.isFocused === true ? 'focused' : 'target';
               break;
             } catch (error) {
-              if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
+              if (error instanceof Fault &&
+                  ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
                 proofError = error;
                 continue;
               }

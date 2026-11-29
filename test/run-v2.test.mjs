@@ -1978,6 +1978,24 @@ test('a missing window names the windows the app does have', async t => {
   assert.match(blocked.message, /No window titled "git" belongs to com.apple.finder \(its windows: "下载", "桌面"\)/);
 });
 
+test('an unreadable same-titled window does not hide the readable one', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [gitWindow('w-98', 'README.md'), gitWindow('w-97', 'README.md')],
+    focused: 'w-97',
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  const attempted = [];
+  world.desktop.snapshotWindow = async id => {
+    attempted.push(id);
+    if (id === 'w-98') throw new Fault('ACTION_NOT_SUPPORTED', 'AX tree is unavailable');
+    return real(id);
+  };
+  const report = await run(gitClickFlow('README.md'));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
+  assert.ok(attempted.includes('w-98'), 'the unreadable window was tried before the readable target holder');
+});
+
 test('a same-titled window that is focused wins over an older duplicate', async t => {
   const { world, run } = finderWorld(t, {
     windows: [gitWindow('w-98', 'git'), gitWindow('w-97', 'git')],

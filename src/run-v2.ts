@@ -2308,6 +2308,8 @@ class StepRunner {
     }
     const holders: WindowInfo[] = [];
     const ambiguous: WindowInfo[] = [];
+    const unreadable: WindowInfo[] = [];
+    let unreadableFault: Fault | undefined;
     /** The tree each candidate was read from, handed back for the chosen one. */
     const reads = new Map<string, CandidateRead>();
     for (const candidate of candidates) {
@@ -2325,16 +2327,24 @@ class StepRunner {
         snapshot = await this.desktop.snapshotWindow(candidate.id);
         tookMs = performance.now() - started;
       } catch (error) {
-        // A tree that cannot be read right now leaves the window in contention.
-        // A caller under its own deadline retries a transient read; anything
-        // else is the driver's own failure and keeps its code.
-        if (!prove) return undefined;
+        // A tree that cannot be read right now leaves one window in
+        // contention. If another same-titled window can be read and holds the
+        // target, that readable tree is still evidence; an Installer sheet with
+        // unreadable siblings is the common case.
         const fault = toFault(error);
         onRead?.({
           phase: 'done', windowId: candidate.id, title: candidate.title,
           outcome: 'error', detail: fault.code,
         });
         ensureLive?.();
+        if (fault.code === 'ACTION_NOT_SUPPORTED' || fault.code === 'PERM_DENIED') {
+          unreadable.push(candidate);
+          unreadableFault = fault;
+          continue;
+        }
+        // A caller without its own proof keeps the ambiguity it would report;
+        // a readiness proof retries transient reads and keeps hard faults.
+        if (!prove) return undefined;
         if (!readinessTransientCodes.has(fault.code)) throw error;
         throw fault;
       }
@@ -2364,16 +2374,21 @@ class StepRunner {
       }
     }
     // A window the tree could not rule out may be the recorded one, so no
-    // candidate is chosen while one of them is ambiguous.
+    // candidate is chosen while one of them is ambiguous. An inaccessible
+    // sibling is different: it cannot rule the target in, but it also cannot
+    // invalidate a readable window that does.
     if (ambiguous.length) return undefined;
     if (holders.length === 0) {
       // No candidate holds the target yet. A caller under its own deadline
       // treats that as "not ready" and reads the windows again; a plain step
       // keeps the ambiguity it would otherwise report.
       if (!prove) return undefined;
+      const unread = unreadable.length
+        ? `; ${unreadable.length} window(s) could not be read (${unreadableFault?.code ?? 'UNREADABLE'})`
+        : '';
       throw new Fault('WINDOW_NOT_FOUND',
         `None of the ${candidates.length} windows titled "${candidates[0]?.title ?? ''}" ` +
-        'holds the recorded target yet');
+        `holds the recorded target yet${unread}`);
     }
     if (holders.length === 1) {
       return { window: holders[0], reason: 'target', read: reads.get(holders[0].id) };
