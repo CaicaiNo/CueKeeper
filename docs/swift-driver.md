@@ -152,9 +152,9 @@ dist/cuekeeper-driver（Swift）
 - [x] `native/driver/main.swift`：持久 JSON 循环；
 - [x] `version` / `list-windows` / `list-apps` / `list-displays`；
 - [x] `scripts/build-driver.sh`；
-- [ ] `src/desktop-swift.ts` 常驻客户端（只读命令）；
-- [ ] 对照 agent-desktop 的窗口/应用/显示器 JSON；
-- [ ] 性能门槛：热态 `list-windows` < 100 ms。
+- [x] `src/driver-client.ts` 常驻客户端（version / 窗口 / 应用 / 显示器 / snapshot 包装）；
+- [x] 对照 agent-desktop 的窗口/应用/显示器 JSON（协议测试）；
+- [x] 性能门槛：热态 `list-windows` < 100 ms。
 
 M0 实测（本机，Installer 有 6 个窗口）：
 
@@ -180,15 +180,20 @@ printf '%s\n' '{"id":1,"command":"version"}' '{"id":2,"command":"shutdown"}' | .
 
 ### M1：快照与元素操作
 
-- [ ] `snapshot`（普通窗口，输出兼容节点）；
-- [ ] ref 映射、`get`/`is`/`property`；
-- [ ] `click`/`focus`/`set-value`/`press`/`type`；
-- [ ] TextEdit / Finder / Safari 的 live smoke；
+- [x] `snapshot`（普通窗口，输出兼容节点）；
+- [x] ref 映射、`get`/`is`/`property`；
+- [x] `click`/`focus`/`set-value`/`press`/`type`；
+- [ ] TextEdit / Finder / Safari 的 live smoke（需要 App 宿主/TCC，见下）；
 - [ ] `npm test` 全绿（fake 驱动不变）。
+
+M1 代码在 `native/driver/Accessibility.swift`、`native/driver/Input.swift` 和
+`src/driver-client.ts`。从普通 shell 启动驱动时没有 Accessibility 授权，
+`snapshot` 会返回 `WINDOW_NOT_FOUND`；live 验证需要把驱动作为 App 子进程启动
+（M4 打包/宿主）或单独给驱动授权。
 
 ### M2：坐标与物理输入
 
-- [ ] `point-click`/`point-move`/`point-wheel`/`scroll`/`drag`；
+- [x] `point-click`/`point-move`/`point-wheel`/`scroll`/`drag`（协议已实现，待 live 验证）；
 - [ ] 双击/三击/右键；
 - [ ] hover 路径；
 - [ ] 剪贴板；

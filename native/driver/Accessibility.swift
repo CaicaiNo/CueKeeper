@@ -1,0 +1,427 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+// One persistent accessibility session. Refs are assigned per snapshot and
+// kept only for the latest tree; the engine re-reads a window before it
+// dispatches an input, so a stale ref is a bug rather than a fallback.
+
+func axAttribute(_ element: AXUIElement, _ name: String, timeout: Float = 1.5) -> CFTypeRef? {
+    AXUIElementSetMessagingTimeout(element, timeout)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+        return nil
+    }
+    return value
+}
+
+func axString(_ element: AXUIElement, _ name: String, timeout: Float = 1.5) -> String? {
+    guard let value = axAttribute(element, name, timeout: timeout) else { return nil }
+    if let string = value as? String { return string }
+    if let number = value as? NSNumber { return number.stringValue }
+    return nil
+}
+
+func axBool(_ element: AXUIElement, _ name: String, timeout: Float = 1.5) -> Bool? {
+    guard let value = axAttribute(element, name, timeout: timeout) else { return nil }
+    if let number = value as? NSNumber { return number.boolValue }
+    if let boolean = value as? Bool { return boolean }
+    return nil
+}
+
+func axElements(_ element: AXUIElement, _ name: String, timeout: Float = 1.5) -> [AXUIElement] {
+    guard let value = axAttribute(element, name, timeout: timeout),
+          CFGetTypeID(value) == CFArrayGetTypeID(),
+          let array = value as? [AXUIElement] else {
+        return []
+    }
+    return array
+}
+
+func axPoint(_ element: AXUIElement, _ name: String) -> CGPoint? {
+    guard let value = axAttribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else {
+        return nil
+    }
+    var point = CGPoint.zero
+    guard AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return nil }
+    return point
+}
+
+func axSize(_ element: AXUIElement, _ name: String) -> CGSize? {
+    guard let value = axAttribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else {
+        return nil
+    }
+    var size = CGSize.zero
+    guard AXValueGetValue(value as! AXValue, .cgSize, &size) else { return nil }
+    return size
+}
+
+func axActions(_ element: AXUIElement) -> [String] {
+    AXUIElementSetMessagingTimeout(element, 1.5)
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success,
+          let names = names as? [String] else {
+        return []
+    }
+    return names
+}
+
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+    let children = axElements(element, kAXChildrenAttribute as String)
+    if !children.isEmpty { return children }
+    // A few AppKit controls expose their content through AXContents instead of
+    // AXChildren. Only use it when AXChildren is empty, so nobody is visited
+    // twice.
+    return axElements(element, kAXContentsAttribute as String)
+}
+
+func normalizedRole(_ raw: String) -> String {
+    guard raw.hasPrefix("AX") else { return raw.lowercased() }
+    let name = String(raw.dropFirst(2))
+    switch name {
+    case "Button": return "button"
+    case "StaticText": return "statictext"
+    case "TextField": return "textfield"
+    case "TextArea": return "textarea"
+    case "ScrollArea": return "scrollarea"
+    case "Group": return "group"
+    case "Window": return "window"
+    case "Sheet": return "sheet"
+    case "Row": return "row"
+    case "Cell": return "cell"
+    case "Image": return "image"
+    case "CheckBox": return "checkbox"
+    case "RadioButton": return "radiobutton"
+    case "PopUpButton": return "pop up button"
+    case "Menu": return "menu"
+    case "MenuItem": return "menuitem"
+    case "MenuBar": return "menubar"
+    case "MenuBarItem": return "menubaritem"
+    case "Toolbar": return "toolbar"
+    case "TabGroup": return "tabgroup"
+    case "RadioGroup": return "radiogroup"
+    case "List": return "list"
+    case "Outline": return "outline"
+    case "Table": return "table"
+    case "WebArea": return "webarea"
+    case "Link": return "link"
+    case "Slider": return "slider"
+    case "ProgressIndicator": return "progressindicator"
+    case "ComboBox": return "combobox"
+    case "SplitGroup": return "splitgroup"
+    case "LayoutArea": return "layoutarea"
+    case "DisclosureTriangle": return "disclosure triangle"
+    default: return name.lowercased()
+    }
+}
+
+func windowListEntry(number: Int) -> [String: Any]? {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    return list.first { entry in
+        (entry[kCGWindowNumber as String] as? NSNumber)?.intValue == number
+    }
+}
+
+func windowNumber(for axWindow: AXUIElement, pid: pid_t) -> Int? {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    let owned = list.filter {
+        ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
+        ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+    }
+    if let position = axPoint(axWindow, kAXPositionAttribute as String),
+       let size = axSize(axWindow, kAXSizeAttribute as String) {
+        for entry in owned {
+            guard let box = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: box),
+                  abs(rect.minX - position.x) <= 4,
+                  abs(rect.minY - position.y) <= 4,
+                  abs(rect.width - size.width) <= 8,
+                  abs(rect.height - size.height) <= 8,
+                  let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else {
+                continue
+            }
+            return number
+        }
+    }
+    if owned.count == 1, let number = (owned[0][kCGWindowNumber as String] as? NSNumber)?.intValue {
+        return number
+    }
+    return nil
+}
+
+final class AXSession {
+    private var refs: [String: AXUIElement] = [:]
+    private var nextRef = 0
+    private var snapshotNumber = 0
+
+    func snapshot(windowId: String, title: String?, timeoutMs: Int) throws -> [String: Any] {
+        guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)) else {
+            throw DriverError("BAD_REQUEST", "invalid window id \(windowId)")
+        }
+        guard let entry = windowListEntry(number: number),
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else {
+            throw DriverError("WINDOW_NOT_FOUND", "no native window \(windowId)")
+        }
+        let pid = pid_t(pidNumber.int32Value)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.5)
+        guard let window = findWindow(app: app, pid: pid, number: number, title: title) else {
+            throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
+        }
+        refs.removeAll()
+        nextRef = 0
+        snapshotNumber = number
+        let deadline = Date().addingTimeInterval(Double(max(200, timeoutMs)) / 1000)
+        var count = 0
+        let root = try node(window, assignRef: false, depth: 0, deadline: deadline, count: &count)
+        let observedTitle = axString(window, kAXTitleAttribute as String) ?? title ?? ""
+        let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
+        return [
+            "app": appName,
+            "window": ["id": "w-\(number)", "title": observedTitle],
+            "snapshot_id": "cuekeeper",
+            "ref_count": nextRef,
+            "complete": true,
+            "tree": root,
+        ]
+    }
+
+    private func findWindow(app: AXUIElement, pid: pid_t, number: Int, title: String?) -> AXUIElement? {
+        var windows = axElements(app, kAXWindowsAttribute as String)
+        if windows.isEmpty, let focused = axAttribute(app, kAXFocusedWindowAttribute as String),
+           CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            windows = [focused as! AXUIElement]
+        }
+        if let match = windows.first(where: { windowNumber(for: $0, pid: pid) == number }) {
+            return match
+        }
+        if let title, let match = windows.first(where: { axString($0, kAXTitleAttribute as String) == title }) {
+            return match
+        }
+        if windows.count == 1 { return windows[0] }
+        return nil
+    }
+
+    private func node(_ element: AXUIElement, assignRef: Bool, depth: Int,
+                      deadline: Date, count: inout Int) throws -> [String: Any] {
+        if depth > 50 {
+            throw DriverError("INCOMPLETE_TREE", "accessibility tree is deeper than 50 levels")
+        }
+        count += 1
+        if count % 48 == 0 && Date() > deadline {
+            throw DriverError("INCOMPLETE_TREE", "accessibility snapshot budget expired")
+        }
+        let rawRole = axString(element, kAXRoleAttribute as String) ?? ""
+        let subrole = axString(element, kAXSubroleAttribute as String) ?? ""
+        let role = normalizedRole(rawRole)
+        let secure = rawRole.localizedCaseInsensitiveContains("secure") ||
+            subrole.localizedCaseInsensitiveContains("secure") ||
+            rawRole.localizedCaseInsensitiveContains("password") ||
+            (axBool(element, "AXProtectedContent") ?? false)
+        let value: String? = secure ? nil : axString(element, kAXValueAttribute as String)
+        var name = axString(element, kAXTitleAttribute as String) ??
+            axString(element, kAXDescriptionAttribute as String)
+        if (name == nil || name!.isEmpty) && (role == "statictext" || role == "text") {
+            name = value
+        }
+        var record: [String: Any] = [
+            "role": role,
+            "states": states(element),
+            "children": [],
+        ]
+        if let name, !name.isEmpty { record["name"] = name }
+        if let value, !value.isEmpty { record["value"] = value }
+        if let value, !value.isEmpty, role == "statictext" || role == "text" { record["text"] = value }
+        if secure { record["secure"] = true }
+        if let identifier = axString(element, kAXIdentifierAttribute as String),
+           !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            record["native_id"] = ["kind": "identifier", "value": identifier]
+        }
+        if let position = axPoint(element, kAXPositionAttribute as String),
+           let size = axSize(element, kAXSizeAttribute as String),
+           size.width > 0, size.height > 0 {
+            record["bounds"] = [
+                "x": Double(position.x), "y": Double(position.y),
+                "width": Double(size.width), "height": Double(size.height),
+            ]
+        }
+        let actions = axActions(element)
+        if !actions.isEmpty { record["available_actions"] = actions }
+        if assignRef {
+            nextRef += 1
+            let ref = "@w\(snapshotNumber):e\(nextRef)"
+            refs[ref] = element
+            record["ref_id"] = ref
+        }
+        let children = axChildren(element)
+        if !children.isEmpty {
+            var built: [[String: Any]] = []
+            built.reserveCapacity(children.count)
+            for child in children {
+                built.append(try node(child, assignRef: true, depth: depth + 1,
+                                      deadline: deadline, count: &count))
+            }
+            record["children"] = built
+        }
+        return record
+    }
+
+    private func states(_ element: AXUIElement) -> [String] {
+        var result: [String] = []
+        if axBool(element, kAXEnabledAttribute as String) == false { result.append("disabled") }
+        if axBool(element, kAXFocusedAttribute as String) == true { result.append("focused") }
+        if axBool(element, kAXSelectedAttribute as String) == true { result.append("selected") }
+        if axBool(element, kAXHiddenAttribute as String) == true { result.append("hidden") }
+        if axBool(element, kAXExpandedAttribute as String) == true { result.append("expanded") }
+        if axBool(element, "AXOffscreen") == true { result.append("offscreen") }
+        return result
+    }
+
+    private func element(ref: String) throws -> AXUIElement {
+        guard let element = refs[ref] else {
+            throw DriverError("STALE_REF", "ref \(ref) is not from the latest snapshot")
+        }
+        return element
+    }
+
+    func get(ref: String, property: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        switch property {
+        case "value":
+            return ["value": axString(element, kAXValueAttribute as String) ?? ""]
+        case "text":
+            return ["value": axString(element, kAXSelectedTextAttribute as String) ??
+                axString(element, kAXValueAttribute as String) ?? ""]
+        case "visible":
+            let hidden = axBool(element, kAXHiddenAttribute as String) ?? false
+            let offscreen = axBool(element, "AXOffscreen") ?? false
+            return ["applicable": true, "result": !hidden && !offscreen]
+        default:
+            throw DriverError("BAD_REQUEST", "unsupported property \(property)")
+        }
+    }
+
+    func click(ref: String, count: Int, button: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        if count == 1 && button.lowercased() == "left" {
+            AXUIElementSetMessagingTimeout(element, 1.5)
+            if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
+                return ["delivery": "delivered_verified"]
+            }
+        }
+        guard let position = axPoint(element, kAXPositionAttribute as String),
+              let size = axSize(element, kAXSizeAttribute as String),
+              size.width > 0, size.height > 0 else {
+            throw DriverError("ACTION_FAILED", "control has no bounds for a physical click")
+        }
+        let point = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+        return try Input.click(point, count: count, button: button)
+    }
+
+    func semanticClick(ref: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        AXUIElementSetMessagingTimeout(element, 1.5)
+        guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
+            throw DriverError("ACTION_FAILED", "AXPress failed")
+        }
+        return ["delivery": "delivered_verified"]
+    }
+
+    func focus(ref: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        guard AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString,
+                                           kCFBooleanTrue) == .success else {
+            throw DriverError("ACTION_FAILED", "could not focus the control")
+        }
+        return ["delivery": "delivered_verified"]
+    }
+
+    func setValue(ref: String, value: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        AXUIElementSetMessagingTimeout(element, 1.5)
+        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString,
+                                           value as CFString) == .success else {
+            throw DriverError("ACTION_FAILED", "the control rejected its accessibility value")
+        }
+        return ["delivery": "delivered_verified"]
+    }
+
+    func type(ref: String, text: String) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        let subrole = axString(element, kAXSubroleAttribute as String) ?? ""
+        let role = axString(element, kAXRoleAttribute as String) ?? ""
+        if subrole.localizedCaseInsensitiveContains("secure") ||
+            role.localizedCaseInsensitiveContains("secure") {
+            return try setValue(ref: ref, value: text)
+        }
+        _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return try Input.type(text)
+    }
+
+    func focusWindow(windowId: String) throws -> [String: Any] {
+        guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)),
+              let entry = windowListEntry(number: number),
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else {
+            throw DriverError("WINDOW_NOT_FOUND", "no native window \(windowId)")
+        }
+        let pid = pid_t(pidNumber.int32Value)
+        let app = AXUIElementCreateApplication(pid)
+        guard let window = findWindow(app: app, pid: pid, number: number, title: nil) else {
+            throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
+        }
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        let title = axString(window, kAXTitleAttribute as String) ?? ""
+        return ["focused": ["id": windowId, "title": title]]
+    }
+
+    func moveWindow(windowId: String, x: Double, y: Double) throws -> [String: Any] {
+        guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)),
+              let entry = windowListEntry(number: number),
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else {
+            throw DriverError("WINDOW_NOT_FOUND", "no native window \(windowId)")
+        }
+        let app = AXUIElementCreateApplication(pid_t(pidNumber.int32Value))
+        guard let window = findWindow(app: app, pid: pid_t(pidNumber.int32Value),
+                                      number: number, title: nil) else {
+            throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
+        }
+        var point = CGPoint(x: x, y: y)
+        guard let value = AXValueCreate(.cgPoint, &point) else {
+            throw DriverError("ACTION_FAILED", "could not build a position value")
+        }
+        guard AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success else {
+            throw DriverError("ACTION_FAILED", "the window rejected its position")
+        }
+        return ["moved": windowId]
+    }
+
+    func scroll(ref: String, direction: String, amount: Int) throws -> [String: Any] {
+        let element = try element(ref: ref)
+        guard let position = axPoint(element, kAXPositionAttribute as String),
+              let size = axSize(element, kAXSizeAttribute as String),
+              size.width > 0, size.height > 0 else {
+            throw DriverError("ACTION_FAILED", "control has no bounds for scrolling")
+        }
+        let point = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+        let value = max(1, amount)
+        switch direction.lowercased() {
+        case "down": return try Input.wheel(point: point, deltaX: 0, deltaY: -value)
+        case "up": return try Input.wheel(point: point, deltaX: 0, deltaY: value)
+        case "right": return try Input.wheel(point: point, deltaX: value, deltaY: 0)
+        case "left": return try Input.wheel(point: point, deltaX: -value, deltaY: 0)
+        default: throw DriverError("BAD_REQUEST", "unsupported scroll direction \(direction)")
+        }
+    }
+
+    func press(_ combo: String, windowId: String?) throws -> [String: Any] {
+        try Input.press(combo, windowId: windowId)
+    }
+}

@@ -6,5 +6,5 @@ case "$(uname -s)" in
 esac
 cd "$(dirname "$0")/.."
 mkdir -p dist
-swiftc -O native/driver/main.swift -o dist/cuekeeper-driver
+swiftc -O native/driver/main.swift native/driver/Accessibility.swift native/driver/Input.swift -o dist/cuekeeper-driver
 echo "built dist/cuekeeper-driver"

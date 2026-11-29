@@ -19,6 +19,7 @@ import Foundation
 
 let driverVersion = "0.1.0"
 let protocolVersion = 1
+let ax = AXSession()
 
 func writeLine(_ value: [String: Any]) {
     guard JSONSerialization.isValidJSONObject(value),
@@ -236,10 +237,99 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
         return ["displays": displayInventory()]
     case "shutdown":
         return ["shutdown": true]
-    case "snapshot", "snapshot-surface", "get", "is", "click", "double-click", "triple-click",
-         "right-click", "point-click", "point-move", "point-wheel", "scroll", "drag", "type",
-         "set-value", "press", "focus", "focus-window", "move-window", "clipboard-get",
-         "clipboard-set", "screenshot", "launch":
+    case "snapshot":
+        guard let windowId = string(args["windowId"]), !windowId.isEmpty else {
+            throw DriverError("BAD_REQUEST", "snapshot needs windowId")
+        }
+        return try ax.snapshot(windowId: windowId, title: string(args["title"]),
+                               timeoutMs: integer(args["timeoutMs"]) ?? 3000)
+    case "get":
+        guard let ref = string(args["ref"]), let property = string(args["property"]) else {
+            throw DriverError("BAD_REQUEST", "get needs ref and property")
+        }
+        return try ax.get(ref: ref, property: property)
+    case "is":
+        guard let ref = string(args["ref"]), let property = string(args["property"]) else {
+            throw DriverError("BAD_REQUEST", "is needs ref and property")
+        }
+        return try ax.get(ref: ref, property: property)
+    case "click":
+        guard let ref = string(args["ref"]) else {
+            throw DriverError("BAD_REQUEST", "click needs ref")
+        }
+        return try ax.click(ref: ref, count: integer(args["count"]) ?? 1,
+                            button: string(args["button"]) ?? "left")
+    case "semantic-click":
+        guard let ref = string(args["ref"]) else {
+            throw DriverError("BAD_REQUEST", "semantic-click needs ref")
+        }
+        return try ax.semanticClick(ref: ref)
+    case "focus":
+        guard let ref = string(args["ref"]) else {
+            throw DriverError("BAD_REQUEST", "focus needs ref")
+        }
+        return try ax.focus(ref: ref)
+    case "set-value":
+        guard let ref = string(args["ref"]), let value = string(args["value"]) else {
+            throw DriverError("BAD_REQUEST", "set-value needs ref and value")
+        }
+        return try ax.setValue(ref: ref, value: value)
+    case "type":
+        guard let ref = string(args["ref"]), let text = string(args["text"]) else {
+            throw DriverError("BAD_REQUEST", "type needs ref and text")
+        }
+        return try ax.type(ref: ref, text: text)
+    case "press":
+        guard let combo = string(args["combo"]), !combo.isEmpty else {
+            throw DriverError("BAD_REQUEST", "press needs combo")
+        }
+        return try ax.press(combo, windowId: string(args["windowId"]))
+    case "focus-window":
+        guard let windowId = string(args["windowId"]), !windowId.isEmpty else {
+            throw DriverError("BAD_REQUEST", "focus-window needs windowId")
+        }
+        return try ax.focusWindow(windowId: windowId)
+    case "move-window":
+        guard let windowId = string(args["windowId"]),
+              let x = double(args["x"]), let y = double(args["y"]) else {
+            throw DriverError("BAD_REQUEST", "move-window needs windowId, x and y")
+        }
+        return try ax.moveWindow(windowId: windowId, x: x, y: y)
+    case "scroll":
+        guard let ref = string(args["ref"]),
+              let direction = string(args["direction"]) else {
+            throw DriverError("BAD_REQUEST", "scroll needs ref and direction")
+        }
+        return try ax.scroll(ref: ref, direction: direction, amount: integer(args["amount"]) ?? 1)
+    case "point-click":
+        guard let x = double(args["x"]), let y = double(args["y"]) else {
+            throw DriverError("BAD_REQUEST", "point-click needs x and y")
+        }
+        return try Input.click(CGPoint(x: x, y: y), count: integer(args["count"]) ?? 1,
+                               button: string(args["button"]) ?? "left")
+    case "point-move":
+        guard let x = double(args["x"]), let y = double(args["y"]) else {
+            throw DriverError("BAD_REQUEST", "point-move needs x and y")
+        }
+        return try Input.move(CGPoint(x: x, y: y))
+    case "point-wheel":
+        guard let x = double(args["x"]), let y = double(args["y"]) else {
+            throw DriverError("BAD_REQUEST", "point-wheel needs x and y")
+        }
+        return try Input.wheel(point: CGPoint(x: x, y: y),
+                               deltaX: integer(args["deltaX"]) ?? 0,
+                               deltaY: integer(args["deltaY"]) ?? 0)
+    case "drag":
+        guard let from = args["from"] as? [String: Any],
+              let to = args["to"] as? [String: Any],
+              let fromX = double(from["x"]), let fromY = double(from["y"]),
+              let toX = double(to["x"]), let toY = double(to["y"]) else {
+            throw DriverError("BAD_REQUEST", "drag needs from/to points")
+        }
+        return try Input.drag(from: CGPoint(x: fromX, y: fromY), to: CGPoint(x: toX, y: toY),
+                             durationMs: integer(args["durationMs"]) ?? 500,
+                             button: string(args["button"]) ?? "left")
+    case "snapshot-surface", "clipboard-get", "clipboard-set", "screenshot", "launch":
         throw DriverError("UNSUPPORTED", "\(command) is not implemented in this driver slice")
     default:
         throw DriverError("UNKNOWN_COMMAND", "unknown driver command \(command)")
