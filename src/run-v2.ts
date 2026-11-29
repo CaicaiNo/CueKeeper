@@ -1917,7 +1917,8 @@ class StepRunner {
           // and why it was allowed to.
           if (binding.fallback.reason !== 'only_window') {
             const which = binding.fallback.reason === 'focused'
-              ? 'focused' : 'only non-minimized';
+              ? 'focused'
+              : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
             notes.push(
               `window fallback: window "${binding.fallback.recordedTitle}" is gone; ` +
               `continued in the app's ${which} window "${binding.fallback.actualTitle}" ` +

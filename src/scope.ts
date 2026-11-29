@@ -14,7 +14,7 @@ import type { Snapshot } from './locator.js';
 // never takes over an existing key.
 
 /** The recorded window title no longer names a window of the app. */
-export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal';
+export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal' | 'target';
 
 /**
  * The recorded title named no window and this run bound another one after the
@@ -219,6 +219,7 @@ export class ScopeResolver {
       }
     }
     let fallbackReason: WindowFallbackReason | undefined;
+    let fallbackProved = false;
     if (!chosen) {
       // Finder and editors retitle their window as the user navigates
       // ("最近使用" → a folder name, "untitled" → a file name). When the app
@@ -229,19 +230,45 @@ export class ScopeResolver {
         rebound = true;
         fallbackReason = 'only_window';
       } else {
-        // The recorded title named no window. Before the run gives up it may
-        // continue in one window of the same process, but only one the step can
-        // prove: the app's single focused window, or its only non-minimized
-        // window. A proof callback is mandatory — without one nothing is bound.
+        // The recorded title named no window. Try the focused window first,
+        // then the other visible windows, and bind the first one whose tree
+        // holds the step's own target exactly once. This is the "default
+        // window" fallback: the title is only a label, the target is the proof.
         const visible = owned.filter(window => window.minimized !== true);
-        if (fallback && visible.length) {
-          const focused = visible.filter(window => window.isFocused === true);
+        const focused = visible.filter(window => window.isFocused === true);
+        if (!fallback) {
           if (focused.length === 1) {
             chosen = focused[0];
             fallbackReason = 'focused';
           } else if (visible.length === 1) {
             chosen = visible[0];
             fallbackReason = 'sole_normal';
+          }
+        } else {
+          const ordered = [...focused, ...visible.filter(window => window.isFocused !== true)];
+          let proofError: unknown;
+          for (const candidate of ordered) {
+            try {
+              await fallback(candidate);
+              chosen = candidate;
+              fallbackProved = true;
+              fallbackReason = visible.length === 1
+                ? 'sole_normal'
+                : candidate.isFocused === true ? 'focused' : 'target';
+              break;
+            } catch (error) {
+              if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
+                proofError = error;
+                continue;
+              }
+              // An ambiguous target in this window is not evidence to try a
+              // different window: it means the target itself needs a pick.
+              throw error;
+            }
+          }
+          if (!chosen && proofError instanceof Fault) {
+            throw new Fault(proofError.code, `${missing()}; ${proofError.message}`,
+              proofError.dependency, proofError.reason);
           }
         }
         if (!chosen) {
@@ -256,10 +283,11 @@ export class ScopeResolver {
       }
     }
     // Every candidate layer — the only window, the focused window, the only
-    // non-minimized window — is only a binding when the caller's own target
-    // proves it. A step with no such proof (a coordinate click, a key) gets no
-    // binding and no focus; a rejected proof also leaves neither behind.
-    if (fallbackReason !== undefined) {
+    // non-minimized window, or a target-proven window — is only a binding when
+    // the caller's own target proves it. A step with no such proof (a
+    // coordinate click, a key) gets no binding and no focus; a rejected proof
+    // also leaves neither behind.
+    if (fallbackReason !== undefined && !fallbackProved) {
       if (!fallback) {
         throw new Fault('WINDOW_NOT_FOUND',
           `${missing()}; continuing in another window needs a target the step can prove`,

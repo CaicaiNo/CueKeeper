@@ -1943,6 +1943,26 @@ test('a missing recorded window continues in the app\'s single focused window af
     'the candidate tree is read before any input');
 });
 
+test('a missing recorded window uses the target-proven default window when none is focused', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '访达', 'notes.txt'),
+      retitledWindow('w-97', '访达', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(fallbackClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '访达', actualWindowId: 'w-97',
+  });
+  assert.match(passed.message ?? '', /window fallback: window "git" is gone/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-98', 'w-97'],
+    'the first window without the target is rejected, the next one proves it');
+});
+
 function gatedFallbackFlow(step) {
   return parseFlowV2({
     version: 2, id: 'finder-fallback-gated', name: 'Finder fallback gated',
@@ -2254,7 +2274,7 @@ test('a focused fallback window that matches the target twice is ambiguous and g
     [[], [], []]);
 });
 
-test('a focused fallback window without the target stops in WINDOW_NOT_FOUND', async t => {
+test('a focused fallback window without the target uses another window that proves it', async t => {
   const { world, run } = finderWorld(t, {
     windows: [
       retitledWindow('w-98', '下载', 'README.md'),
@@ -2263,13 +2283,14 @@ test('a focused fallback window without the target stops in WINDOW_NOT_FOUND', a
     focused: 'w-97',
   });
   const report = await run(fallbackClickFlow());
-  const failed = entry(report, 'click-control');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  // The old prefix is kept; the appended sentence says why no window stood in.
-  assert.match(failed.message, /No window titled "git" belongs to com.apple.finder \(its windows: "下载", "桌面"\)/);
-  assert.match(failed.message, /does not hold statictext "README\.md"/);
-  assert.deepEqual([callsOf(world, 'click'), callsOf(world, 'clickPoint'), callsOf(world, 'focusWindow')],
-    [[], [], []]);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '下载', actualWindowId: 'w-98',
+  });
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w98:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-97', 'w-98'],
+    'the focused window is tried first, then the target-proven one');
 });
 
 test('a recorded point never falls back to another window', async t => {
@@ -2309,7 +2330,7 @@ test('without a focused window the only non-minimized window stands in and is fo
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
 });
 
-test('two non-minimized windows without a focused one are not guessed between', async t => {
+test('two non-minimized windows without a focused one use the first target-proven window', async t => {
   const { world, run } = finderWorld(t, {
     windows: [
       retitledWindow('w-98', '下载', 'README.md'),
@@ -2318,10 +2339,14 @@ test('two non-minimized windows without a focused one are not guessed between', 
     focused: 'w-missing',
   });
   const report = await run(fallbackClickFlow());
-  const failed = entry(report, 'click-control');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /more than one non-minimized window could stand in/);
-  assert.deepEqual([callsOf(world, 'click'), callsOf(world, 'focusWindow')], [[], []]);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '下载', actualWindowId: 'w-98',
+  });
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w98:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-98'],
+    'the first window whose tree proves the target is the default');
 });
 
 test('a secure target in the fallback window is refused', async t => {

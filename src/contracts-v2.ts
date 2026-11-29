@@ -460,7 +460,7 @@ const fallbackResult = object({
 // that ran in the fallback window carries this structure.
 const windowFallbackResult = object({
   reason: T.Union([
-    T.Literal('only_window'), T.Literal('focused'), T.Literal('sole_normal'),
+    T.Literal('only_window'), T.Literal('focused'), T.Literal('sole_normal'), T.Literal('target'),
   ]),
   recordedTitle: label,
   actualTitle: label,
