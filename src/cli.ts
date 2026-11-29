@@ -44,7 +44,7 @@ import { blockedShellReport, runFlow } from './run.js';
 import { startReplayIndicator } from './indicator.js';
 import type { ShellRunOptions } from './run.js';
 import { runFlowV2 } from './run-v2.js';
-import { secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
+import { confirmSecureDialog, secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
 import { createRootPrivilegeRunner } from './shell-privilege.js';
 import { createSudoKeychainStore, runSudoCommand } from './sudo-credential.js';
 import { flowHasShellDefinitions, reachableShells, shellGate } from './shell.js';
@@ -599,6 +599,13 @@ async function main() {
                   await sleep(250, undefined, { signal });
                 }
                 await submitSecurePassword(desktop, autoPassword!);
+                // Return normally presses the sheet's default button. If the
+                // sheet is still there, click its explicit 同意/好 button, the
+                // same control the operator clicked; no password is recorded.
+                await sleep(300, undefined, { signal });
+                if (await secureDialogVisible(desktop)) {
+                  await confirmSecureDialog(desktop);
+                }
                 // A wrong password leaves the sheet open. Say so here instead
                 // of confirming the checkpoint and sending the next step into
                 // a blocked window.

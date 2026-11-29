@@ -49,6 +49,23 @@ export async function secureDialogVisible(desktop: Desktop): Promise<boolean> {
   return (await findSecureDialog(desktop)) !== undefined;
 }
 
+/**
+ * Press the authorization sheet's own confirm button. Return submits the
+ * default button on most sheets, but Installer's sheet does not always make
+ * 同意 the default; after the password is set, an explicit click is the
+ * recorded operator action. The password itself never enters this path.
+ */
+export async function confirmSecureDialog(desktop: Desktop): Promise<boolean> {
+  const dialog = await findSecureDialog(desktop);
+  if (!dialog) return false;
+  const button = flatten(dialog.snapshot.tree).find(entry => entry.node.ref &&
+    entry.node.role.toLowerCase() === 'button' &&
+    /^(同意|好|继续|安装|ok|authorize|allow|允许)$/i.test((entry.node.name ?? '').trim()));
+  if (!button?.node.ref) return false;
+  await desktop.click(button.node.ref);
+  return true;
+}
+
 export async function submitSecurePassword(desktop: Desktop, password: string): Promise<void> {
   const dialog = await findSecureDialog(desktop);
   if (!dialog) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
+import { confirmSecureDialog, secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
 
 function snapshot(windowId, title, nodes) {
   return {
@@ -28,6 +28,7 @@ function desktopFixture({ windows, apps, snapshots }) {
     },
     async setValue(ref, text) { calls.push(['setValue', ref, text]); },
     async press(combo, snap) { calls.push(['press', combo, snap.windowId]); },
+    async click(ref) { calls.push(['click', ref]); },
   };
 }
 
@@ -75,6 +76,43 @@ test('an Installer window without a secure field is not a password prompt', asyn
     snapshots: { 'w-installer': plain },
   });
   assert.equal(await secureDialogVisible(desktop), false);
+});
+
+test('the authorization sheet confirm button is clicked after the password is set', async () => {
+  const dialog = snapshot('w-installer', '安装器', [{
+    role: 'textfield', ref: '@i:e1', secure: true, states: [], children: [],
+    bounds: { x: 100, y: 100, width: 200, height: 24 },
+  }, {
+    role: 'button', name: '同意', ref: '@i:e9', states: [], children: [],
+    bounds: { x: 300, y: 200, width: 80, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 44, bundleId: 'com.apple.installer', name: '安装器' }],
+    windows: [{ id: 'w-installer', title: '安装器', pid: 44, isFocused: true }],
+    snapshots: { 'w-installer': dialog },
+  });
+  assert.equal(await confirmSecureDialog(desktop), true);
+  assert.deepEqual(desktop.calls, [
+    ['snapshotWindow', 'w-installer'],
+    ['click', '@i:e9'],
+  ]);
+});
+
+test('a dialog with only a cancel button is not confirmed', async () => {
+  const dialog = snapshot('w-installer', '安装器', [{
+    role: 'textfield', ref: '@i:e1', secure: true, states: [], children: [],
+    bounds: { x: 100, y: 100, width: 200, height: 24 },
+  }, {
+    role: 'button', name: '取消', ref: '@i:e2', states: [], children: [],
+    bounds: { x: 300, y: 200, width: 80, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 44, bundleId: 'com.apple.installer', name: '安装器' }],
+    windows: [{ id: 'w-installer', title: '安装器', pid: 44, isFocused: true }],
+    snapshots: { 'w-installer': dialog },
+  });
+  assert.equal(await confirmSecureDialog(desktop), false);
+  assert.deepEqual(desktop.calls, [['snapshotWindow', 'w-installer']]);
 });
 
 test('an unrelated focused password field is never written', async () => {
