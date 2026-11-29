@@ -5711,6 +5711,53 @@ test('an anonymous Electron container with an identifier becomes that control', 
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a named Electron container names the child under the click point', async () => {
+  // aTrust names the whole left-nav group "设置"; the click actually landed on
+  // the "工作台" label inside it. A named group therefore also reads the tree.
+  const snapshot = plainWindow(44, 'aTrust', { x: 400, y: 100, width: 900, height: 600 }, [{
+    role: 'group', name: '设置', ref: '@trust:e2',
+    bounds: { x: 700, y: 650, width: 200, height: 100 }, states: [], secure: false,
+    children: [{
+      role: 'statictext', name: '工作台', ref: '@trust:e3',
+      bounds: { x: 720, y: 670, width: 80, height: 20 }, states: [], secure: false,
+      actions: ['Click'], children: [],
+    }],
+  }]);
+  const recording = new GlobalRecording(async () => structuredClone(snapshot), { now: () => NOW });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    point: [760, 680], decision: 'record',
+    owner: { ...ATRUST_OWNER, role: 'AXGroup', name: '设置' },
+  }));
+  const flow = recording.finish();
+
+  assert.deepEqual(flow.steps[0].target, {
+    kind: 'element', role: 'statictext', name: '工作台',
+    path: ['window', 'group', 'statictext'],
+  });
+  assert.equal(recording.captureWarnings.some(warning => warning.code === 'CLICK_CONTAINER_TARGET'), false);
+});
+
+test('a named container without a named child stays a container and warns', async () => {
+  const snapshot = plainWindow(44, 'aTrust', { x: 400, y: 100, width: 900, height: 600 }, [{
+    role: 'group', name: '设置', ref: '@trust:e2',
+    bounds: { x: 700, y: 650, width: 200, height: 100 }, states: [], secure: false,
+    children: [],
+  }]);
+  const recording = new GlobalRecording(async () => structuredClone(snapshot), { now: () => NOW });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    point: [760, 680], decision: 'record',
+    owner: { ...ATRUST_OWNER, role: 'AXGroup', name: '设置' },
+  }));
+  const flow = recording.finish();
+
+  assert.deepEqual(flow.steps[0].target, {
+    kind: 'element', role: 'group', name: '设置', path: ['window', 'group'],
+  });
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_CONTAINER_TARGET'));
+});
+
 test('an anonymous Electron container uses the single operable control that covers the point', async () => {
   const snapshot = plainWindow(44, 'aTrust', { x: 400, y: 100, width: 900, height: 600 }, [{
     role: 'group', name: '', ref: '@trust:e2',

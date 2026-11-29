@@ -301,6 +301,11 @@ function snapshotRole(role: string) {
   return /^[A-Za-z][A-Za-z0-9]*$/.test(stripped) ? stripped.toLowerCase() : role;
 }
 
+/** Roles that group other controls; a named one can still be a wrapper. */
+const containerRoles = new Set([
+  'group', 'webarea', 'scrollarea', 'layoutarea', 'splitgroup', 'toolbar', 'panel', 'unknown',
+]);
+
 function clampDelta(value: number) {
   return Math.max(-deltaLimit, Math.min(deltaLimit, Math.round(value)));
 }
@@ -1056,14 +1061,16 @@ export class GlobalRecording {
     const field = focusedTarget(event.focus);
     if (field) this.rememberFocus(this.focusKey(binding, event.focusGeneration), field);
     const fieldHit = !!field && !editableRole(hitRole) && contains(focusBounds(event.focus), event.point);
-    // A named hit is already addressable, so it needs no tree read at all. An
-    // unnamed one is only a container to the helper — Chromium/Electron apps
+    // An unnamed hit is only a container to the helper — Chromium/Electron apps
     // answer AXUIElementCopyElementAtPosition with an anonymous group above the
     // real control, and Finder names the file rather than the text field under
     // the pointer — so those clicks read the window tree to find the element a
-    // replay can address. A click inside the focused editable control keeps the
-    // field the helper proved, which needs no read either.
-    const needsTree = !hitRole || (!hitName && !fieldHit);
+    // replay can address. A named container can still be a wrapper: aTrust's
+    // left nav names the enclosing group "设置" while the click landed on the
+    // "工作台" label inside it, so a named group also asks the tree. A click
+    // inside the focused editable control keeps the field the helper proved.
+    const hitIsContainer = hitRole !== undefined && containerRoles.has(snapshotRole(hitRole));
+    const needsTree = !hitRole || (!hitName && !fieldHit) || (hitIsContainer && !fieldHit);
     let target: ClickTarget | undefined;
     let currentTree: Snapshot | undefined;
     if (!needsTree) {
@@ -1269,6 +1276,13 @@ export class GlobalRecording {
     // The step limit drops a click without throwing; reporting success here
     // would let the caller believe the press survived.
     if (this.steps.length === before) return false;
+    if (target.kind === 'element' && containerRoles.has(target.role) && (target.name ?? '').trim()) {
+      // A named container can be a wrapper rather than the control the operator
+      // aimed at. It remains replayable, but the report says the exact control
+      // may need a pick when the next step depends on this position.
+      this.warn('CLICK_CONTAINER_TARGET',
+        'A click resolved to a named container; use 从窗口拾取 if the exact control matters');
+    }
     if (target.kind === 'point' && this.pendingPointWarning.size) {
       this.pointClickWarning.set(this.steps.length - 1, new Set(this.pendingPointWarning));
     }
