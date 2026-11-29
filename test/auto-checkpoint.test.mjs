@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { submitSecurePassword } from '../dist/auto-checkpoint.js';
+import { secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
 
 function snapshot(windowId, title, nodes) {
   return {
@@ -49,6 +49,32 @@ test('the stored password is written only into a trusted secure dialog', async (
     ['setValue', '@s:e1', 'admin-password'],
     ['press', 'return', 'w-security'],
   ]);
+});
+
+test('an Installer authorization sheet is detected without the global secure flag', async () => {
+  const secure = snapshot('w-installer', '安装器', [{
+    role: 'textfield', ref: '@i:e1', secure: true, states: [], children: [],
+    bounds: { x: 100, y: 100, width: 200, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 44, bundleId: 'com.apple.installer', name: '安装器' }],
+    windows: [{ id: 'w-installer', title: '安装器', pid: 44, isFocused: true }],
+    snapshots: { 'w-installer': secure },
+  });
+  assert.equal(await secureDialogVisible(desktop), true);
+});
+
+test('an Installer window without a secure field is not a password prompt', async () => {
+  const plain = snapshot('w-installer', '安装器', [{
+    role: 'button', name: '安装', ref: '@i:e9', states: [], children: [],
+    bounds: { x: 100, y: 100, width: 80, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 44, bundleId: 'com.apple.installer', name: '安装器' }],
+    windows: [{ id: 'w-installer', title: '安装器', pid: 44, isFocused: true }],
+    snapshots: { 'w-installer': plain },
+  });
+  assert.equal(await secureDialogVisible(desktop), false);
 });
 
 test('an unrelated focused password field is never written', async () => {

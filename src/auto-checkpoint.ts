@@ -9,7 +9,18 @@ import { Fault, flatten } from './locator.js';
  * AX set-value is used because macOS blocks physical keyboard injection into
  * secure fields. The value travels over the driver's stdin, never argv.
  */
-export async function submitSecurePassword(desktop: Desktop, password: string): Promise<void> {
+interface SecureDialog {
+  window: { id: string; title: string };
+  snapshot: Awaited<ReturnType<Desktop['snapshotWindow']>>;
+  ref: string;
+}
+
+/**
+ * The trusted authorization dialog with a secure field, if one is visible.
+ * Installer's in-window sheet may not turn on the global secure-input flag, so
+ * automatic checkpoints must be able to see it directly.
+ */
+export async function findSecureDialog(desktop: Desktop): Promise<SecureDialog | undefined> {
   const [apps, windows] = await Promise.all([desktop.listApps(), desktop.listAllWindows()]);
   const byPid = new Map(apps.filter(app => app.bundleId).map(app => [app.pid, app]));
   const ordered = [
@@ -29,11 +40,21 @@ export async function submitSecurePassword(desktop: Desktop, password: string): 
     }
     const secure = flatten(snapshot.tree).find(entry => entry.node.ref &&
       (entry.node.secure || /secure|password/i.test(entry.node.role)));
-    if (!secure?.node.ref) continue;
-    await desktop.setValue(secure.node.ref, password);
-    await desktop.press('return', snapshot);
-    return;
+    if (secure?.node.ref) return { window: { id: window.id, title: window.title }, snapshot, ref: secure.node.ref };
   }
-  throw new Fault('SECURE_INPUT_FAILED',
-    'No supported authorization dialog exposed a secure field; the password was not typed', true);
+  return undefined;
+}
+
+export async function secureDialogVisible(desktop: Desktop): Promise<boolean> {
+  return (await findSecureDialog(desktop)) !== undefined;
+}
+
+export async function submitSecurePassword(desktop: Desktop, password: string): Promise<void> {
+  const dialog = await findSecureDialog(desktop);
+  if (!dialog) {
+    throw new Fault('SECURE_INPUT_FAILED',
+      'No supported authorization dialog exposed a secure field; the password was not typed', true);
+  }
+  await desktop.setValue(dialog.ref, password);
+  await desktop.press('return', dialog.snapshot);
 }

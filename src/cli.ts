@@ -44,7 +44,7 @@ import { blockedShellReport, runFlow } from './run.js';
 import { startReplayIndicator } from './indicator.js';
 import type { ShellRunOptions } from './run.js';
 import { runFlowV2 } from './run-v2.js';
-import { submitSecurePassword } from './auto-checkpoint.js';
+import { secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
 import { createRootPrivilegeRunner } from './shell-privilege.js';
 import { createSudoKeychainStore, runSudoCommand } from './sudo-credential.js';
 import { flowHasShellDefinitions, reachableShells, shellGate } from './shell.js';
@@ -588,13 +588,29 @@ async function main() {
                 const deadline = Date.now() + Math.min(request.timeoutMs, 15_000);
                 for (;;) {
                   if (await secureInputActive()) break;
+                  // Installer's authorization sheet can expose a secure AX
+                  // field without turning on the global secure-input flag. The
+                  // dialog itself is the evidence the prompt has appeared.
+                  if (await secureDialogVisible(desktop)) break;
                   if (Date.now() >= deadline) {
                     throw new Fault('SECURE_INPUT_FAILED',
                       'The system password prompt did not appear before the automatic input deadline');
                   }
-                  await sleep(100, undefined, { signal });
+                  await sleep(250, undefined, { signal });
                 }
                 await submitSecurePassword(desktop, autoPassword!);
+                // A wrong password leaves the sheet open. Say so here instead
+                // of confirming the checkpoint and sending the next step into
+                // a blocked window.
+                const verifyDeadline = Date.now() + 10_000;
+                while (await secureDialogVisible(desktop)) {
+                  if (Date.now() >= verifyDeadline) {
+                    throw new Fault('SECURE_INPUT_FAILED',
+                      'The authorization dialog is still open after the password was submitted; ' +
+                      'the saved administrator password may be wrong');
+                  }
+                  await sleep(250, undefined, { signal });
+                }
               },
             }),
             // Machine output streams one line per finished step so a parent can
