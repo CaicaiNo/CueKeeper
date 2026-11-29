@@ -1978,6 +1978,15 @@ class StepRunner {
       );
       prepared = { ...resolution, bounds };
     } catch (error) {
+      // A read-only hover whose target vanished after a window move is not
+      // worth blocking every later step. Report it as skipped; a secure target,
+      // a lost foreground or a driver fault still fails.
+      if (error instanceof Fault && error.code === 'HOVER_TARGET_MISSING') {
+        return {
+          delivery: 'delivered_unverified',
+          message: `HOVER_SKIPPED (${error.message}); the read-only hover was skipped`,
+        };
+      }
       // Only a vanished/ambiguous window or element degrades. A secure target,
       // a point outside the proved window, a lost foreground or a driver fault
       // still fails: those say the desktop changed, not that the locator did.
@@ -2056,10 +2065,9 @@ class StepRunner {
           // unsafe coordinate instead of silently succeeding.
           if (recordedOutside && error instanceof Fault &&
               (error.code === 'NOT_FOUND' || error.code === 'AMBIGUOUS')) {
-            throw new Fault('UNSAFE_POINT',
-              `The recorded hover point ${recordedPoint!.join(',')} is outside the bound window; ` +
-              'the window moved or resized since the recording, and the target is not in this window — ' +
-              'edit the step and pick the target again');
+            throw new Fault('HOVER_TARGET_MISSING',
+              `The recorded hover point ${recordedPoint!.join(',')} is outside the moved window, ` +
+              `and ${describeTargetOf(step)} is not in the current window`);
           }
           throw error;
         }

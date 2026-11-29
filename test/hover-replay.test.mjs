@@ -514,23 +514,22 @@ test('CLI: a recorded hover point outside its container keeps the operator posit
   assert.deepEqual(movePoints(cli.calls()).at(-1), [400, 300]);
 });
 
-test('CLI: a resting point the fresh read cannot prove stops before the first move', t => {
+test('CLI: a resting point whose fresh target is gone skips the read-only hover', t => {
   const cli = hoverFixture(t, {
     app: notesApp, appPath: notesPath, windows: notesWindows(), focusId: 'w-31',
-    snapshots: [
-      windowTree({ x: 100, y: 100, width: 800, height: 600 }, 'CLI Notes'),
-      {
-        complete: true,
-        window: { id: 'w-31', title: 'CLI Notes' },
-        tree: {
-          role: 'window', name: 'CLI Notes', bounds: { x: 165, y: 150, width: 20, height: 50 },
-          children: [],
-        },
+    snapshots: [{
+      complete: true,
+      window: { id: 'w-31', title: 'CLI Notes' },
+      tree: {
+        role: 'window', name: 'CLI Notes', bounds: { x: 165, y: 150, width: 20, height: 50 },
+        children: [],
       },
-    ],
+    }],
   });
   const result = cli.run(hoverFlow({ app: notesApp, appPath: notesPath, title: 'CLI Notes', point: [400, 160] }));
   const output = JSON.parse(result.stdout);
-  assert.equal(output.data.entries[0].code, 'UNSAFE_POINT');
+  const entry = output.data.entries[0];
+  assert.equal(entry.status, 'passed', JSON.stringify(entry));
+  assert.match(entry.message, /HOVER_SKIPPED/);
   assert.deepEqual(cli.calls().filter(call => call.command === 'mouse-move'), []);
 });

@@ -1456,9 +1456,9 @@ test('a point outside the bound window follows the control, while a lost foregro
   assert.deepEqual(callsOf(background.world, 'hoverScreen'), []);
 });
 
-test('a point outside a proved window is refused before the element is resolved', async t => {
-  // The window moved; the recorded control is not in its tree at all. The stale
-  // point must not turn "element not found" into a successful screen hover.
+test('a moved window with a missing hover target skips the read-only hover and continues', async t => {
+  // The window moved; the recorded control is not in its tree at all. The
+  // read-only hover is skipped; the following click still runs.
   const { world, run } = harness(t, {
     headed: true,
     windows: [{
@@ -1475,13 +1475,20 @@ test('a point outside a proved window is refused before the element is resolved'
       },
     }],
   });
-  const report = await run(hoverFlow([notesHover('hover-notes', { point: [950, 170] })]));
+  const report = await run(hoverFlow([
+    notesHover('hover-notes', { point: [950, 170] }),
+    {
+      id: 'click-continue', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: 'Continue' },
+    },
+  ]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   const hover = entry(report, 'hover-notes');
-  assert.equal(hover.code, 'UNSAFE_POINT');
-  assert.match(hover.message, /recorded hover point 950,170 is outside the bound window/);
+  assert.match(hover.message, /HOVER_SKIPPED/);
   assert.equal(hover.deliveredVia, undefined);
   assert.deepEqual(callsOf(world, 'hoverScreen'), []);
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e9']]);
 });
 
 test('a driver fault after the move starts is reported once, never retried or degraded', async t => {
