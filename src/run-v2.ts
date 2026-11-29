@@ -324,6 +324,10 @@ const readinessProofMaxTimeoutMs = 4000;
 const readinessSelectionTimeoutMs = 3000;
 /** A point fallback may wait for a sheet that the driver lists before it can read. */
 const pointSelectionTimeoutMs = 15_000;
+/** Oral: while the app answers ACTION_NOT_SUPPORTED, keep asking up to this cap. */
+const pointSelectionMaxTimeoutMs = 90_000;
+/** Each unreadable answer buys this much more time, within the cap. */
+const pointSelectionRetryMs = 30_000;
 
 /** Steps whose first event after a window switch waits for a ready target. */
 const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
@@ -964,8 +968,11 @@ class StepRunner {
     // cancellation, so a read that lands late can never start the focus command
     // it was waiting for.
     let selecting = true;
+    const selectionStartedAt = performance.now();
     const selectionTimeoutMs = fallbackAll ? pointSelectionTimeoutMs : readinessSelectionTimeoutMs;
-    let deadline = performance.now() + selectionTimeoutMs;
+    const selectionCapAt = selectionStartedAt +
+      (fallbackAll ? pointSelectionMaxTimeoutMs : selectionTimeoutMs);
+    let deadline = selectionStartedAt + selectionTimeoutMs;
     /** When the stability phase started, and the hard cap on all of it. */
     let proofStartedAt = 0;
     let proofCapAt = 0;
@@ -975,7 +982,7 @@ class StepRunner {
     const unreadProblem = 'the window has not been read yet';
     const fail = (problem: string, reads: number): Fault => {
       const elapsed = selecting
-        ? `${selectionTimeoutMs} ms`
+        ? `${Math.round(performance.now() - selectionStartedAt)} ms`
         : `${Math.max(0, Math.round(performance.now() - proofStartedAt))} ms`;
       const saw = reads ? describeProofReads(proofReads) : '';
       return new Fault('TARGET_NOT_READY',
@@ -1117,7 +1124,18 @@ class StepRunner {
           // turns it into TARGET_NOT_READY. That includes a fallback candidate
           // whose tree simply does not hold the target: the step already chose
           // a window it could not prove, so a second read is another guess.
-          if (fault.reason?.startsWith('fallback_')) throw error;
+          // The app is still building the window we need: a licence sheet can
+          // answer "snapshot not supported" for several seconds after it is
+          // listed. Give each unreadable round more time instead of turning the
+          // first 15 seconds into a hard stop, but never wait past the cap.
+          if (selecting && fallbackAll && fault.reason === 'fallback_window_unreadable') {
+            const extended = Math.min(selectionCapAt, performance.now() + pointSelectionRetryMs);
+            if (extended > deadline) {
+              deadline = extended;
+              arm(deadline);
+            }
+          }
+          if (fault.reason?.startsWith('fallback_') && fault.reason !== 'fallback_window_unreadable') throw error;
           // Once a fallback window was bound, a window that closes or moves is
           // the fallback's own terminal condition, not a transient read failure.
           // Keep WINDOW_CHANGED instead of retrying until it becomes

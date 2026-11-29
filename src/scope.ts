@@ -325,7 +325,8 @@ export class ScopeResolver {
             const code = unreadable ? 'WINDOW_NOT_FOUND' : proofError.code;
             throw new Fault(code,
               `${missing()}; ${proofError.message}${unreadable ? '; some windows could not be read yet' : ''}`,
-              proofError.dependency, proofError.reason);
+              proofError.dependency,
+              unreadable ? 'fallback_window_unreadable' : proofError.reason);
           }
         }
         if (!chosen) {
@@ -360,7 +361,8 @@ export class ScopeResolver {
           const unreadable = error.code !== 'WINDOW_NOT_FOUND';
           throw new Fault('WINDOW_NOT_FOUND',
             `${missing()}; ${error.message}${unreadable ? '; the window could not be read yet' : ''}`,
-            error.dependency, error.reason);
+            error.dependency,
+            unreadable ? 'fallback_window_unreadable' : error.reason);
         }
         throw error;
       }
