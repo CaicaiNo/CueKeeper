@@ -1040,9 +1040,8 @@ test('a click the helper saw on an element needs no tree read at all', async () 
   assert.equal(unnamed.steps[0].count, 2);
   assert.ok(second.captureWarnings.some(warning => warning.code === 'UNTARGETED_FILE_CLICK'));
   assert.equal(second.captureWarnings.some(warning => warning.code === 'NATIVE_ELEMENT_FALLBACK'), false);
-  // One fallback read per click, and no retry: the reader throwing twice is the
-  // whole cost of two unnamed clicks.
-  assert.equal(anonymousReads, 2);
+  // One Finder prewarm plus one fallback read per unnamed click, and no retry.
+  assert.equal(anonymousReads, 3);
   assert.equal(flowV2Check.Check(unnamed), true);
 });
 
@@ -4949,7 +4948,7 @@ test('record --global names a click after its window retitled', { skip: process.
   assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'treeitem', name: 'manifest.json', path: [ 'window', 'outline', 'treeitem', 'treeitem' ] });
   // A retitle is not a capture failure: no gap and no unavailable-read warning.
   assert.equal(run.response.data.warnings, undefined);
-  assert.equal(run.response.data.snapshotReads, 1);
+  assert.equal(run.response.data.snapshotReads, 2);
 });
 
 test('record --global keeps a partial flow when the helper stops after an event', { skip: process.platform !== 'darwin' }, t => {
@@ -5541,6 +5540,36 @@ test('a prewarm that lands after a Finder navigation is discarded', async () => 
   assert.equal(click.target.kind, 'element');
   assert.equal(click.target.name, 'right-file');
   assert.notEqual(click.target.name, '下载', 'the pre-navigation tree was not cached');
+});
+
+test('a first Finder click waits for the in-flight prewarm tree', async () => {
+  let release;
+  const queued = [];
+  let reads = 0;
+  const recording = new GlobalRecording(async () => {
+    reads += 1;
+    if (reads === 1) {
+      return new Promise(resolve => {
+        release = () => resolve(structuredClone(finderBrowserWindow()));
+      });
+    }
+    return structuredClone(finderNavigatedWindow());
+  }, { now: () => NOW, scheduleSettle: task => { queued.push(task); } });
+
+  await recording.add(parseCaptureEvent(finderFocus('图片')));
+  const prewarm = queued.shift()();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  // The click lands while the prewarm (started before it) is still reading.
+  const click = recording.add(parseCaptureEvent(finderClick([259, 367], '图片', 300)));
+  release();
+  await prewarm;
+  await click;
+
+  const flow = recording.finish();
+  const step = flow.steps.find(entry => entry.kind === 'click');
+  assert.equal(step.target.kind, 'element');
+  assert.equal(step.target.name, '下载', 'the pre-click tree names the sidebar item under the point');
+  assert.equal(recording.captureWarnings.some(warning => warning.code === 'UNTARGETED_FILE_CLICK'), false);
 });
 
 test('a cold first click in the startup window keeps the old title evidence', async () => {

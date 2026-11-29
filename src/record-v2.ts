@@ -563,6 +563,8 @@ export class GlobalRecording {
   private readonly settling = new Map<string, Promise<undefined>>();
   /** Finder windows whose pre-click read is queued or running. */
   private readonly prewarming = new Set<string>();
+  /** The in-flight Finder prewarm for each current window. */
+  private readonly prewarmReady = new Map<string, Promise<void>>();
 
   private pendingGapClick?: HeldClick;
   /** The event being consumed, kept so a gap can name the handler that raised it. */
@@ -875,6 +877,9 @@ export class GlobalRecording {
     if (this.reusableTree(binding)) return;
     const epoch = this.secureEpoch;
     this.prewarming.add(id);
+    let ready!: () => void;
+    const finished = new Promise<void>(resolve => { ready = resolve; });
+    this.prewarmReady.set(id, finished);
     const task = async () => {
       try {
         if (this.ended || epoch !== this.secureEpoch || this.secureOpen) return;
@@ -893,6 +898,8 @@ export class GlobalRecording {
         // A prewarm is opportunistic; the click keeps its own evidence.
       } finally {
         this.prewarming.delete(id);
+        this.prewarmReady.delete(id);
+        ready();
       }
     };
     this.scheduleSettle(task);
@@ -1102,6 +1109,11 @@ export class GlobalRecording {
       // made against, so finishing it first is what keeps a click in a freshly
       // drawn page named instead of reduced to a bare point.
       await this.settledBefore(binding);
+      // The first click often lands while the Finder prewarm started at focus
+      // is still reading. That read began before the click, so it describes the
+      // window the click was made in; wait for it instead of losing the item to
+      // the folder the click opened.
+      if (finder) await this.awaitPrewarm(binding, this.snapshotBudgetMs);
       // The tree read before the click is kept here, before the click's own read
       // can retire the window cache: a Finder click retitles its window, and the
       // cached tree is the only screen that still holds the item that was
@@ -1734,6 +1746,16 @@ export class GlobalRecording {
     binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>, options: { cache?: boolean } = {},
   ): ClickTarget | undefined {
     return this.settledLookup(binding, event, options).target;
+  }
+
+  /** Waits for the in-flight Finder prewarm, bounded by the read budget. */
+  private async awaitPrewarm(binding: WindowBinding, timeoutMs: number) {
+    const ready = this.prewarmReady.get(this.bindingId(binding));
+    if (!ready) return;
+    await Promise.race([
+      ready,
+      new Promise<void>(resolve => setTimeout(resolve, Math.max(0, timeoutMs))),
+    ]);
   }
 
   /**
