@@ -653,8 +653,16 @@
                 "type": "string"
               },
               "confirmedBy": {
-                "const": "operator",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "const": "operator",
+                    "type": "string"
+                  },
+                  {
+                    "const": "auto",
+                    "type": "string"
+                  }
+                ]
               },
               "timeoutMs": {
                 "minimum": 1000,

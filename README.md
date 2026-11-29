@@ -354,7 +354,7 @@ v2 flow 顶层没有 `target`，每一步用 `scope` 声明窗口、应用或系
 
 v2 实时回放需要显式 `--foreground`，因为它会跨 App 抢前台并注入输入。运行时一次只持有一个前台租约（`~/.cuekeeper/run.lock`，可用 `CUEKEEPER_STATE_DIR` 改目录），取消、失败和正常结束都会释放。每步先按 `windowKey` 绑定进程实例与原生窗口号，再确认前台；窗口被移动或改名不影响绑定，同名新窗口不会接管旧 `windowKey`，进程重启、路径错误副本和人工切走分别以 `APP_AMBIGUOUS`、`APP_PATH_INVALID`、`FOCUS_INTERRUPTED` 停在原步骤。
 
-密码与系统授权界面不中止整条录制：连续 secure 区间折叠成一个 `manual_checkpoint`，区间内的按键、文本、截图和剪贴板一律丢弃，系统授权界面（Security Agent）不作为可回放的作用域。回放暂停后由操作者在真实界面完成授权或输入密码，再回到运行终端输入 `continue` 独立确认；CueKeeper 只验证系统 secure 状态已清除且 `resume` 的只读条件成立，默认等待 120 秒。取消、超时或无法证实恢复都会停在该检查点，后续步骤不执行，报告只记录检查点、触发步、恢复条件与结果。含检查点的 flow 需要交互式终端，`--json` 会在任何桌面操作前以 `MANUAL_CHECKPOINT_REQUIRED` 拒绝；secure 状态探测和录制一样来自 `npm run build:recorder` 构建的 helper。密码、Keychain 内容和授权值不进入 flow、报告、日志或 argv。
+密码与系统授权界面不中止整条录制：连续 secure 区间折叠成一个 `manual_checkpoint`，区间内的按键、文本、截图和剪贴板一律丢弃，系统授权界面（Security Agent）不作为可回放的作用域。工作台在启动时把安全输入检查点交给登录钥匙串里的管理员密码自动完成：用 AX `set-value` 写入密码框并提交，随后验证 secure 状态已清除且 `resume` 只读条件成立；没有保存密码时，回放开始前直接报 `AUTO_CREDENTIAL_REQUIRED`，不再暂停等操作者。CLI 保持手动路径，显式传 `--auto-checkpoints` 才使用钥匙串。系统弹框（`system_dialog`）仍需人工处理。密码只短暂经过进程内存，不进入 flow、报告、日志或 argv；取消、超时或无法证实恢复都会停在检查点，后续步骤不执行。含检查点的 flow 需要交互式终端，`--json` 在手动模式下会在任何桌面操作前以 `MANUAL_CHECKPOINT_REQUIRED` 拒绝。
 
 macOS 全局录制也会把 `CoreServicesUIAgent` 的可见弹框（包括由该系统进程显示的 Gatekeeper 安全提示）保存为人工检查点，原因是 `system_dialog`。例如从 Finder 双击 `.pkg` 后，录制会把弹框检查点放在该双击之后。回放先等待检测到弹框，操作者处理后在运行终端输入 `continue`，CueKeeper 确认弹框关闭、secure 状态清除且恢复条件成立后才继续。只记录弹框的出现与消失，弹框的文案和操作留在桌面界面。使用此功能需要重新构建录制 helper。
 

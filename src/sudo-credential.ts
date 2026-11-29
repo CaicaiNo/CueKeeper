@@ -19,6 +19,12 @@ export interface SudoKeychainStore {
   setWithPassword(password: string): Promise<{ account: string; service: string }>;
   /** Metadata only: never asks `security` to print the password. */
   status(): Promise<{ account: string; service: string; configured: boolean }>;
+  /**
+   * Reads the password for an explicitly enabled automatic secure-input
+   * checkpoint. The result stays in memory and is never put in argv, a log or
+   * a report.
+   */
+  readPassword(): Promise<string>;
   clear(): Promise<{ account: string; service: string; removed: boolean }>;
 }
 
@@ -165,6 +171,43 @@ export function createSudoKeychainStore(options: SudoKeychainOptions = {}): Sudo
         `The login keychain could not be queried (security exited with ${result.code ?? 'a signal'})`,
         true,
       );
+    },
+
+    async readPassword() {
+      assertPlatform(platform);
+      return new Promise<string>((resolvePromise, rejectPromise) => {
+        let child: ReturnType<typeof nodeSpawn>;
+        try {
+          child = launch(security, [
+            'find-generic-password', '-s', service, '-a', account, '-w',
+          ], { stdio: ['ignore', 'pipe', 'ignore'] });
+        } catch {
+          rejectPromise(new Fault('SUDO_CREDENTIAL_UNAVAILABLE',
+            'The system security binary could not be started', true));
+          return;
+        }
+        let output = '';
+        child.stdout?.on('data', chunk => { output += String(chunk); });
+        child.once('error', () => rejectPromise(new Fault('SUDO_CREDENTIAL_UNAVAILABLE',
+          'The system security binary could not be started', true)));
+        child.once('close', code => {
+          if (code !== 0) {
+            rejectPromise(new Fault('SUDO_CREDENTIAL_UNAVAILABLE',
+              code === itemNotFound
+                ? 'No administrator credential is stored in the login keychain'
+                : `The login keychain could not be read (security exited with ${code ?? 'a signal'})`,
+              true));
+            return;
+          }
+          const password = output.replace(/\r?\n$/, '');
+          if (!password || password.length > 1024 || /[\r\n\0]/.test(password)) {
+            rejectPromise(new Fault('SUDO_PASSWORD_INVALID',
+              'The stored administrator password is empty, too long, or contains a line break'));
+            return;
+          }
+          resolvePromise(password);
+        });
+      });
     },
 
     async clear() {

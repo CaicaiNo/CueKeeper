@@ -340,6 +340,7 @@ function harness(t, options = {}) {
     ...((overrides.launchTimeoutMs ?? options.launchTimeoutMs) === undefined
       ? {} : { launchTimeoutMs: overrides.launchTimeoutMs ?? options.launchTimeoutMs }),
     ...(overrides.checkpoints === undefined ? {} : { checkpoints: overrides.checkpoints }),
+    ...(overrides.autoCheckpoint === undefined ? {} : { autoCheckpoint: overrides.autoCheckpoint }),
     ...(overrides.secureInputActive === undefined ? {} : { secureInputActive: overrides.secureInputActive }),
     ...(overrides.systemDialogVisible === undefined ? {} : { systemDialogVisible: overrides.systemDialogVisible }),
     ...(overrides.systemCheckDeps === undefined ? {} : { systemCheckDeps: overrides.systemCheckDeps }),
@@ -1080,6 +1081,26 @@ test('a cancelled checkpoint blocks and sends no later step', async t => {
   });
   assert.equal(entry(report, 'type-note').status, 'skipped');
   assert.deepEqual(callsOf(world.world, 'type'), []);
+});
+
+test('an automatic secure checkpoint runs without an operator channel', async t => {
+  const world = harness(t);
+  let automatic = 0;
+  const report = await world.run(checkpointFlow(), {
+    autoCheckpoint: async request => {
+      automatic += 1;
+      assert.equal(request.reason, 'secure_input');
+      assert.equal(request.triggerStepId, 'install');
+    },
+    secureInputActive: async () => false,
+  });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(automatic, 1);
+  assert.deepEqual(entry(report, 'auth').checkpoint, {
+    reason: 'secure_input', triggerStepId: 'install', timeoutMs: 20_000, confirmedBy: 'auto',
+  });
+  assert.deepEqual(callsOf(world.world, 'type'), [['type', '@w21:e1', 'draft text']]);
+  assert.ok(reportV2Check.Check(report));
 });
 
 test('a checkpoint without an operator channel blocks before the hand-off', async t => {

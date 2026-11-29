@@ -19,7 +19,7 @@ import type { InstallStateDeps } from './install-state.js';
 import { Fault, contains, flatten, hitTest, resolve, toLocator } from './locator.js';
 import type { Located, Node, Point, Snapshot } from './locator.js';
 import { CheckpointFault, runHandOff } from './manual-checkpoint.js';
-import type { CheckpointChannel, CheckpointMetadata } from './manual-checkpoint.js';
+import type { CheckpointChannel, CheckpointMetadata, CheckpointRequest } from './manual-checkpoint.js';
 import { ReportV2Session } from './report-v2.js';
 import type { AppIdentityRecord, StepResult } from './report-v2.js';
 import { RunLease, ScopeResolver } from './scope.js';
@@ -61,6 +61,12 @@ export interface FlowV2RunOptions {
   onEntry?: (entry: import('./contracts-v2.js').ReportV2Entry) => void;
   /** Operator hand-off channel; a checkpoint without one blocks the run. */
   checkpoints?: CheckpointChannel;
+  /**
+   * Explicitly enabled automatic secure-input path. It is given the password
+   * from the login keychain, types it into the active system prompt and submits
+   * it; verification still uses the same secure-input/resume probes.
+   */
+  autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
   /** System secure input probe; a hand-off cannot prove recovery without it. */
   secureInputActive?: () => Promise<boolean>;
   /** Read-only visibility of supported macOS system dialogs. */
@@ -805,6 +811,7 @@ class StepRunner {
     appPaths: Readonly<Record<string, string>>;
     baselineDir?: string;
     checkpoints?: CheckpointChannel;
+    autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
     secureInputActive?: () => Promise<boolean>;
     systemDialogVisible?: () => Promise<boolean>;
     /** True when a checkpoint in the flow makes secure-state proof mandatory. */
@@ -2412,7 +2419,8 @@ class StepRunner {
   ): Promise<StepOutcome> {
     const channel = this.ctx.checkpoints;
     const probe = this.ctx.secureInputActive;
-    if (!channel || !probe) {
+    const automatic = this.ctx.autoCheckpoint !== undefined && step.reason === 'secure_input';
+    if (!probe || (!channel && !automatic)) {
       throw new Fault('MANUAL_CHECKPOINT_REQUIRED',
         'A manual checkpoint needs an operator confirmation channel and the secure input probe; ' +
         'run it from an interactive terminal with the rebuilt capture helper', true);
@@ -2427,21 +2435,29 @@ class StepRunner {
       timeoutMs: step.timeoutMs ?? defaultCheckpointTimeoutMs,
       reason: step.reason,
     };
+    const autoChannel: CheckpointChannel = {
+      async announce() {},
+      async confirm() { return 'continue'; },
+    };
+    if (automatic) await this.ctx.autoCheckpoint!(request);
     const checkpoint: CheckpointMetadata = await runHandOff({
       request,
-      channel,
+      channel: automatic ? autoChannel : channel!,
       signal: this.signal,
-      timeoutMs: request.timeoutMs,
+      // A submitted password either clears the prompt quickly or is wrong;
+      // do not hold the desktop for the full manual timeout.
+      timeoutMs: automatic ? Math.min(request.timeoutMs, 20_000) : request.timeoutMs,
       probe: {
         secureInput: probe,
         ...(this.ctx.systemDialogVisible ? { systemDialogVisible: this.ctx.systemDialogVisible } : {}),
         resume: () => this.resumeHolds(step),
       },
     });
-    // The operator just used the desktop; the next step brings its own window
-    // forward instead of treating that interaction as an unexpected focus steal.
+    // The automatic path or the operator just used the desktop; the next step
+    // brings its own window forward instead of treating that interaction as an
+    // unexpected focus steal.
     this.resolver.acceptHandoff();
-    return { checkpoint };
+    return { checkpoint: automatic ? { ...checkpoint, confirmedBy: 'auto' } : checkpoint };
   }
 
   /** The checkpoint's read-only resume condition, evaluated without input. */
@@ -2873,6 +2889,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     appPaths: flow.appPaths ?? {},
     ...(options.baselineDir === undefined ? {} : { baselineDir: options.baselineDir }),
     ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
+    ...(options.autoCheckpoint === undefined ? {} : { autoCheckpoint: options.autoCheckpoint }),
     ...(options.secureInputActive === undefined ? {} : { secureInputActive: options.secureInputActive }),
     ...(systemDialogVisible === undefined ? {} : { systemDialogVisible }),
     requireSecureState: flow.steps.some(step => step.kind === 'manual_checkpoint'),

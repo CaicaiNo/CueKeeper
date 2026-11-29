@@ -132,6 +132,17 @@ test('set, status and clear drive security without ever putting the password in 
   }
 });
 
+test('readPassword returns the keychain value only when one exists', async t => {
+  const { store, calls } = await storeFixture(t);
+  await assert.rejects(store.readPassword(), error =>
+    error.code === 'SUDO_CREDENTIAL_UNAVAILABLE' && /No administrator credential/.test(error.message));
+  await store.set();
+  assert.equal(await store.readPassword(), 'keychain-password-99');
+  assert.deepEqual((await calls()).at(-1), [
+    'find-generic-password', '-s', sudoKeychainService, '-a', 'tester', '-w',
+  ]);
+});
+
 test('a password supplied by the workbench travels over stdin, never argv', async t => {
   const root = await scratch(t);
   const state = join(root, 'item');

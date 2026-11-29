@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -175,6 +175,14 @@ export interface Desktop {
   clickScreen(point: Point, options?: { button?: 'left' | 'right' }): Promise<Delivery | undefined>;
   /** Type into the keyboard focus, for controls that AX does not expose. */
   typeFocused(text: string, app?: string, options?: { selectAll?: boolean }): Promise<void>;
+  /**
+   * Type into the current secure-input prompt and submit it. The text travels
+   * over osascript's stdin, never argv; only the automatic checkpoint path
+   * calls this with a keychain credential.
+   */
+  typeSecureFocused(text: string): Promise<void>;
+  /** Set an element's accessibility value; used only by the auto-checkpoint field. */
+  setValue(ref: string, text: string): Promise<void>;
   /** Semantic AX press with no physical delivery, for transient menus. */
   clickSemantic(ref: string): Promise<Delivery | undefined>;
   focusWindow(windowId: string, timeoutMs?: number): Promise<void>;
@@ -597,6 +605,43 @@ export async function withDesktop<T>(
         // the semantic AX press lands inside it.
         return act('click', [ref], undefined, false);
       },
+      async setValue(ref, text) {
+        // The value travels over stdin, never argv; secure fields reject the
+        // physical keyboard path but some expose AXValue to an authorized app.
+        await act('set-value', [ref, '--stdin'], text, false);
+      },
+
+      async typeSecureFocused(text) {
+        if (!options.headed) {
+          throw new Fault('HEADED_REQUIRED', 'Secure input requires a headed replay');
+        }
+        const escaped = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const script = [
+          'tell application "System Events"',
+          `keystroke "${escaped}"`,
+          'delay 0.08',
+          'key code 36',
+          'end tell',
+        ].join('\n');
+        await new Promise<void>((resolvePromise, rejectPromise) => {
+          const child = spawn('/usr/bin/osascript', ['-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+          let errorText = '';
+          child.stderr?.on('data', chunk => {
+            if (errorText.length < 4096) errorText += String(chunk);
+          });
+          child.once('error', () => rejectPromise(new Fault('SECURE_INPUT_FAILED',
+            'The System Events helper could not be started; grant CueKeeper Automation access', true)));
+          child.once('close', code => {
+            if (code === 0) resolvePromise();
+            else rejectPromise(new Fault('SECURE_INPUT_FAILED',
+              `The secure input prompt rejected the automatic input (osascript exited with ${code ?? 'a signal'})` +
+              (errorText.trim() ? `: ${errorText.trim()}` : '')));
+          });
+          // The password is in the stdin pipe, not argv or the environment.
+          child.stdin?.end(`${script}\n`);
+        });
+      },
+
       async typeFocused(text, app, { selectAll = false } = {}) {
         // Finder's rename editor is not in the accessibility tree, so the
         // driver cannot address it. System Events types into whatever holds
@@ -885,6 +930,8 @@ export function offlineDesktop(data: unknown, expected: Target): Desktop {
     async snapshotSurface() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures do not include menus'); },
     async clickScreen() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot click screen points'); },
     async typeFocused() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot type into the desktop'); },
+    async typeSecureFocused() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot type into the desktop'); },
+    async setValue() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot set values'); },
     async clickSemantic() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot click menus'); },
     async snapshotWindow(windowId, title) {
       if (windowId !== snap.windowId) {

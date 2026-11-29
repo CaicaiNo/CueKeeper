@@ -825,6 +825,25 @@ test('a checkpoint flow waits in the workbench and resumes when the page answers
   assert.equal(after.checkpoint, undefined);
 });
 
+test('auto checkpoints refuse to start without a keychain credential', async t => {
+  const { root, directory, stub } = await checkpointFixture(t);
+  const { post } = await server(t, {
+    root, cliPath: stub, allowLive: true, autoCheckpoints: true,
+    sudoStore: {
+      async status() { return { account: 'tester', service: 'com.cuekeeper.sudo', configured: false }; },
+      async set() { throw new Error('not used'); },
+      async setWithPassword() { throw new Error('not used'); },
+      async readPassword() { throw new Error('not used'); },
+      async clear() { throw new Error('not used'); },
+    },
+  });
+  const session = await post('import', { directory });
+  await post('save', { session: session.id }, 201);
+  const body = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
+  assert.equal(body.error, 'AUTO_CREDENTIAL_REQUIRED');
+  assert.match(body.message, /cuekeeper sudo set/);
+});
+
 test('cancelling the checkpoint stops the run and skips later steps', async t => {
   const { root, directory, stub } = await checkpointFixture(t);
   const { post } = await server(t, { root, cliPath: stub, allowLive: true });

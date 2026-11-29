@@ -1514,7 +1514,53 @@ async function v2LiveDialog() {
     return [name, record];
   }));
   const checkpoints = flow.steps.filter(step => step.kind === 'manual_checkpoint');
+  const secureCheckpoints = checkpoints.filter(step => step.reason === 'secure_input');
+  const systemCheckpoints = checkpoints.filter(step => step.reason !== 'secure_input');
+  let credential;
+  if (secureCheckpoints.length) {
+    try {
+      credential = await api('sudo/status');
+      if (!stillCurrent()) return;
+    } catch {
+      credential = undefined;
+    }
+  }
   const screenHovers = flow.steps.filter(step => step.kind === 'hover' && step.scope?.kind === 'screen');
+  const password = input({
+    type: 'password', maxLength: 1024, autocomplete: 'new-password',
+    placeholder: '管理员密码',
+  });
+  const credentialStatus = el('p', { className: 'muted' },
+    credential?.configured
+      ? `自动授权 · 已保存管理员密码（${credential.account}）`
+      : '自动授权 · 尚未保存管理员密码；回放无法自动完成系统密码框。');
+  const passwordBox = el('div', { className: 'stack-list' },
+    field('管理员密码', password),
+    muted('只保存到登录钥匙串，不写入 flow、报告或本次回放参数。'));
+  passwordBox.hidden = credential?.configured === true;
+  const saveCredential = button('保存管理员密码', async () => {
+    if (!password.value) {
+      credentialStatus.textContent = '请先填写管理员密码';
+      return;
+    }
+    saveCredential.disabled = true;
+    try {
+      const saved = await api('sudo/set', { password: password.value, confirm: true });
+      password.value = '';
+      passwordBox.hidden = true;
+      credential = { ...saved, configured: true };
+      credentialStatus.textContent = `自动授权 · 已保存管理员密码（${saved.account}）`;
+    } catch (error) {
+      credentialStatus.textContent = `保存失败：${error.message}`;
+    } finally {
+      saveCredential.disabled = false;
+    }
+  }, { style: 'small primary', icon: 'lock' });
+  const autoCredential = secureCheckpoints.length ? el('div', { className: 'stack-list' },
+    el('h3', {}, '自动授权'),
+    credentialStatus,
+    passwordBox,
+    passwordBox.hidden ? undefined : saveCredential) : undefined;
   openDialog('实时回放全局录制流程', [
     muted(!live
       ? '当前有未保存的修改，请先保存工作流。'
@@ -1523,9 +1569,9 @@ async function v2LiveDialog() {
         : `将直接回放导入的录制文件：${live.path}`),
     muted('会占用前台并可能触发 macOS 权限提示；运行期间点「停止回放」会中断 CLI。'),
     ...(storedWarning ? [muted(`已存参数值读取失败，本次请手动填写：${storedWarning}`)] : []),
-    ...(checkpoints.length ? [muted(
-      `含 ${checkpoints.length} 个人工检查点：回放会暂停在检查点，由你在真实界面完成授权，` +
-      '再回到工作台点「已完成授权，继续」。工作台不接收密码；超时或取消就停在检查点。')] : []),
+    autoCredential,
+    ...(systemCheckpoints.length ? [muted(
+      `含 ${systemCheckpoints.length} 个系统弹框检查点：回放会暂停，由你在真实界面处理后再继续。`)] : []),
     ...(screenHovers.length ? [muted(
       `含 ${screenHovers.length} 条屏幕坐标悬停：只移动指针并停留，不点击、不聚焦；` +
       '坐标与录制时的屏幕布局绑定，窗口改名或版面变化后可能不再落在同一处。')] : []),
