@@ -268,6 +268,15 @@ const dragStep = object({
   from: element, to: element, durationMs: T.Integer({ minimum: 0, maximum: 60_000 }),
   path: T.Optional(T.Array(dragPoint, { maxItems: 64 })), button: clickButton,
 });
+
+// A window move is relative: the window and the drag vector, never the screen
+// point it started or ended at. Replay applies the same delta from wherever the
+// window is now, so a different starting position does not change the gesture.
+const moveWindowStep = object({
+  ...stepBase, kind: T.Literal('move_window'), scope: windowScope,
+  delta: dragPoint,
+  durationMs: T.Optional(T.Integer({ minimum: 0, maximum: 60_000 })),
+});
 // A hover keeps the screen point the pointer actually rested on. The element
 // locator still names the control a replay resolves, so a reflowed window binds
 // the same way; the point only says where inside it the pointer stopped, which
@@ -292,6 +301,10 @@ const windowHoverStep = object({
   ...stepBase, kind: T.Literal('hover'), scope: windowScope, focusAfter,
   target: element, durationMs: T.Integer({ minimum: 0, maximum: 60_000 }),
   point: T.Optional(clickPoint),
+  // The resting point relative to the resolved control's bounds origin. A
+  // window move or reflow moves the control, so the offset follows it; the
+  // absolute point stays as the older fallback.
+  offset: T.Optional(dragPoint),
 });
 // No `target` and no `focusAfter`: the point is the address, and a hover never
 // takes focus anyway.
@@ -368,11 +381,12 @@ const gapCodes = T.Union([
   T.Literal('CAPTURE_SCOPE_UNVERIFIED'), T.Literal('STALE_CAPTURE'),
   T.Literal('CROSS_SCOPE_GESTURE'), T.Literal('PRIVACY_REDACTED'),
   T.Literal('SECURE_INPUT'), T.Literal('IME_COMMIT_UNVERIFIED'), T.Literal('CAPTURE_GAP'),
+  T.Literal('WINDOW_MOVE_UNPROVEN'),
 ]);
 const gapStep = object({ ...stepBase, kind: T.Literal('gap'), code: gapCodes });
 
 const step = T.Union([
-  clickStep, typeStep, keyStep, scrollStep, dragStep, windowHoverStep, screenHoverStep, pasteStep,
+  clickStep, typeStep, keyStep, scrollStep, dragStep, moveWindowStep, windowHoverStep, screenHoverStep, pasteStep,
   waitStep, assertStep, launchApp, activateApp, focusWindow, openSystemSurface,
   surfacePress, manualCheckpoint, gapStep,
 ]);
@@ -423,7 +437,7 @@ const phase = T.Union([
 const entryId = T.String({ minLength: 1, maxLength: 196 });
 const entryKind = T.Union([
   T.Literal('click'), T.Literal('type'), T.Literal('key'), T.Literal('scroll'),
-  T.Literal('drag'), T.Literal('hover'), T.Literal('paste'), T.Literal('wait'),
+  T.Literal('drag'), T.Literal('move_window'), T.Literal('hover'), T.Literal('paste'), T.Literal('wait'),
   T.Literal('assert'), T.Literal('launch_app'), T.Literal('activate_app'),
   T.Literal('focus_window'), T.Literal('open_system_surface'), T.Literal('surface_press'),
   T.Literal('manual_checkpoint'), T.Literal('gap'),
@@ -450,7 +464,7 @@ const fallbackResult = object({
 // that ran in the fallback window carries this structure.
 const windowFallbackResult = object({
   reason: T.Union([
-    T.Literal('only_window'), T.Literal('focused'), T.Literal('sole_normal'),
+    T.Literal('only_window'), T.Literal('focused'), T.Literal('sole_normal'), T.Literal('target'),
   ]),
   recordedTitle: label,
   actualTitle: label,

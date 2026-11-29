@@ -500,21 +500,39 @@ function describeTargetOf(step: StepV2): string {
 }
 
 /**
- * The screen point a hover rests on. A recorded point wins when it still lands
- * inside the resolved control — or when the control has no bounds to compare
- * against, which is exactly the anonymous-container case the point exists for.
- * A point outside that control falls back to its centre; a point outside the
- * bound window is refused, because moving the pointer to another window would
- * be a different action, not a hover of this step.
+ * Container roles whose recorded point is the sub-control the operator aimed
+ * at. Centering a card because the card's own bounds moved away from that point
+ * hovers a different place and can miss the tooltip the next step needs.
  */
-function hoverPoint(node: Node, recorded: Point | undefined, snapshot: Snapshot): Point {
-  if (recorded) {
-    if (!contains(snapshot.tree.bounds, recorded)) {
-      throw new Fault('UNSAFE_POINT',
-        `The recorded hover point ${recorded.join(',')} is outside the bound window; ` +
-        'the window moved or resized since the recording — edit the step and pick the target again');
-    }
-    if (!node.bounds || contains(node.bounds, recorded)) return recorded;
+const hoverContainerRoles = new Set([
+  'group', 'webarea', 'scrollarea', 'layoutarea', 'splitgroup', 'toolbar', 'panel', 'unknown',
+]);
+
+/** Whether a recorded point is kept for this resolved control. */
+function hoverKeepsPoint(node: Node, recorded: Point | undefined) {
+  return recorded !== undefined &&
+    (!node.bounds || contains(node.bounds, recorded) || hoverContainerRoles.has(node.role));
+}
+
+/**
+ * The screen point a hover rests on. A recorded control-relative offset is the
+ * strongest evidence: it follows the control and its window. Without one the
+ * absolute point is kept while it is still inside the window; a point outside
+ * the moved window falls back to the resolved control's centre, so a window
+ * drag cannot turn every later hover into an unsafe coordinate.
+ */
+function hoverPoint(
+  node: Node, recorded: Point | undefined, snapshot: Snapshot, offset?: Point,
+): Point {
+  if (offset && node.bounds) {
+    const point: Point = [
+      Math.round(node.bounds.x + offset[0]),
+      Math.round(node.bounds.y + offset[1]),
+    ];
+    if (contains(snapshot.tree.bounds, point)) return point;
+  }
+  if (recorded && contains(snapshot.tree.bounds, recorded) && hoverKeepsPoint(node, recorded)) {
+    return recorded;
   }
   if (!node.bounds) {
     throw new Fault('HOVER_UNRESOLVED', `${describeControl(node)} has no bounds to move to`);
@@ -1490,6 +1508,8 @@ class StepRunner {
       case 'activate_app':
         await this.resolver.requireRunning(step.scope.app);
         return {};
+      case 'move_window':
+        return this.moveWindowStep(step);
       case 'focus_window':
         try {
           await this.resolver.focusAfter(step.scope);
@@ -1648,6 +1668,78 @@ class StepRunner {
    * A control that can no longer be proved in the window is not clicked at its
    * old bounds: stale coordinates may belong to a different control by now.
    */
+  /**
+   * Move the bound window by the recorded delta. The flow stores no absolute
+   * origin: the current window position is the base, so a window that starts
+   * elsewhere still receives the same gesture. The driver's move is verified
+   * against a fresh read; a screen-edge clamp is reported, not hidden.
+   */
+  private async moveWindowStep(
+    step: Extract<StepV2, { kind: 'move_window' }>,
+  ): Promise<StepOutcome> {
+    // A move has no tree target to prove. When the recorded title is gone, the
+    // window the preceding activate_app brought forward is the window the
+    // operator moved; two same-titled windows are settled the same way.
+    const binding = await this.resolver.resolveWindow(step.scope, undefined, {
+      fallbackToActivated: true,
+    });
+    const before = await this.resolver.snapshot(binding);
+    const origin = before.tree.bounds;
+    if (!origin) {
+      throw new Fault('UNSAFE_POINT', 'The bound window has no bounds to move from');
+    }
+    const target: Point = [
+      Math.round(origin.x + step.delta[0]),
+      Math.round(origin.y + step.delta[1]),
+    ];
+    await this.desktop.moveWindow(binding.windowId, target[0], target[1]);
+    const after = await this.resolver.snapshot(binding);
+    const next = after.tree.bounds;
+    if (!next) {
+      throw new Fault('UNSAFE_POINT', 'The bound window has no bounds after the move');
+    }
+    const moved: Point = [Math.round(next.x - origin.x), Math.round(next.y - origin.y)];
+    const exact = Math.abs(moved[0] - step.delta[0]) <= 2 &&
+      Math.abs(moved[1] - step.delta[1]) <= 2;
+    const outcome: StepOutcome = {
+      delivery: exact ? 'delivered_verified' : 'delivered_unverified',
+      message: exact
+        ? `moved the window by ${moved[0]},${moved[1]}`
+        : `WINDOW_MOVE_CLAMPED: requested ${step.delta[0]},${step.delta[1]}, ` +
+          `observed ${moved[0]},${moved[1]} (the window edge or display bounds constrained it)`,
+    };
+    const notes: string[] = [];
+    if (binding.rebound) {
+      binding.rebound = false;
+      notes.push('window rebound after the recorded window was recreated');
+    }
+    if (binding.sharedTitle) {
+      const which = binding.sharedTitle === 'target' ? 'the one that held its target' : 'the focused one';
+      notes.push(`more than one window was titled "${step.scope.windowTitle}", so the step ran in ${which}`);
+    }
+    const usedFallback = binding.fallback === undefined ? undefined : {
+      reason: binding.fallback.reason,
+      recordedTitle: binding.fallback.recordedTitle,
+      actualTitle: binding.observedTitle,
+      actualWindowId: binding.windowId,
+    };
+    if (binding.fallback && !binding.fallback.reported) {
+      binding.fallback.reported = true;
+      if (binding.fallback.reason !== 'only_window') {
+        const which = binding.fallback.reason === 'focused'
+          ? 'focused'
+          : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
+        notes.push(
+          `window auto-located: recorded "${binding.fallback.recordedTitle}" → ` +
+          `current "${binding.fallback.actualTitle}" (${which})`);
+      }
+    }
+    const result = usedFallback === undefined ? outcome : { ...outcome, windowFallback: usedFallback };
+    if (!notes.length) return result;
+    const note = notes.join('; ');
+    return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
+  }
+
   private async clickWithRecovery(
     binding: WindowBinding,
     resolved: Actionable,
@@ -1864,11 +1956,11 @@ class StepRunner {
           // and why it was allowed to.
           if (binding.fallback.reason !== 'only_window') {
             const which = binding.fallback.reason === 'focused'
-              ? 'focused' : 'only non-minimized';
+              ? 'focused'
+              : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
             notes.push(
-              `window fallback: window "${binding.fallback.recordedTitle}" is gone; ` +
-              `continued in the app's ${which} window "${binding.fallback.actualTitle}" ` +
-              'after the step target resolved uniquely');
+              `window auto-located: recorded "${binding.fallback.recordedTitle}" → ` +
+              `current "${binding.fallback.actualTitle}" (${which})`);
           }
         }
         const result = usedFallback === undefined ? outcome : { ...outcome, windowFallback: usedFallback };
@@ -1920,6 +2012,15 @@ class StepRunner {
       );
       prepared = { ...resolution, bounds };
     } catch (error) {
+      // A read-only hover whose target vanished after a window move is not
+      // worth blocking every later step. Report it as skipped; a secure target,
+      // a lost foreground or a driver fault still fails.
+      if (error instanceof Fault && error.code === 'HOVER_TARGET_MISSING') {
+        return {
+          delivery: 'delivered_unverified',
+          message: `HOVER_SKIPPED (${error.message}); the read-only hover was skipped`,
+        };
+      }
       // Only a vanished/ambiguous window or element degrades. A secure target,
       // a point outside the proved window, a lost foreground or a driver fault
       // still fails: those say the desktop changed, not that the locator did.
@@ -1988,19 +2089,34 @@ class StepRunner {
         );
         await this.resolver.requireForeground(binding);
         const snapshot = await this.resolver.snapshot(binding);
-        // The recorded point belongs to this window. Check it before the element
-        // is resolved: when the window moved or shrank, a missing element must
-        // not turn a stale point into a "successful" screen hover. Outside the
-        // proved window is UNSAFE_POINT, exactly as it is after resolution.
-        if (recordedPoint !== undefined && !contains(snapshot.tree.bounds, recordedPoint)) {
-          throw new Fault('UNSAFE_POINT',
-            `The recorded hover point ${recordedPoint.join(',')} is outside the bound window; ` +
-            'the window moved or resized since the recording — edit the step and pick the target again');
+        const recordedOutside = recordedPoint !== undefined &&
+          !contains(snapshot.tree.bounds, recordedPoint);
+        let node: Node;
+        try {
+          ({ node } = resolve(snapshot, target));
+        } catch (error) {
+          // A stale outside point with no resolvable control still fails as an
+          // unsafe coordinate instead of silently succeeding.
+          if (recordedOutside && error instanceof Fault &&
+              (error.code === 'NOT_FOUND' || error.code === 'AMBIGUOUS')) {
+            throw new Fault('HOVER_TARGET_MISSING',
+              `The recorded hover point ${recordedPoint!.join(',')} is outside the moved window, ` +
+              `and ${describeTargetOf(step)} is not in the current window`);
+          }
+          throw error;
         }
-        const { node } = resolve(snapshot, target);
         if (node.secure) throw new Fault('UNSAFE_TARGET', 'Hover target is secure');
-        const point = hoverPoint(node, recordedPoint, snapshot);
+        const offset = (step as { offset?: Point }).offset;
+        const point = hoverPoint(node, recordedPoint, snapshot, offset);
         const notes: string[] = [];
+        if (recordedOutside) {
+          notes.push('the window moved since the recording; the hover followed the resolved control');
+        } else if (recordedPoint !== undefined && node.bounds && !contains(node.bounds, recordedPoint) &&
+            hoverKeepsPoint(node, recordedPoint)) {
+          // The point is the operator's real position; the container moved or
+          // reflowed around it. Keep the point but say so in the report.
+          notes.push('the recorded hover point is outside the resolved control; kept the recorded pointer position');
+        }
         if (binding.rebound) {
           binding.rebound = false;
           notes.push('window rebound after the recorded window was recreated');

@@ -3,7 +3,7 @@ export const sameTarget = (a, b) => a.app === b.app && a.window === b.window;
 
 export const KIND_LABELS = {
   click: '点击', doubleClick: '双击', tripleClick: '三击', rightClick: '右键', scroll: '滚轮',
-  drag: '拖拽', hover: '悬停', paste: '粘贴', type: '输入', key: '快捷键', wait: '等待',
+  drag: '拖拽', move_window: '移动窗口', hover: '悬停', paste: '粘贴', type: '输入', key: '快捷键', wait: '等待',
   assert: '断言', behavior: '行为', shell: 'Shell',
   launch_app: '启动', activate_app: '激活', focus_window: '聚焦窗口',
   open_system_surface: '打开系统界面', surface_press: '系统界面操作',
@@ -511,6 +511,13 @@ export function v2StepLabel(step, appName = id => id) {
     case 'key': return `快捷键 ${[...(step.modifiers ?? []), step.key].join('+')}`;
     case 'scroll': return `滚轮 ${targetLabel(step.target)}`;
     case 'drag': return `拖拽 ${targetLabel(step.from)} → ${targetLabel(step.to)}`;
+    case 'move_window': {
+      const [dx, dy] = step.delta ?? [0, 0];
+      const parts = [];
+      if (dx) parts.push(`${dx > 0 ? '向右' : '向左'} ${Math.abs(dx)}`);
+      if (dy) parts.push(`${dy > 0 ? '向下' : '向上'} ${Math.abs(dy)}`);
+      return `移动窗口 · ${parts.join('，') || '未移动'}`;
+    }
     case 'hover': return step.scope?.kind === 'screen'
       ? `悬停 · 屏幕坐标 (${step.point.join(', ')}) · ${step.durationMs} ms`
       : `悬停 · ${targetLabel(step.target)} · ${step.durationMs} ms`;

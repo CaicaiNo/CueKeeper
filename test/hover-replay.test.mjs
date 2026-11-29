@@ -107,10 +107,19 @@ else if (command === 'validate') data = null;
 console.log(JSON.stringify({ version: '1', command, ok: true, data }));
 `, { mode: 0o700 });
 
+  // The hover path must not depend on the machine's current secure-input
+  // focus, which is unrelated to the pointer proof under test.
+  const recorder = join(dir, 'cuekeeper-capture');
+  writeFileSync(recorder, `#!/usr/bin/env node
+const command = process.argv[2];
+console.log(JSON.stringify(command === '--system-dialog-state'
+  ? { visible: false } : { secure: false }));
+`, { mode: 0o700 });
   const env = {
     ...process.env,
     CUEKEEPER_AGENT_DESKTOP: driver,
     CUEKEEPER_APP_IDENTITY: identity,
+    CUEKEEPER_RECORDER: recorder,
     CUEKEEPER_STATE_DIR: join(dir, 'state'),
   };
   const run = (flow) => {
@@ -488,23 +497,39 @@ test('CLI: a resting point one pixel inside the left edge is delivered in full',
   assert.ok(points.every(([x, y]) => x - 1 >= 100 && y >= 100 && y < 700), JSON.stringify(points));
 });
 
-test('CLI: a resting point the fresh read cannot prove stops before the first move', t => {
+test('CLI: a recorded hover point outside its container keeps the operator position', t => {
   const cli = hoverFixture(t, {
     app: notesApp, appPath: notesPath, windows: notesWindows(), focusId: 'w-31',
-    snapshots: [
-      windowTree({ x: 100, y: 100, width: 800, height: 600 }, 'CLI Notes'),
-      {
-        complete: true,
-        window: { id: 'w-31', title: 'CLI Notes' },
-        tree: {
-          role: 'window', name: 'CLI Notes', bounds: { x: 165, y: 150, width: 20, height: 50 },
-          children: [],
-        },
+  });
+  // The target group covers y=150..190; the recorded point is elsewere in the
+  // same window. Centering the group would hover a different place.
+  const result = cli.run(hoverFlow({
+    app: notesApp, appPath: notesPath, title: 'CLI Notes', point: [400, 300],
+  }));
+  assert.equal(result.status, 0, result.stderr);
+  const entry = JSON.parse(result.stdout).data.entries[0];
+  assert.equal(entry.status, 'passed');
+  assert.equal(entry.deliveredVia, 'element');
+  assert.match(entry.message, /outside the resolved control/);
+  assert.deepEqual(movePoints(cli.calls()).at(-1), [400, 300]);
+});
+
+test('CLI: a resting point whose fresh target is gone skips the read-only hover', t => {
+  const cli = hoverFixture(t, {
+    app: notesApp, appPath: notesPath, windows: notesWindows(), focusId: 'w-31',
+    snapshots: [{
+      complete: true,
+      window: { id: 'w-31', title: 'CLI Notes' },
+      tree: {
+        role: 'window', name: 'CLI Notes', bounds: { x: 165, y: 150, width: 20, height: 50 },
+        children: [],
       },
-    ],
+    }],
   });
   const result = cli.run(hoverFlow({ app: notesApp, appPath: notesPath, title: 'CLI Notes', point: [400, 160] }));
   const output = JSON.parse(result.stdout);
-  assert.equal(output.data.entries[0].code, 'UNSAFE_POINT');
+  const entry = output.data.entries[0];
+  assert.equal(entry.status, 'passed', JSON.stringify(entry));
+  assert.match(entry.message, /HOVER_SKIPPED/);
   assert.deepEqual(cli.calls().filter(call => call.command === 'mouse-move'), []);
 });

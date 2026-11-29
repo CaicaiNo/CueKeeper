@@ -18,6 +18,10 @@ export interface PickCandidate {
   ref: string;
   role: string;
   name: string;
+  /** Current accessibility value, for text fields and other readable controls. */
+  value?: string;
+  /** Visible text when the platform exposes it separately from the name. */
+  text?: string;
   /** Role path from the window root, used in the CLI listing and when disambiguating. */
   path: string[];
   bounds?: Bounds;

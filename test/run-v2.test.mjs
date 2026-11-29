@@ -118,6 +118,15 @@ function fakeWorld(options = {}) {
       state.focused = windowId;
       state.hooks.afterFocus?.(state, windowId);
     },
+    async moveWindow(windowId, x, y) {
+      state.calls.push(['moveWindow', windowId, x, y]);
+      const window = byId(windowId);
+      if (!window) throw new Fault('WINDOW_NOT_FOUND', 'no such window');
+      const bounds = window.data.tree.bounds;
+      if (!bounds) throw new Fault('WINDOW_POSITION', 'no window bounds');
+      window.data.tree.bounds = { ...bounds, x, y };
+      return delivered('moveWindow');
+    },
     async focusedWindow() {
       const window = byId(state.focused);
       return window ? { id: window.id, title: window.title } : undefined;
@@ -1259,12 +1268,115 @@ test('a hover target with no bounds and no recorded point is unresolved', async 
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
 });
 
-test('a recorded hover point outside the bound window stops before any move', async t => {
+test('a window move applies its relative delta from the current origin', async t => {
+  const { world, run } = harness(t);
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move', name: 'Window move',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'move', kind: 'move_window', scope: notesScope,
+      delta: [120, -35], durationMs: 320,
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-21', 220, 65]]);
+  assert.equal(entry(report, 'move').delivery, 'delivered_verified');
+});
+
+test('a window move is relative when the window starts elsewhere', async t => {
+  const windows = initialWindows();
+  windows.find(window => window.id === 'w-21').data.tree.bounds = {
+    x: 300, y: 200, width: 800, height: 600,
+  };
+  const { world, run } = harness(t, { windows });
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move-relative', name: 'Window move relative',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'move', kind: 'move_window', scope: notesScope, delta: [120, -35],
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-21', 420, 165]],
+    'the current origin 300,200 is used, not the recorded start');
+});
+
+test('a window move takes the activated window when the recorded title is gone', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '访达', 'README.md'),
+    ],
+    focused: 'w-97',
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move', name: 'Finder move',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: '应用程序' },
+      delta: [63, 0], durationMs: 320,
+    }],
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-97', 163, 100]],
+    'the focused window that activation brought forward is moved by the relative delta');
+  assert.deepEqual(entry(report, 'move').windowFallback, {
+    reason: 'focused', recordedTitle: '应用程序', actualTitle: '访达', actualWindowId: 'w-97',
+  });
+  assert.match(entry(report, 'move').message ?? '', /window auto-located: recorded "应用程序" → current "访达" \(focused\)/);
+});
+
+test('a window move settles same-titled windows by the activated one', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [gitWindow('w-98', 'git'), gitWindow('w-97', 'git')],
+    focused: 'w-97',
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move-same-title', name: 'Finder move same title',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: 'git' },
+      delta: [10, 20],
+    }],
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-97', 110, 120]]);
+  assert.match(entry(report, 'move').message ?? '', /the focused one/);
+});
+
+test('a window move without an activated window does not guess', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move-unproved', name: 'Finder move unproved',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: '应用程序' },
+      delta: [63, 0],
+    }],
+  }));
+  const failed = entry(report, 'move');
+  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
+  assert.match(failed.message, /none is the activated window/);
+  assert.deepEqual(callsOf(world, 'moveWindow'), []);
+});
+
+test('a recorded hover point outside the moved window follows the resolved control', async t => {
   const { world, run } = harness(t, { headed: true });
   const report = await run(hoverFlow([notesHover('hover-notes', { point: [2000, 2000] })]));
-  assert.equal(entry(report, 'hover-notes').code, 'UNSAFE_POINT');
-  assert.match(entry(report, 'hover-notes').message, /recorded hover point 2000,2000 is outside the bound window/);
-  assert.deepEqual(callsOf(world, 'hoverAt'), []);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [420, 170]);
+  assert.match(entry(report, 'hover-notes').message, /window moved since the recording/);
 });
 
 test('a recorded point outside the control falls back to its centre, still inside the window', async t => {
@@ -1274,6 +1386,16 @@ test('a recorded point outside the control falls back to its centre, still insid
   const report = await run(hoverFlow([notesHover('hover-notes', { point: [150, 500] })]));
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [420, 170]);
+});
+
+test('a control-relative hover offset follows the control after a window move', async t => {
+  const { world, run } = harness(t, { headed: true });
+  const report = await run(hoverFlow([
+    notesHover('hover-notes', { point: [2000, 2000], offset: [30, 10] }),
+  ]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [150, 160],
+    'the offset is applied to the resolved control, not the stale absolute point');
 });
 
 test('a hover dwells at least 400 ms, and a longer recorded dwell is kept', async t => {
@@ -1388,11 +1510,12 @@ test('a secure hover target refuses instead of falling back', async t => {
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
 });
 
-test('a point outside the bound window and a lost foreground never fall back', async t => {
-  const outside = await harness(t, { headed: true }).run(
+test('a point outside the bound window follows the control, while a lost foreground still stops', async t => {
+  const outsideHarness = harness(t, { headed: true });
+  const outside = await outsideHarness.run(
     hoverFlow([notesHover('hover-notes', { point: [2000, 2000] })]));
-  assert.equal(entry(outside, 'hover-notes').code, 'UNSAFE_POINT');
-  assert.equal(entry(outside, 'hover-notes').deliveredVia, undefined);
+  assert.equal(outside.status, 'passed');
+  assert.deepEqual(callsOf(outsideHarness.world, 'hoverAt')[0][1], [420, 170]);
 
   const background = harness(t, { headed: true, focused: 'w-22' });
   const report = await background.run(hoverFlow([notesHover('hover-notes', { point: [360, 170] })]));
@@ -1401,9 +1524,9 @@ test('a point outside the bound window and a lost foreground never fall back', a
   assert.deepEqual(callsOf(background.world, 'hoverScreen'), []);
 });
 
-test('a point outside a proved window is refused before the element is resolved', async t => {
-  // The window moved; the recorded control is not in its tree at all. The stale
-  // point must not turn "element not found" into a successful screen hover.
+test('a moved window with a missing hover target skips the read-only hover and continues', async t => {
+  // The window moved; the recorded control is not in its tree at all. The
+  // read-only hover is skipped; the following click still runs.
   const { world, run } = harness(t, {
     headed: true,
     windows: [{
@@ -1420,13 +1543,20 @@ test('a point outside a proved window is refused before the element is resolved'
       },
     }],
   });
-  const report = await run(hoverFlow([notesHover('hover-notes', { point: [950, 170] })]));
+  const report = await run(hoverFlow([
+    notesHover('hover-notes', { point: [950, 170] }),
+    {
+      id: 'click-continue', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: 'Continue' },
+    },
+  ]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   const hover = entry(report, 'hover-notes');
-  assert.equal(hover.code, 'UNSAFE_POINT');
-  assert.match(hover.message, /recorded hover point 950,170 is outside the bound window/);
+  assert.match(hover.message, /HOVER_SKIPPED/);
   assert.equal(hover.deliveredVia, undefined);
   assert.deepEqual(callsOf(world, 'hoverScreen'), []);
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e9']]);
 });
 
 test('a driver fault after the move starts is reported once, never retried or degraded', async t => {
@@ -1887,7 +2017,7 @@ test('a missing recorded window continues in the app\'s single focused window af
   assert.deepEqual(passed.windowFallback, {
     reason: 'focused', recordedTitle: 'git', actualTitle: '桌面', actualWindowId: 'w-97',
   });
-  assert.match(passed.message ?? '', /window fallback: window "git" is gone/);
+  assert.match(passed.message ?? '', /window auto-located: recorded "git"/);
   // Input went only to the proven window, and it was already in front.
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
   assert.deepEqual(callsOf(world, 'focusWindow'), []);
@@ -1897,6 +2027,26 @@ test('a missing recorded window continues in the app\'s single focused window af
     world.state.calls.findIndex(call => call[0] === 'snapshotWindow') <
     world.state.calls.findIndex(call => call[0] === 'click'),
     'the candidate tree is read before any input');
+});
+
+test('a missing recorded window uses the target-proven default window when none is focused', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '访达', 'notes.txt'),
+      retitledWindow('w-97', '访达', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(fallbackClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '访达', actualWindowId: 'w-97',
+  });
+  assert.match(passed.message ?? '', /window auto-located: recorded "git"/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-98', 'w-97'],
+    'the first window without the target is rejected, the next one proves it');
 });
 
 function gatedFallbackFlow(step) {
@@ -2210,7 +2360,7 @@ test('a focused fallback window that matches the target twice is ambiguous and g
     [[], [], []]);
 });
 
-test('a focused fallback window without the target stops in WINDOW_NOT_FOUND', async t => {
+test('a focused fallback window without the target uses another window that proves it', async t => {
   const { world, run } = finderWorld(t, {
     windows: [
       retitledWindow('w-98', '下载', 'README.md'),
@@ -2219,13 +2369,14 @@ test('a focused fallback window without the target stops in WINDOW_NOT_FOUND', a
     focused: 'w-97',
   });
   const report = await run(fallbackClickFlow());
-  const failed = entry(report, 'click-control');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  // The old prefix is kept; the appended sentence says why no window stood in.
-  assert.match(failed.message, /No window titled "git" belongs to com.apple.finder \(its windows: "下载", "桌面"\)/);
-  assert.match(failed.message, /does not hold statictext "README\.md"/);
-  assert.deepEqual([callsOf(world, 'click'), callsOf(world, 'clickPoint'), callsOf(world, 'focusWindow')],
-    [[], [], []]);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '下载', actualWindowId: 'w-98',
+  });
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w98:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-97', 'w-98'],
+    'the focused window is tried first, then the target-proven one');
 });
 
 test('a recorded point never falls back to another window', async t => {
@@ -2265,7 +2416,7 @@ test('without a focused window the only non-minimized window stands in and is fo
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
 });
 
-test('two non-minimized windows without a focused one are not guessed between', async t => {
+test('two non-minimized windows without a focused one use the first target-proven window', async t => {
   const { world, run } = finderWorld(t, {
     windows: [
       retitledWindow('w-98', '下载', 'README.md'),
@@ -2274,10 +2425,14 @@ test('two non-minimized windows without a focused one are not guessed between', 
     focused: 'w-missing',
   });
   const report = await run(fallbackClickFlow());
-  const failed = entry(report, 'click-control');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /more than one non-minimized window could stand in/);
-  assert.deepEqual([callsOf(world, 'click'), callsOf(world, 'focusWindow')], [[], []]);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'click-control');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'target', recordedTitle: 'git', actualTitle: '下载', actualWindowId: 'w-98',
+  });
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w98:e1']]);
+  assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-98'],
+    'the first window whose tree proves the target is the default');
 });
 
 test('a secure target in the fallback window is refused', async t => {

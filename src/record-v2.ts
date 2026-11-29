@@ -271,6 +271,19 @@ function locatorKey(locator: ClickTarget) {
   return JSON.stringify(locator);
 }
 
+/**
+ * Text bursts merge by control identity, not by the optional path hint: the
+ * helper's focus evidence has no path, while the snapshot target now does.
+ * Path and index still belong to the replay target itself.
+ */
+function textKey(locator: ClickTarget) {
+  if (locator.kind !== 'element') return locatorKey(locator);
+  return JSON.stringify({
+    kind: 'element', role: locator.role, name: locator.name ?? '',
+    ...(locator.identifier === undefined ? {} : { identifier: locator.identifier }),
+  });
+}
+
 /** The AX role/name the helper read under the pointer, when it is usable. */
 function nativeLabel(value: unknown) {
   if (typeof value !== 'string') return undefined;
@@ -287,6 +300,11 @@ function snapshotRole(role: string) {
   const stripped = role.startsWith('AX') ? role.slice(2) : role;
   return /^[A-Za-z][A-Za-z0-9]*$/.test(stripped) ? stripped.toLowerCase() : role;
 }
+
+/** Roles that group other controls; a named one can still be a wrapper. */
+const containerRoles = new Set([
+  'group', 'webarea', 'scrollarea', 'layoutarea', 'splitgroup', 'toolbar', 'panel', 'unknown',
+]);
 
 function clampDelta(value: number) {
   return Math.max(-deltaLimit, Math.min(deltaLimit, Math.round(value)));
@@ -545,6 +563,8 @@ export class GlobalRecording {
   private readonly settling = new Map<string, Promise<undefined>>();
   /** Finder windows whose pre-click read is queued or running. */
   private readonly prewarming = new Set<string>();
+  /** The in-flight Finder prewarm for each current window. */
+  private readonly prewarmReady = new Map<string, Promise<void>>();
 
   private pendingGapClick?: HeldClick;
   /** The event being consumed, kept so a gap can name the handler that raised it. */
@@ -857,6 +877,9 @@ export class GlobalRecording {
     if (this.reusableTree(binding)) return;
     const epoch = this.secureEpoch;
     this.prewarming.add(id);
+    let ready!: () => void;
+    const finished = new Promise<void>(resolve => { ready = resolve; });
+    this.prewarmReady.set(id, finished);
     const task = async () => {
       try {
         if (this.ended || epoch !== this.secureEpoch || this.secureOpen) return;
@@ -875,6 +898,8 @@ export class GlobalRecording {
         // A prewarm is opportunistic; the click keeps its own evidence.
       } finally {
         this.prewarming.delete(id);
+        this.prewarmReady.delete(id);
+        ready();
       }
     };
     this.scheduleSettle(task);
@@ -1043,14 +1068,16 @@ export class GlobalRecording {
     const field = focusedTarget(event.focus);
     if (field) this.rememberFocus(this.focusKey(binding, event.focusGeneration), field);
     const fieldHit = !!field && !editableRole(hitRole) && contains(focusBounds(event.focus), event.point);
-    // A named hit is already addressable, so it needs no tree read at all. An
-    // unnamed one is only a container to the helper — Chromium/Electron apps
+    // An unnamed hit is only a container to the helper — Chromium/Electron apps
     // answer AXUIElementCopyElementAtPosition with an anonymous group above the
     // real control, and Finder names the file rather than the text field under
     // the pointer — so those clicks read the window tree to find the element a
-    // replay can address. A click inside the focused editable control keeps the
-    // field the helper proved, which needs no read either.
-    const needsTree = !hitRole || (!hitName && !fieldHit);
+    // replay can address. A named container can still be a wrapper: aTrust's
+    // left nav names the enclosing group "设置" while the click landed on the
+    // "工作台" label inside it, so a named group also asks the tree. A click
+    // inside the focused editable control keeps the field the helper proved.
+    const hitIsContainer = hitRole !== undefined && containerRoles.has(snapshotRole(hitRole));
+    const needsTree = !hitRole || (!hitName && !fieldHit) || (hitIsContainer && !fieldHit);
     let target: ClickTarget | undefined;
     let currentTree: Snapshot | undefined;
     if (!needsTree) {
@@ -1082,6 +1109,11 @@ export class GlobalRecording {
       // made against, so finishing it first is what keeps a click in a freshly
       // drawn page named instead of reduced to a bare point.
       await this.settledBefore(binding);
+      // The first click often lands while the Finder prewarm started at focus
+      // is still reading. That read began before the click, so it describes the
+      // window the click was made in; wait for it instead of losing the item to
+      // the folder the click opened.
+      if (finder) await this.awaitPrewarm(binding, this.snapshotBudgetMs);
       // The tree read before the click is kept here, before the click's own read
       // can retire the window cache: a Finder click retitles its window, and the
       // cached tree is the only screen that still holds the item that was
@@ -1256,6 +1288,13 @@ export class GlobalRecording {
     // The step limit drops a click without throwing; reporting success here
     // would let the caller believe the press survived.
     if (this.steps.length === before) return false;
+    if (target.kind === 'element' && containerRoles.has(target.role) && (target.name ?? '').trim()) {
+      // A named container can be a wrapper rather than the control the operator
+      // aimed at. It remains replayable, but the report says the exact control
+      // may need a pick when the next step depends on this position.
+      this.warn('CLICK_CONTAINER_TARGET',
+        'A click resolved to a named container; use 从窗口拾取 if the exact control matters');
+    }
     if (target.kind === 'point' && this.pendingPointWarning.size) {
       this.pointClickWarning.set(this.steps.length - 1, new Set(this.pendingPointWarning));
     }
@@ -1709,6 +1748,16 @@ export class GlobalRecording {
     return this.settledLookup(binding, event, options).target;
   }
 
+  /** Waits for the in-flight Finder prewarm, bounded by the read budget. */
+  private async awaitPrewarm(binding: WindowBinding, timeoutMs: number) {
+    const ready = this.prewarmReady.get(this.bindingId(binding));
+    if (!ready) return;
+    await Promise.race([
+      ready,
+      new Promise<void>(resolve => setTimeout(resolve, Math.max(0, timeoutMs))),
+    ]);
+  }
+
   /**
    * The tree this window was read as before the click: the read a previous
    * click scheduled (the screen the next click is made against), or the tree a
@@ -2014,8 +2063,15 @@ export class GlobalRecording {
         // The element's own bounds often belong to an anonymous container whose
         // centre is not the row the pointer stopped on, so the screen point the
         // helper resolved is kept with the step. It is inside the window because
-        // `hit` found the element there.
+        // `hit` found the element there. The offset makes that point follow the
+        // control (and its window) when replay runs elsewhere.
         point,
+        ...(node?.bounds ? {
+          offset: [
+            Math.round(point[0] - node.bounds.x),
+            Math.round(point[1] - node.bounds.y),
+          ],
+        } : {}),
       });
       return;
     }
@@ -2044,6 +2100,10 @@ export class GlobalRecording {
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
+    // A title-bar drag moves the window itself. Detect it before the
+    // content-drag gates: it has no element endpoints, and its window moves
+    // under the pointer, so endpoint hits and centering cannot describe it.
+    if (await this.detectWindowMove(binding, event)) return;
     if (event.fromWindowNumber && event.toWindowNumber && event.fromWindowNumber !== event.toWindowNumber) {
       this.pushGap('CROSS_SCOPE_GESTURE');
       return;
@@ -2099,6 +2159,71 @@ export class GlobalRecording {
     });
   }
 
+  /**
+   * The tree most recently read before an event, or undefined when it is too
+   * old to describe the same screen.
+   */
+  private treeBefore(binding: WindowBinding, seen: number): Snapshot | undefined {
+    const entries = [binding.settled, binding.cache]
+      .filter((entry): entry is { snapshot: Snapshot; at: number } => !!entry &&
+        entry.at <= seen && seen - entry.at <= this.snapshotTtlMs)
+      .sort((a, b) => b.at - a.at);
+    return entries[0]?.snapshot;
+  }
+
+  /**
+   * Whether a drag moved the bound window, and if so records the relative
+   * vector. The pointer delta is the gesture; the window origin before/after it
+   * is the proof. No absolute start or end point enters the flow, so replay can
+   * apply the same vector from wherever the window is then.
+   */
+  private async detectWindowMove(
+    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'drag' }>,
+  ): Promise<boolean> {
+    if (event.button === 'right') return false;
+    const pointer: [number, number] = [
+      Math.round(event.to[0] - event.from[0]),
+      Math.round(event.to[1] - event.from[1]),
+    ];
+    if (Math.abs(pointer[0]) < 3 && Math.abs(pointer[1]) < 3) return false;
+    const before = this.treeBefore(binding, event.seen);
+    let post: Snapshot | undefined;
+    try {
+      post = (await this.readWindow(binding)).snapshot;
+    } catch {
+      return false;
+    }
+    const after = post?.tree.bounds;
+    if (!after) return false;
+    const pre = before?.tree.bounds ?? {
+      x: after.x - pointer[0], y: after.y - pointer[1], width: after.width, height: after.height,
+    };
+    // A window move keeps the size; a resize is a different gesture.
+    if (Math.abs(pre.width - after.width) > 2 || Math.abs(pre.height - after.height) > 2) return false;
+    const delta: [number, number] = [after.x - pre.x, after.y - pre.y];
+    if (Math.abs(delta[0]) < 3 && Math.abs(delta[1]) < 3) return false;
+    // With a real pre-drag tree, the window's own origin change is the truth;
+    // a screen edge can make it shorter than the pointer delta. Without one,
+    // the pre-drag origin is derived from the pointer, so require agreement.
+    if (!before && (Math.abs(delta[0] - pointer[0]) > 2 || Math.abs(delta[1] - pointer[1]) > 2)) {
+      return false;
+    }
+    // The press must be in the title bar/chrome band, not in the content. The
+    // 64-point band covers standard and custom Electron title bars.
+    if (event.from[0] < pre.x - 2 || event.from[0] > pre.x + pre.width + 2 ||
+        event.from[1] < pre.y - 2 || event.from[1] > pre.y + 64) return false;
+    if (!this.claim(event, binding)) return true;
+    this.ensureScope(binding);
+    this.push({
+      kind: 'move_window',
+      scope: this.windowScope(binding),
+      delta: [Math.round(delta[0]), Math.round(delta[1])],
+      durationMs: Math.max(0, Math.min(60_000, Math.round(event.durationMs))),
+    });
+    this.cacheTree(binding, post!, this.now());
+    return true;
+  }
+
   private async onText(event: Extract<CaptureEvent, { kind: 'text' }>) {
     const binding = this.bindingFor(event);
     if (!binding) {
@@ -2130,7 +2255,7 @@ export class GlobalRecording {
       // event. A burst that already ended before the gap is complete and must
       // not be blamed for it.
       const sameControl = !droppedTarget || !this.textBurst ||
-        locatorKey(this.textBurst.target) === locatorKey(droppedTarget);
+        textKey(this.textBurst.target) === textKey(droppedTarget);
       if (this.textBurst && sameControl && this.textBurst.scope === scopeId &&
           this.textBurst.key === this.focusKey(binding, event.focusGeneration) &&
           event.t - this.textBurst.at <= textGapMs) {
@@ -2146,14 +2271,14 @@ export class GlobalRecording {
       const pending = this.pendingText;
       if (pending && pending.scopeId === scopeId && pending.key === key &&
           event.t - pending.at >= 0 && event.t - pending.at <= textGapMs) {
-        pending.drops.push(droppedTarget ? { locator: locatorKey(droppedTarget) } : {});
+        pending.drops.push(droppedTarget ? { locator: textKey(droppedTarget) } : {});
       }
       // The first character of a burst is often the one that was lost, so the
       // burst may not exist yet: remember where it belongs and mark it when it
       // is bound.
       this.droppedText = {
         scopeId, key: this.focusKey(binding, event.focusGeneration), at: event.t,
-        ...(droppedTarget ? { locator: locatorKey(droppedTarget) } : {}),
+        ...(droppedTarget ? { locator: textKey(droppedTarget) } : {}),
       };
       return;
     }
@@ -2218,7 +2343,7 @@ export class GlobalRecording {
     scope: WindowScope, scopeId: string, at: number, target: ElementLocator, snapshot?: Snapshot,
     text: { chars?: string; issues?: readonly InputValueIssue[]; key?: string } = {},
   ) {
-    const locatorId = locatorKey(target);
+    const locatorId = textKey(target);
     const burst = this.textBurst;
     if (burst && burst.scope === scopeId && burst.locator === locatorId &&
         at - burst.at <= textGapMs) {
@@ -2292,7 +2417,7 @@ export class GlobalRecording {
     if (Math.abs(at - dropped.at) > textGapMs) return;
     // A drop for another control in the same window must wait for that
     // control's burst instead of marking this one.
-    if (dropped.locator && dropped.locator !== locatorKey(target)) return;
+    if (dropped.locator && dropped.locator !== textKey(target)) return;
     this.droppedText = undefined;
     const entry = this.inputValues.get(name);
     if (!entry) return;
@@ -2414,7 +2539,7 @@ export class GlobalRecording {
     // A drop belongs to the buffered burst only when it named this same
     // control; otherwise it stays on the droppedText marker for its own burst.
     const ownDrop = pending.drops.some(drop =>
-      !drop.locator || drop.locator === locatorKey(target));
+      !drop.locator || drop.locator === textKey(target));
     this.bindText(pending.scope, pending.scopeId, pending.at, target, snapshot, {
       chars: pending.chars,
       issues: [...pending.issues, ...(ownDrop ? ['backlog_dropped' as const] : [])],

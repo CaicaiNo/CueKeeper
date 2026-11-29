@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -36,6 +36,7 @@ import {
 } from './shell.js';
 import { keepConfirmedSetup } from './setup.js';
 import { parseLibraryItem, parseTestItem, resolveSecrets } from './test-item.js';
+import { callMcpTool } from './mcp-tools.js';
 import { workbenchAssets } from './workbench-assets.js';
 import { BatchError, BatchRunner, listBatchCandidates } from './workbench-batch.js';
 import { createRecordController } from './workbench-record.js';
@@ -281,13 +282,27 @@ export async function startWorkbench(options: {
    * replace the live agent-desktop call with a fake desktop.
    */
   pickWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<WindowPickResult>;
+  /**
+   * The authenticated local MCP endpoint used by the stdio bridge. Disabled by
+   * default; the app shell enables it because it owns the TCC grant. A token
+   * and config path are generated when omitted.
+   */
+  mcp?: boolean | { token?: string; configPath?: string; stateRoot?: string };
   record?: { cli?: string; recordings?: string; stopTimeoutMs?: number };
   /** Tests replace the read-only probe that gates the record button. */
   recordHealth?: () => Promise<RecordHealth>;
   /** Tests replace the macOS Settings opener used by the first-run guide. */
   openSettings?: (id: 'accessibility' | 'input-monitoring') => void;
-  /** Tests replace the Finder reveal for the recorder binary. */
+  /** Tests replace the Finder reveal for the app that owns the TCC grant. */
   revealRecorder?: () => void;
+  /** Tests replace copying the app path to the macOS clipboard. */
+  copyRecorderPath?: () => void;
+  /** Tests replace the in-app recorder permission prompt. */
+  requestRecorderPermissions?: () => void;
+  /** Tests replace where a replay report is exported; defaults to ~/.cuekeeper/exports. */
+  exportsRoot?: string;
+  /** Tests replace the Finder reveal after a report export. */
+  openReportFolder?: (path: string) => void;
   /** Tests replace the sidecar reader a live run uses to prefill parameters. */
   resolveInputValues?: (flowPath: string, flowId: string) => Promise<InputValuesRead>;
   /** Tests replace the private directory a live run writes its inputs file to. */
@@ -330,13 +345,34 @@ export async function startWorkbench(options: {
       stdio: 'ignore', detached: true,
     }).unref();
   });
+  const recorderBinary = () => process.env.CUEKEEPER_RECORDER?.trim()
+    || fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
   const revealRecorder = options.revealRecorder ?? (() => {
     if (process.platform !== 'darwin') throw new Error('Finder reveal is available on macOS only');
-    const binary = process.env.CUEKEEPER_RECORDER?.trim()
-      || fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
     // The path is resolved on the server; the page cannot ask Finder to reveal
-    // an arbitrary file.
-    spawn('/usr/bin/open', ['-R', binary], { stdio: 'ignore', detached: true }).unref();
+    // an arbitrary file. macOS attributes the recorder's TCC grant to the app
+    // that launched it, so the Privacy lists need CueKeeper.app.
+    spawn('/usr/bin/open', ['-R', process.env.CUEKEEPER_APP_PATH?.trim() || recorderBinary()], {
+      stdio: 'ignore', detached: true,
+    }).unref();
+  });
+  const copyRecorderPath = options.copyRecorderPath ?? (() => {
+    if (process.platform !== 'darwin') throw new Error('Clipboard access is available on macOS only');
+    // pbcopy is the clipboard the System Settings file picker pastes from.
+    const child = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+    child.stdin?.end(process.env.CUEKEEPER_APP_PATH?.trim() || recorderBinary());
+  });
+  const requestRecorderPermissions = options.requestRecorderPermissions ?? (() => {
+    if (process.platform !== 'darwin') throw new Error('Recorder permission prompts are available on macOS only');
+    // Spawn the recorder as a child of the workbench, so macOS attributes the
+    // request to CueKeeper.app: the same responsible process used for recording.
+    spawn(recorderBinary(), ['--request-permissions'], { stdio: 'ignore', detached: true }).unref();
+  });
+  const exportRoot = options.exportsRoot ?? join(homedir(), '.cuekeeper', 'exports');
+  const openReportFolder = options.openReportFolder ?? (path => {
+    if (process.platform !== 'darwin') return;
+    // A fixed file the server just wrote; the page cannot name a path here.
+    spawn('/usr/bin/open', ['-R', path], { stdio: 'ignore', detached: true }).unref();
   });
   const workRoot = workdirRoot();
   const workdirFailure = await prepareWorkdir(workRoot);
@@ -385,6 +421,15 @@ export async function startWorkbench(options: {
     ...(options.startIndicator ? { startIndicator: options.startIndicator } : {}),
   });
   let origin: string;
+  const mcpOption = options.mcp;
+  const mcpEnabled = mcpOption === true || (typeof mcpOption === 'object' && mcpOption !== null);
+  const mcpToken = mcpEnabled
+    ? (typeof mcpOption === 'object' && mcpOption.token ? mcpOption.token : randomBytes(32).toString('hex'))
+    : undefined;
+  const mcpConfigPath = typeof mcpOption === 'object' && mcpOption.configPath
+    ? mcpOption.configPath
+    : join(homedir(), '.cuekeeper', 'mcp.json');
+  const mcpStateRoot = typeof mcpOption === 'object' ? mcpOption.stateRoot : undefined;
   const recorder = createRecordController({
     cli: options.record?.cli ?? fileURLToPath(new URL('./cli.js', import.meta.url)),
     recordings: options.record?.recordings,
@@ -595,7 +640,8 @@ export async function startWorkbench(options: {
     const asset = staticFiles.get(path);
     if (request.method === 'GET' && asset) {
       const data = await readFile(new URL(`../workbench/${asset[0]}`, import.meta.url));
-      response.writeHead(200, { 'Content-Type': asset[1] + '; charset=utf-8' }).end(data);
+      const type = asset[1].startsWith('image/') ? asset[1] : asset[1] + '; charset=utf-8';
+      response.writeHead(200, { 'Content-Type': type }).end(data);
       return;
     }
     if (request.method === 'GET' && path.startsWith('/app-icon/')) {
@@ -629,6 +675,37 @@ export async function startWorkbench(options: {
       }
       return send(response, 200, await (options.recordHealth ?? (() => captureHealth()))());
     }
+    // The stdio bridge authenticates with a per-run token, not the browser's
+    // workbench header. This endpoint only discovers and authors flows; it
+    // never runs one, so a model cannot deliver input through it.
+    if (path === '/mcp') {
+      if (!mcpToken) return send(response, 404, { error: 'MCP is disabled for this workbench' });
+      if (request.method !== 'POST') return send(response, 405, { error: 'Use POST for MCP' });
+      if (request.headers['x-cuekeeper-mcp'] !== mcpToken) {
+        return send(response, 403, { error: 'Invalid CueKeeper MCP token' });
+      }
+      if (request.headers['content-type'] !== 'application/json') {
+        return send(response, 415, { error: 'MCP needs application/json' });
+      }
+      const input = await readBody(request);
+      if (typeof input.tool !== 'string' || !input.tool) {
+        return send(response, 400, { ok: false, error: { code: 'MCP_INVALID_ARGUMENT', message: 'tool is required' } });
+      }
+      try {
+        const result = await callMcpTool(input.tool, input.args ?? {}, {
+          signal: AbortSignal.timeout(120_000),
+          ...(mcpStateRoot === undefined ? {} : { stateRoot: mcpStateRoot }),
+          ...(session === undefined ? {} : { extraRoots: [session.directory] }),
+        });
+        return send(response, 200, { ok: true, result });
+      } catch (error) {
+        const code = error instanceof Fault ? error.code : 'MCP_TOOL_FAILED';
+        return send(response, 400, {
+          ok: false,
+          error: { code, message: error instanceof Error ? error.message : String(error) },
+        });
+      }
+    }
     if (request.method !== 'POST' || request.headers.origin !== origin ||
         request.headers['x-cuekeeper-workbench'] !== '1' || request.headers['content-type'] !== 'application/json') {
       return send(response, 403, { error: 'Use the local CueKeeper workbench' });
@@ -652,11 +729,37 @@ export async function startWorkbench(options: {
       revealRecorder();
       return send(response, 200, { opened: true });
     }
+    if (path === '/api/guide/copy-recorder-path') {
+      copyRecorderPath();
+      return send(response, 200, { copied: true });
+    }
+    if (path === '/api/guide/request-recorder-permissions') {
+      requestRecorderPermissions();
+      return send(response, 200, { opened: true });
+    }
     if (path === '/api/record/start') return send(response, 200, await recorder.start(data));
     if (path === '/api/record/stop') {
       const result = await recorder.stop();
       const view = await importRecording(result);
       return send(response, 200, { ...result, ...(view ? { session: view } : {}) });
+    }
+    if (path === '/api/report/export') {
+      const report = data.report;
+      if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+        throw new Error('Export needs a replay report');
+      }
+      const flowId = typeof data.flowId === 'string' && data.flowId.trim()
+        ? data.flowId.trim() : 'report';
+      const safe = flowId.replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^[.-]+/, '').slice(0, 80) || 'report';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const text = `${JSON.stringify(report, null, 2)}\n`;
+      if (Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('The report is too large to export');
+      const target = join(exportRoot, `report-${safe}-${stamp}.json`);
+      await mkdir(exportRoot, { recursive: true, mode: 0o700 });
+      await writeFile(target, text, { mode: 0o600 });
+      openReportFolder(target);
+      return send(response, 200, { path: target });
     }
     if (path === '/api/import') {
       if (typeof data.directory !== 'string' || !data.directory.trim()) throw new Error('Enter a workflow file or run directory');
@@ -1403,6 +1506,18 @@ export async function startWorkbench(options: {
       resolve();
     });
   });
+  if (mcpToken) {
+    const config = {
+      version: 1,
+      url: `${origin!}/mcp`,
+      token: mcpToken,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    };
+    await mkdir(dirname(mcpConfigPath), { recursive: true, mode: 0o700 });
+    await writeFile(mcpConfigPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    await chmod(mcpConfigPath, 0o600);
+  }
   const stop = () => {
     // A recording or a batch outlives no server: stop it before the port closes.
     recorder.cancel();

@@ -19,7 +19,7 @@ const fallbackEntry = {
     reason: 'focused', recordedTitle: 'Cuekeeper 测试页', actualTitle: '新标签页',
     actualWindowId: 'w-31',
   },
-  message: 'window fallback: window "Cuekeeper 测试页" is gone; continued in the app\'s focused window "新标签页"',
+  message: 'window auto-located: recorded "Cuekeeper 测试页" → current "新标签页" (focused)',
 };
 
 async function bootPage(t) {
@@ -67,7 +67,7 @@ const stepRow = (document, id) => document.getElementById('timeline').children
   .filter(node => node.classList.contains('row'))
   .find(row => row.querySelector('.step-id')?.textContent === id);
 
-test('a fallback result is a yellow marker with a recorded → actual tooltip, not a failure', async t => {
+test('an auto-located window is a neutral marker with a recorded → actual tooltip, not a failure', async t => {
   const { document, flow } = await bootPage(t);
   const dry = document.getElementById('v2-editor').querySelector('.v2-header').children
     .find(node => node.textContent === 'dry-run');
@@ -79,10 +79,10 @@ test('a fallback result is a yellow marker with a recorded → actual tooltip, n
   assert.ok(fallbackRow, 'the fallback step renders');
   const chip = fallbackRow.querySelector('.window-fallback');
   assert.ok(chip, 'the fallback step carries a marker');
-  assert.ok(chip.classList.contains('badge-warning'), 'the marker is yellow');
-  assert.equal(chip.textContent, '窗口回退');
+  assert.ok(chip.classList.contains('badge-ghost'), 'the marker is neutral');
+  assert.equal(chip.textContent, '已自动定位');
   assert.equal(chip.getAttribute('title'),
-    '窗口回退 · 记录窗口「Cuekeeper 测试页」 → 实际窗口「新标签页」');
+    '已自动定位 · 记录窗口「Cuekeeper 测试页」 → 实际窗口「新标签页」');
   // The step still passed: the marker never turns it into a failure.
   const status = fallbackRow.querySelector('.row-status');
   assert.ok(status.classList.contains('status-passed'));
@@ -97,6 +97,6 @@ test('a fallback result is a yellow marker with a recorded → actual tooltip, n
   const count = windowFallbackSteps(flow).length;
   assert.ok(count > 0, `the fixture has fallback-capable steps (${count})`);
   const statusText = document.getElementById('status').textContent;
-  const sentence = `${count} 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）`;
+  const sentence = `${count} 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）`;
   assert.equal(statusText.split(sentence).length - 1, 1, statusText);
 });

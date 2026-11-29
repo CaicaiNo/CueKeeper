@@ -141,6 +141,10 @@
                 "type": "string"
               },
               {
+                "const": "move_window",
+                "type": "string"
+              },
+              {
                 "const": "hover",
                 "type": "string"
               },
@@ -813,6 +817,10 @@
                   },
                   {
                     "const": "sole_normal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "target",
                     "type": "string"
                   }
                 ]

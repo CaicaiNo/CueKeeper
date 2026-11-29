@@ -128,7 +128,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 - **唯一性证明**：候选窗口只读一次树（`snapshotWindow`），按该步自己的规则证明目标唯一；`drag` 两端都唯一，右键证明实际会按下的目标（只接受属于录制容器、或属于本步目标的选中行/上一次点击）；就绪读取必须始终保持绑定前的目标，不能稳定到另一行；回退快照的实测读取耗时计入预算。`secure` → `UNSAFE_TARGET`；0 命中 → `WINDOW_NOT_FOUND` / `fallback_target_absent`；多命中 → `AMBIGUOUS_TARGET` / `fallback_target_ambiguous`；坐标 → `fallback_point_target`；无可证元素目标 → `fallback_unprovable_step`。`fallback_target_absent` 在就绪屏障内也立即停止，不重读成 `TARGET_NOT_READY`；已回退绑定消失保留 `WINDOW_CHANGED`。证明的树直接用于派发；`confirmForeground` 在证明之后，候选已是前台时不发 `focus-window`。
 - **一次性**：同一 `windowKey` 只回退一次；回退绑定再消失时 `WINDOW_CHANGED`，不再换第二次。flow、hash、版本号都不改。
 - **报告**：条目带 `windowFallback: { reason, recordedTitle, actualTitle, actualWindowId }`，状态仍是通过；说明文字只写在该 key 第一条。失败时保留 `No window titled ... (its windows: ...)` 前缀并追加未回退原因。
-- **dry-run / 工作台**：dry-run 零桌面调用，只提示「N 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）」；菜单项走菜单表面路径，不计入；坐标步骤仍按 `UNSAFE_POINT` 拒绝。工作台直接消费服务端算出的同一个回退计数；结果用黄色「窗口回退」标记 + `记录窗口 → 实际窗口` tooltip，不标失败。
+- **dry-run / 工作台**：dry-run 零桌面调用，只提示「N 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）」；菜单项走菜单表面路径，不计入；坐标步骤仍按 `UNSAFE_POINT` 拒绝。工作台直接消费服务端算出的同一个回退计数；结果用灰色「已自动定位」标记 + `记录窗口 → 实际窗口` tooltip，不标失败。
 
 ## 拒绝码说明
 

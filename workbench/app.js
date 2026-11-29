@@ -52,7 +52,7 @@ const batchView = createBatchView({
 
 const KIND_ICONS = {
   click: 'pointer', doubleClick: 'pointerDouble', tripleClick: 'pointerDouble', rightClick: 'pointerRight',
-  scroll: 'wheel', drag: 'drag', hover: 'pointer', paste: 'clipboard', type: 'text', key: 'keyboard', wait: 'clock', assert: 'checkCircle',
+  scroll: 'wheel', drag: 'drag', move_window: 'appWindow', hover: 'pointer', paste: 'clipboard', type: 'text', key: 'keyboard', wait: 'clock', assert: 'checkCircle',
   behavior: 'layers', shell: 'terminal',
   launch_app: 'play', activate_app: 'appWindow', focus_window: 'crosshair',
   open_system_surface: 'layers', surface_press: 'pointer', manual_checkpoint: 'checkCircle', gap: 'list',
@@ -61,7 +61,7 @@ const KIND_ICONS = {
 /** The color a kind is read as: primary action, secondary text, accent key. */
 const KIND_TONES = {
   click: 'primary', doubleClick: 'primary', tripleClick: 'primary', rightClick: 'primary', hover: 'primary',
-  surface_press: 'primary', scroll: 'info', drag: 'info', paste: 'secondary', type: 'secondary',
+  surface_press: 'primary', scroll: 'info', drag: 'info', move_window: 'info', paste: 'secondary', type: 'secondary',
   key: 'accent', wait: 'info', assert: 'success', behavior: 'secondary', shell: 'neutral',
   launch_app: 'ghost', activate_app: 'ghost', focus_window: 'ghost', open_system_surface: 'ghost',
   manual_checkpoint: 'warning', gap: 'warning',
@@ -98,12 +98,14 @@ const statusBadge = status =>
 // A step that ran in a window the recorded title did not name stays a pass; the
 // yellow chip says why the window differs, without turning it into a failure.
 const windowFallbackTitle = fallback =>
-  `窗口回退 · 记录窗口「${fallback.recordedTitle}」 → 实际窗口「${fallback.actualTitle}」`;
+  `已自动定位 · 记录窗口「${fallback.recordedTitle}」 → 实际窗口「${fallback.actualTitle}」`;
+// This is a completed detail, not a warning: a neutral marker keeps the result
+// readable without asking the operator to investigate anything.
 const windowFallbackChip = entry => entry?.windowFallback
   ? el('span', {
-    className: 'badge badge-soft badge-sm badge-warning window-fallback',
+    className: 'badge badge-soft badge-sm badge-ghost window-fallback',
     title: windowFallbackTitle(entry.windowFallback),
-  }, '窗口回退')
+  }, '已自动定位')
   : undefined;
 const statusCell = (entry, detail) => {
   if (!entry) return el('span', { className: 'row-status' });
@@ -1405,7 +1407,7 @@ function v2DryRun() {
     status(`dry-run ${resultStatus[report.status] ?? report.status} · ${report.entries.length} 步` +
       (blocked.length ? ` · ${blocked.length} 步需确认` : failed.length ? ` · ${failed.length} 步异常` : '') +
       (fallbacks
-        ? ` · ${fallbacks} 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）`
+        ? ` · ${fallbacks} 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）`
         : ''),
     // Only a v2 dry run treats blocked as a confirmation step; every other run
     // keeps its original success / error tone.
@@ -1465,7 +1467,9 @@ async function v2LiveDialog() {
       storedWarning = error instanceof Error ? error.message : String(error);
     }
   }
-  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const confirmed = el('input', {
+    type: 'checkbox', className: 'checkbox checkbox-sm', checked: true,
+  });
   const remember = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
   const controls = new Map((flow.inputs ?? []).map(name => {
     const entry = stored.values?.[name];
@@ -1578,7 +1582,16 @@ function showV2Result(report) {
         stateCheckLabel(entry.stateCheck),
       ].filter(Boolean).join(' · '), windowFallbackChip(entry)));
   });
-  const exportReport = () => {
+  const exportReport = async () => {
+    try {
+      // The workbench writes the report next to its other data and reveals it
+      // in Finder; a browser download cannot open a folder from the page.
+      const result = await api('report/export', { report, flowId: report.flowId });
+      status(`报告已导出：${result.path}`, 'success');
+      return;
+    } catch {
+      // Keep the page download as a fallback when the local export is blocked.
+    }
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = el('a', { href: url, download: `report-${report.flowId}-${Date.now()}.json` });
@@ -3005,13 +3018,13 @@ function locatorFields(original, emptyPickHint, { collapsible = false } = {}) {
     });
   const narrowingControls = [
     el('label', { className: 'check-row' }, exactName, '要求名称完全一致（勾选且名称留空 = 只匹配没有名称的控件）'),
-    field('层级路径（path，可选）', path, '从窗口往下的中间层类型，用 / 分隔；同名控件分不开时才填'),
+    field('层级路径（path，可选）', path, '录制时自动保存，用来区分同名控件；页面变化对不上时会退回名称匹配'),
     field('同名控件序号（index，可选）', index, '类型和名称都相同的控件有多个时取第几个，从 0 开始'),
   ];
   const advanced = collapsible
     ? el('details', {
       className: 'locator-advanced',
-      open: Boolean(initial?.path?.length) || initial?.index !== undefined,
+      open: initial?.index !== undefined,
     },
     el('summary', {}, '高级定位'),
     muted('同名控件分不开时才需要这些条件；一般不用改。'),
@@ -3025,7 +3038,7 @@ function locatorFields(original, emptyPickHint, { collapsible = false } = {}) {
     index.value = target.index ?? '';
     // A pick or an edit can add a narrowing condition; show it rather than
     // leaving a now-active filter inside a closed block.
-    if (advanced && (target.path?.length || target.index !== undefined)) advanced.open = true;
+    if (advanced && target.index !== undefined) advanced.open = true;
     refresh();
   };
   const locator = () => {

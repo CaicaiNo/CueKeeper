@@ -155,6 +155,22 @@ test('a step time is optional, never negative, and leaves older flows valid', ()
   assert.equal(flowV2Check.Check(fraction), false);
 });
 
+test('a window move stores a relative delta, not an absolute origin', () => {
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move', name: 'Window move',
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'notes', windowTitle: 'QA Notes' },
+      delta: [120, -35], durationMs: 320,
+    }],
+  });
+  assert.deepEqual(flow.steps[0].delta, [120, -35]);
+  assert.equal(flowV2Check.Check(flow), true);
+  const short = structuredClone(flow);
+  short.steps[0].delta = [120];
+  assert.equal(flowV2Check.Check(short), false);
+});
+
 test('a hover point is optional, bounded and leaves older flows valid', () => {
   const hoverFlow = point => ({
     version: 2, id: 'hover-point', name: 'Hover point',
@@ -484,7 +500,7 @@ test('a window fallback is counted for element input steps and announced by the 
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout,
-    /注意：3 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）。/);
+    /注意：3 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）。/);
   // A point step still fails the dry run and no fallback hint is claimed for it.
   const pointed = { ...flow, steps: [...flow.steps, {
     id: 'click-point', kind: 'click', scope, target: { kind: 'point', point: [5, 5] },

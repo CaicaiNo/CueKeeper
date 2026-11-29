@@ -178,6 +178,8 @@ export interface Desktop {
   /** Semantic AX press with no physical delivery, for transient menus. */
   clickSemantic(ref: string): Promise<Delivery | undefined>;
   focusWindow(windowId: string, timeoutMs?: number): Promise<void>;
+  /** Move one window to an absolute screen position; the flow stores only delta. */
+  moveWindow(windowId: string, x: number, y: number, timeoutMs?: number): Promise<void>;
   screenshotWindow(windowId: string, timeoutMs?: number): Promise<Uint8Array>;
   /** Capture the whole window as PNG bytes without touching the window. */
   screenshot(app: string, windowId: string, timeoutMs?: number): Promise<Uint8Array>;
@@ -637,6 +639,13 @@ export async function withDesktop<T>(
           throw new Fault('WINDOW_CHANGED', 'The focused window did not match the bound window');
         }
       },
+      async moveWindow(windowId, x, y, timeoutMs = 5000) {
+        // The driver's absolute command; the flow's relative delta is added to
+        // the window's current origin before this call.
+        await call('move-window', [
+          '--window-id', windowId, `--x=${Math.round(x)}`, `--y=${Math.round(y)}`,
+        ], undefined, timeoutMs);
+      },
       async screenshotWindow(windowId, timeoutMs = 10_000) {
         const path = join(state, `assertion-${Date.now()}.png`);
         try {
@@ -887,6 +896,7 @@ export function offlineDesktop(data: unknown, expected: Target): Desktop {
       return snap;
     },
     async focusWindow() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot focus windows'); },
+    async moveWindow() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot move windows'); },
     async screenshotWindow() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures do not include window screenshots'); },
     async screenshot() {
       throw new Fault('WINDOW_MISMATCH', 'Offline fixtures do not include window screenshots');

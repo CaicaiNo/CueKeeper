@@ -14,7 +14,7 @@ import type { Snapshot } from './locator.js';
 // never takes over an existing key.
 
 /** The recorded window title no longer names a window of the app. */
-export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal';
+export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal' | 'target';
 
 /**
  * The recorded title named no window and this run bound another one after the
@@ -158,6 +158,7 @@ export class ScopeResolver {
     {
       repair = true,
       fallback,
+      fallbackToActivated = false,
     }: {
       repair?: boolean;
       /**
@@ -167,6 +168,14 @@ export class ScopeResolver {
        * never replaced by the app's front window.
        */
       fallback?: (candidate: WindowInfo) => Promise<Snapshot>;
+      /**
+       * A move_window step has no tree target to prove: moving the window is
+       * the whole action. When the recorded title is gone, it may take the
+       * app's activated window — the one this run last brought forward, or the
+       * app's focused window — and its sole visible window. No other step
+       * passes this, because every other input still needs its own target.
+       */
+      fallbackToActivated?: boolean;
     } = {},
   ): Promise<WindowBinding> {
     this.signal.throwIfAborted();
@@ -188,21 +197,30 @@ export class ScopeResolver {
       // Two windows can carry one title — a folder open twice, two documents
       // saved under one name. The flow was recorded in one of them, and the
       // step's own target is what tells them apart, so the runner supplies that
-      // test; without one the title stays ambiguous.
+      // test; a move_window has no target, so the activated window decides.
       if (!pick) {
-        throw new Fault('AMBIGUOUS_TARGET', `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
+        const visible = matches.filter(window => window.minimized !== true);
+        const focused = visible.filter(window => window.isFocused === true);
+        const activated = visible.find(window => window.id === this.expectedForeground);
+        const chosenMatch = focused.length === 1 ? focused[0] : activated;
+        if (!fallbackToActivated || chosenMatch === undefined) {
+          throw new Fault('AMBIGUOUS_TARGET', `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
+        }
+        chosen = chosenMatch;
+        sharedTitle = 'focused';
+      } else {
+        // A minimized window cannot be clicked, so it only stands in when every
+        // candidate is minimized.
+        const visible = matches.filter(window => window.minimized !== true);
+        const picked = await pick(visible.length ? visible : matches);
+        if (!picked) {
+          throw new Fault('AMBIGUOUS_TARGET', `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
+        }
+        chosen = picked.window;
+        sharedTitle = picked.reason;
       }
-      // A minimized window cannot be clicked, so it only stands in when every
-      // candidate is minimized.
-      const visible = matches.filter(window => window.minimized !== true);
-      const picked = await pick(visible.length ? visible : matches);
-      if (!picked) {
-        throw new Fault('AMBIGUOUS_TARGET', `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
-      }
-      chosen = picked.window;
-      sharedTitle = picked.reason;
     }
-    if (!chosen && repair && scope.app === 'com.apple.finder' && fallback === undefined) {
+    if (!chosen && repair && scope.app === 'com.apple.finder' && fallback === undefined && !fallbackToActivated) {
       // Finder's sidebar view ("最近使用") is a window title the replay can
       // reopen: the recorded click on that view only exists because the view
       // was already open. Pressing the sidebar item is preparation, not a
@@ -219,6 +237,7 @@ export class ScopeResolver {
       }
     }
     let fallbackReason: WindowFallbackReason | undefined;
+    let fallbackProved = false;
     if (!chosen) {
       // Finder and editors retitle their window as the user navigates
       // ("最近使用" → a folder name, "untitled" → a file name). When the app
@@ -228,27 +247,66 @@ export class ScopeResolver {
         chosen = owned[0];
         rebound = true;
         fallbackReason = 'only_window';
+        fallbackProved = fallbackToActivated;
       } else {
-        // The recorded title named no window. Before the run gives up it may
-        // continue in one window of the same process, but only one the step can
-        // prove: the app's single focused window, or its only non-minimized
-        // window. A proof callback is mandatory — without one nothing is bound.
+        // The recorded title named no window. Try the focused window first,
+        // then the other visible windows, and bind the first one whose tree
+        // holds the step's own target exactly once. This is the "default
+        // window" fallback: the title is only a label, the target is the proof.
         const visible = owned.filter(window => window.minimized !== true);
-        if (fallback && visible.length) {
-          const focused = visible.filter(window => window.isFocused === true);
+        const focused = visible.filter(window => window.isFocused === true);
+        if (!fallback) {
+          const activated = visible.find(window => window.id === this.expectedForeground);
           if (focused.length === 1) {
             chosen = focused[0];
             fallbackReason = 'focused';
+            fallbackProved = fallbackToActivated;
+          } else if (activated !== undefined) {
+            // The app was just activated and the driver did not mark a focused
+            // window in this read; the run's own last foreground is the window
+            // that activation brought forward.
+            chosen = activated;
+            fallbackReason = 'focused';
+            fallbackProved = fallbackToActivated;
           } else if (visible.length === 1) {
             chosen = visible[0];
             fallbackReason = 'sole_normal';
+            fallbackProved = fallbackToActivated;
+          }
+        } else {
+          const ordered = [...focused, ...visible.filter(window => window.isFocused !== true)];
+          let proofError: unknown;
+          for (const candidate of ordered) {
+            try {
+              await fallback(candidate);
+              chosen = candidate;
+              fallbackProved = true;
+              fallbackReason = visible.length === 1
+                ? 'sole_normal'
+                : candidate.isFocused === true ? 'focused' : 'target';
+              break;
+            } catch (error) {
+              if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
+                proofError = error;
+                continue;
+              }
+              // An ambiguous target in this window is not evidence to try a
+              // different window: it means the target itself needs a pick.
+              throw error;
+            }
+          }
+          if (!chosen && proofError instanceof Fault) {
+            throw new Fault(proofError.code, `${missing()}; ${proofError.message}`,
+              proofError.dependency, proofError.reason);
           }
         }
         if (!chosen) {
           const reason = visible.length > 1
             ? 'fallback_multiple_candidates' : 'fallback_no_candidate';
           const why = visible.length > 1
-            ? 'more than one non-minimized window could stand in, and none is provably the step\'s own'
+            ? fallbackToActivated
+              ? 'more than one non-minimized window could stand in, and none is the activated window'
+              : 'more than one non-minimized window could stand in, and none is provably the step\'s own'
             : 'the app has no non-minimized window to fall back to';
           throw new Fault('WINDOW_NOT_FOUND',
             `${missing()}; ${why}; a flow starts in the window it was recorded in`, false, reason);
@@ -256,10 +314,11 @@ export class ScopeResolver {
       }
     }
     // Every candidate layer — the only window, the focused window, the only
-    // non-minimized window — is only a binding when the caller's own target
-    // proves it. A step with no such proof (a coordinate click, a key) gets no
-    // binding and no focus; a rejected proof also leaves neither behind.
-    if (fallbackReason !== undefined) {
+    // non-minimized window, or a target-proven window — is only a binding when
+    // the caller's own target proves it. A step with no such proof (a
+    // coordinate click, a key) gets no binding and no focus; a rejected proof
+    // also leaves neither behind.
+    if (fallbackReason !== undefined && !fallbackProved) {
       if (!fallback) {
         throw new Fault('WINDOW_NOT_FOUND',
           `${missing()}; continuing in another window needs a target the step can prove`,
