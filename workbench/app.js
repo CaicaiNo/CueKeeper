@@ -2737,27 +2737,49 @@ function openDialog(title, content, submitLabel, submit, options = {}) {
   };
 }
 
+async function importPath(value) {
+  const imported = await api('import', { directory: value });
+  setSession(imported);
+  status('已导入本地会话', 'success');
+  const shell = imported.shell ?? { reachable: 0, definitions: 0, privileged: 0 };
+  if (shell.reachable || shell.definitions) {
+    setTimeout(() => openDialog('导入完成', [
+      el('h3', {}, `Shell 定义 ${shell.reachable + shell.definitions} 个`),
+      muted(`可执行 ${shell.reachable} 个 · 行为定义内 ${shell.definitions} 个（含尚未调用的行为）`),
+      shell.privileged
+        ? muted(`其中 ${shell.privileged} 个是提权步骤；密码授权型 Root 步骤会在运行确认后弹框，钥匙串模式需先执行 cuekeeper sudo set。${state.allowSudo ? '' : ' 本次启动用 --no-allow-sudo 关闭了提权，运行会被拒绝。'}`)
+        : muted('全部是用户态步骤。'),
+      muted(`保存、校验和离线预览都不会执行；实时运行需在运行前确认。${state.allowShell ? '' : ' 本次启动用 --no-allow-shell 关闭了 Shell 执行。'}`),
+    ]), 0);
+  }
+  return imported;
+}
+
+// The native shell marks the drag on enter/leave so the page can show where
+// the path will land; the drop itself calls the same importer as the dialog.
+window.cuekeeperDragActive = active => {
+  const overlay = document.getElementById('drop-overlay');
+  if (overlay) overlay.hidden = !active;
+};
+
+// The native shell evaluates this after a Finder drop. The path is already a
+// local file or run directory; the same importer is used by the dialog.
+window.cuekeeperImportPath = path => {
+  window.cuekeeperDragActive?.(false);
+  if (typeof path !== 'string' || !path.trim()) return;
+  status('正在导入拖入的工作流…');
+  void importPath(path.trim()).catch(error => status(error.message, 'error'));
+};
+
 function importDialog() {
   const directory = input({ required: true, placeholder: '/…/recording-xxx.flow.json 或 /…/运行目录' });
   openDialog('导入工作流', [
     field('工作流文件或运行目录', directory),
     muted('可以直接填一个 .flow.json 文件，也可以填包含 flow.json 的运行目录。同目录的 report.json、actions.json 与 snapshot.json 存在时一并导入。'),
+    muted('也可以直接把这个文件或运行目录从 Finder 拖入窗口。'),
     state.draft.length ? muted('成功导入后将切换会话。请先保存要保留的草稿。') : undefined,
   ], '导入', async () => {
-    const imported = await api('import', { directory: directory.value.trim() });
-    setSession(imported);
-    status('已导入本地会话', 'success');
-    const shell = imported.shell ?? { reachable: 0, definitions: 0, privileged: 0 };
-    if (shell.reachable || shell.definitions) {
-      setTimeout(() => openDialog('导入完成', [
-        el('h3', {}, `Shell 定义 ${shell.reachable + shell.definitions} 个`),
-        muted(`可执行 ${shell.reachable} 个 · 行为定义内 ${shell.definitions} 个（含尚未调用的行为）`),
-        shell.privileged
-          ? muted(`其中 ${shell.privileged} 个是提权步骤；密码授权型 Root 步骤会在运行确认后弹框，钥匙串模式需先执行 cuekeeper sudo set。${state.allowSudo ? '' : ' 本次启动用 --no-allow-sudo 关闭了提权，运行会被拒绝。'}`)
-          : muted('全部是用户态步骤。'),
-        muted(`保存、校验和离线预览都不会执行；实时运行需在运行前确认。${state.allowShell ? '' : ' 本次启动用 --no-allow-shell 关闭了 Shell 执行。'}`),
-      ]), 0);
-    }
+    await importPath(directory.value.trim());
   });
 }
 

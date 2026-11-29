@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{DragDropEvent, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct AppState {
     server: Mutex<Option<server::Workbench>>,
@@ -63,6 +63,41 @@ fn main() {
                 .center()
                 .on_navigation(|url| allowed_navigation(url))
                 .build()?;
+            // Finder drops carry real filesystem paths; the webview cannot
+            // recover them from a browser File object. Forward the first flow
+            // file or run directory to the same importer used by the dialog.
+            let drop_window = window.clone();
+            window.on_window_event(move |event| {
+                let WindowEvent::DragDrop(event) = event else { return };
+                match event {
+                    DragDropEvent::Enter { .. } => {
+                        let _ = drop_window.eval("window.cuekeeperDragActive?.(true)");
+                        return;
+                    }
+                    DragDropEvent::Leave => {
+                        let _ = drop_window.eval("window.cuekeeperDragActive?.(false)");
+                        return;
+                    }
+                    DragDropEvent::Drop { paths, .. } => {
+                        let _ = drop_window.eval("window.cuekeeperDragActive?.(false)");
+                        let candidate = paths.iter().find(|path| {
+                            path.is_dir()
+                                || path
+                                    .extension()
+                                    .and_then(|extension| extension.to_str())
+                                    .map(|extension| extension.eq_ignore_ascii_case("json"))
+                                    .unwrap_or(false)
+                        });
+                        let Some(path) = candidate else { return };
+                        let encoded = serde_json::to_string(&path.to_string_lossy())
+                            .unwrap_or_else(|_| "\"\"".into());
+                        let _ = drop_window
+                            .eval(&format!("window.cuekeeperImportPath?.({encoded})"));
+                    }
+                    DragDropEvent::Over { .. } => {}
+                    _ => {}
+                }
+            });
             window.show()?;
             window.set_focus()?;
             if let Some(error) = startup_error {

@@ -210,7 +210,7 @@ npm run build
 node dist/cli.js workbench /path/to/run-directory
 ```
 
-也可以省略目录，进入工作台后用「导入运行目录」选择。目录必须有 `flow.json` 或 `recorded.flow.json`；只有 `record` 默认生成的 `recording-*.flow.json` 时，工作台打开其中最新的一份。可同时放入以下文件。
+也可以省略目录，进入工作台后用「导入运行目录」选择，或直接把 `.flow.json` 文件/运行目录从 Finder 拖入窗口。目录必须有 `flow.json` 或 `recorded.flow.json`；只有 `record` 默认生成的 `recording-*.flow.json` 时，工作台打开其中最新的一份。可同时放入以下文件。
 
 | 文件 | 工作台用途 |
 | --- | --- |

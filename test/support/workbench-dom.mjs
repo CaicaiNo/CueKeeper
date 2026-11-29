@@ -216,7 +216,7 @@ export const PAGE_IDS = [
   'test-name', 'save-button', 'run-button', 'shell-button', 'privilege-button', 'import-button',
   'app-picker', 'app-picker-icon', 'app-picker-label', 'mode-edit', 'mode-batch',
   'template-button', 'actions-tab', 'library-tab', 'show-ignored', 'batch-log',
-  'batch-workspace', 'edit-workspace', 'draft-section',
+  'batch-workspace', 'edit-workspace', 'draft-section', 'drop-overlay',
 ];
 
 /**
@@ -228,6 +228,7 @@ export function installWorkbenchPage() {
   for (const id of PAGE_IDS) {
     const node = document.createElement('div');
     node.id = id;
+    if (id === 'drop-overlay') node.hidden = true;
     document.main.append(node);
   }
   const location = { hash: '' };

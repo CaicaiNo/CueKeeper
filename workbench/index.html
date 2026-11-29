@@ -25,6 +25,13 @@
     <button id="import-button" class="btn btn-primary btn-sm" type="button">导入运行目录</button>
   </header>
 
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-card">
+      <strong>松开以导入工作流</strong>
+      <span>支持 .flow.json 文件或运行目录</span>
+    </div>
+  </div>
+
   <main id="edit-workspace" class="workspace">
     <aside class="summary pane card" aria-labelledby="session-title">
       <h2 id="session-title" class="section-title card-title"><span class="sec">01</span>录制会话<span id="session-kind" class="badge badge-soft badge-sm" hidden></span></h2>
