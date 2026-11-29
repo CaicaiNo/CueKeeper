@@ -36,6 +36,8 @@ export interface McpToolOptions {
   listInstalledApps?: () => Promise<CatalogApp[]>;
   /** Desktop discovery; tests replace it with a fake driver. */
   withDesktop?: <T>(work: (desktop: Desktop) => Promise<T>) => Promise<T>;
+  /** The workbench's current run directory, so an imported flow can be read too. */
+  extraRoots?: string[];
 }
 
 export interface McpWindowSummary {
@@ -276,7 +278,10 @@ function generatedRoot(options: McpToolOptions) {
 }
 
 function flowRoots(options: McpToolOptions) {
-  return [recordingsRoot(options), generatedRoot(options), join(stateRoot(options), 'applied')];
+  return [
+    recordingsRoot(options), generatedRoot(options), join(stateRoot(options), 'applied'),
+    ...(options.extraRoots ?? []).map(root => resolve(root)),
+  ];
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -430,7 +435,7 @@ interface ListedFlow {
   name: string;
   steps: number;
   modifiedAt: string;
-  source: 'recordings' | 'generated' | 'applied';
+  source: 'recordings' | 'generated' | 'applied' | 'session';
 }
 
 async function listFlowFiles(options: McpToolOptions, limit: number): Promise<{ flows: ListedFlow[]; truncated: boolean }> {
@@ -438,6 +443,7 @@ async function listFlowFiles(options: McpToolOptions, limit: number): Promise<{ 
     ['recordings', recordingsRoot(options), false],
     ['generated', generatedRoot(options), true],
     ['applied', join(stateRoot(options), 'applied'), false],
+    ...(options.extraRoots ?? []).map(root => ['session', resolve(root), false] as const),
   ] as const;
   const flows: ListedFlow[] = [];
   let total = 0;

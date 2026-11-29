@@ -82,7 +82,12 @@ export async function handleMcpMessage(
   }
   const notification = !('id' in message);
   const id = requestId(message);
-  const params = message.params === undefined ? {} : object(message.params);
+  let params: Record<string, unknown>;
+  try {
+    params = message.params === undefined ? {} : object(message.params);
+  } catch {
+    return notification ? undefined : errorResponse(id, -32602, 'Invalid params');
+  }
   try {
     switch (message.method) {
       case 'notifications/initialized':

@@ -695,6 +695,7 @@ export async function startWorkbench(options: {
         const result = await callMcpTool(input.tool, input.args ?? {}, {
           signal: AbortSignal.timeout(120_000),
           ...(mcpStateRoot === undefined ? {} : { stateRoot: mcpStateRoot }),
+          ...(session === undefined ? {} : { extraRoots: [session.directory] }),
         });
         return send(response, 200, { ok: true, result });
       } catch (error) {

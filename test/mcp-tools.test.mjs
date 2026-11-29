@@ -89,6 +89,19 @@ test('a generated flow can only be read from CueKeeper state', async t => {
   assert.equal(result.code, 'FLOW_OUTSIDE_STATE');
 });
 
+test('the workbench session directory is readable through extraRoots', async t => {
+  const { options, root } = await state(t);
+  const session = join(root, 'session');
+  await (await import('node:fs/promises')).mkdir(session, { recursive: true });
+  await (await import('node:fs/promises')).writeFile(
+    join(session, 'flow.json'), JSON.stringify(notesFlow()));
+  const result = await callMcpTool('cuekeeper_validate_flow', {
+    path: join(session, 'flow.json'),
+  }, { ...options, extraRoots: [session] });
+  assert.equal(result.valid, true);
+  assert.equal(result.id, 'notes-smoke');
+});
+
 test('inspect_window returns locator-ready candidates from a live tree', async t => {
   const { options } = await state(t);
   const snapshot = {
