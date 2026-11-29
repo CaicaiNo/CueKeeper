@@ -29,6 +29,7 @@ function desktopFixture({ windows, apps, snapshots }) {
     async setValue(ref, text) { calls.push(['setValue', ref, text]); },
     async press(combo, snap) { calls.push(['press', combo, snap.windowId]); },
     async click(ref) { calls.push(['click', ref]); },
+    async clickScreen(point) { calls.push(['clickScreen', point]); },
   };
 }
 
@@ -143,7 +144,46 @@ test('a password-manager window is not advanced by the reveal button', async () 
     snapshots: { 'w-manager': sheet },
   });
   assert.equal(await revealPasswordPrompt(desktop), false);
-  assert.deepEqual(desktop.calls, [], 'the untrusted window was not even read');
+  assert.deepEqual(desktop.calls, [['snapshotWindow', 'w-manager']],
+    'the untrusted window is read only to rule it out; nothing is written');
+  assert.ok(!desktop.calls.some(call => ['setValue', 'press', 'click', 'clickScreen'].includes(call[0])),
+    'an unrelated password manager is never typed into');
+});
+
+test('a focused authorization dialog is recognized without a bundle-id mapping', async () => {
+  const dialog = snapshot('w-auth', '未命名', [{
+    role: 'statictext', name: '“安装器”正在尝试安装新软件。', states: [], children: [],
+    bounds: { x: 20, y: 20, width: 220, height: 16 },
+  }, {
+    role: 'textfield', ref: '@a:pw', secure: true, states: [], children: [],
+    bounds: { x: 20, y: 60, width: 220, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [],
+    windows: [{ id: 'w-auth', title: '未命名', pid: 99, isFocused: true }],
+    snapshots: { 'w-auth': dialog },
+  });
+  assert.equal(await secureDialogVisible(desktop), true);
+});
+
+test('the use-password button is clicked at its centre when it has no ref', async () => {
+  const dialog = snapshot('w-auth', '未命名', [{
+    role: 'statictext', name: '“安装器”正在尝试安装新软件。', states: [], children: [],
+    bounds: { x: 20, y: 20, width: 220, height: 16 },
+  }, {
+    role: 'button', name: '使用密码…', states: [], children: [],
+    bounds: { x: 20, y: 80, width: 220, height: 28 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [],
+    windows: [{ id: 'w-auth', title: '未命名', pid: 99, isFocused: true }],
+    snapshots: { 'w-auth': dialog },
+  });
+  assert.equal(await revealPasswordPrompt(desktop), true);
+  assert.deepEqual(desktop.calls, [
+    ['snapshotWindow', 'w-auth'],
+    ['clickScreen', [130, 94]],
+  ]);
 });
 
 test('an unrelated focused password field is never written', async () => {
@@ -160,5 +200,8 @@ test('an unrelated focused password field is never written', async () => {
   });
   await assert.rejects(submitSecurePassword(desktop, 'admin-password'), error =>
     error.code === 'SECURE_INPUT_FAILED' && /password was not typed/.test(error.message));
-  assert.deepEqual(desktop.calls, [], 'the untrusted window was not even read');
+  assert.deepEqual(desktop.calls, [['snapshotWindow', 'w-password-manager']],
+    'the untrusted window is read only to rule it out; nothing is written');
+  assert.ok(!desktop.calls.some(call => ['setValue', 'press', 'click', 'clickScreen'].includes(call[0])),
+    'an unrelated password manager is never typed into');
 });

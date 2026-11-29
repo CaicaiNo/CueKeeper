@@ -130,7 +130,6 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
         return []
     }
     var records: [WindowRecord] = []
-    var focusAssigned = false
     for item in raw {
         guard let number = integer(item[kCGWindowNumber as String]), number > 0,
               let ownerPid = integer(item[kCGWindowOwnerPID as String]), ownerPid > 0,
@@ -148,8 +147,6 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
         let pid = pid_t(ownerPid)
         let app = byPid[pid]
         let title = (item[kCGWindowName as String] as? String) ?? ""
-        let focused = !focusAssigned && frontPid == pid
-        if focused { focusAssigned = true }
         records.append(WindowRecord(
             id: "w-\(number)",
             number: CGWindowID(number),
@@ -158,7 +155,7 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
             bundleId: app?.bundleId,
             pid: pid,
             bounds: frame,
-            isFocused: focused,
+            isFocused: false,
             visible: onscreen,
             // kCGWindowIsOnscreen is false for an occluded window or one on
             // another Space, not only for a minimized one. The AX minimized
@@ -188,9 +185,6 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
                   let number = Int(record.id.dropFirst(2)),
                   let enriched = info[number] else { return record }
             let minimized = (enriched["minimized"] as? Bool) ?? record.minimized
-            let focused = record.pid == frontPid
-                ? ((enriched["focused"] as? Bool) ?? record.isFocused)
-                : false
             return WindowRecord(
                 id: record.id,
                 number: record.number,
@@ -199,14 +193,48 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
                 bundleId: record.bundleId,
                 pid: record.pid,
                 bounds: record.bounds,
-                isFocused: focused,
+                isFocused: false,
                 visible: record.visible,
                 minimized: minimized,
                 processInstance: record.processInstance
             )
         }
     }
-    return records
+    // Focus: the topmost visible window is the system front window, even when
+    // the window owner is a helper process whose PID differs from
+    // NSWorkspace.frontmostApplication. The frontmost app's AX key window wins
+    // when it is in the list; otherwise the topmost visible window is the
+    // truthful answer. A background app's key window is never marked.
+    let axFocused = frontPid.flatMap { pid -> Int? in
+        cachedAXWindowInfo(pid: pid).first { entry in
+            (entry.value["focused"] as? Bool) == true
+        }?.key
+    }
+    // The frontmost app's own window wins even when the window is on another
+    // Space (visible=false) and another app's window is the first visible
+    // record. The global topmost window is only the last resort for an app
+    // with no window at all (a menu-bar-only process).
+    let frontWindows = frontPid.map { pid in records.filter { $0.pid == pid } } ?? []
+    let frontVisible = frontWindows.filter { $0.visible }
+    let frontFocus = (frontVisible.first ?? frontWindows.first).map { Int($0.number) }
+    let focusNumber: Int? = axFocused.flatMap { number in
+        records.contains { Int($0.number) == number } ? number : nil
+    } ?? frontFocus ?? records.first(where: { $0.visible }).map { Int($0.number) }
+    return records.map { record in
+        WindowRecord(
+            id: record.id,
+            number: record.number,
+            title: record.title,
+            appName: record.appName,
+            bundleId: record.bundleId,
+            pid: record.pid,
+            bounds: record.bounds,
+            isFocused: focusNumber != nil && Int(record.number) == focusNumber,
+            visible: record.visible,
+            minimized: record.minimized,
+            processInstance: record.processInstance
+        )
+    }
 }
 
 func windowInventory(_ records: [WindowRecord]) -> [[String: Any]] {

@@ -1651,7 +1651,7 @@ class StepRunner {
         await this.resolver.launch(step.scope.app);
         return {};
       case 'activate_app':
-        await this.resolver.requireRunning(step.scope.app);
+        await this.requireRunningApp(step.scope.app);
         return {};
       case 'move_window':
         return this.moveWindowStep(step);
@@ -2724,6 +2724,28 @@ class StepRunner {
         ...(input === undefined ? {} : { input }),
       };
     }, step);
+  }
+
+  /**
+   * A click that opens a package/app can start it a moment after the click
+   * returns (Installer is the common case). `activate_app` still means "use the
+   * running app", but give a just-launched process a bounded chance to appear
+   * instead of failing on the first inventory read.
+   */
+  private async requireRunningApp(app: string): Promise<void> {
+    const deadline = performance.now() + 3_000;
+    for (;;) {
+      try {
+        await this.resolver.requireRunning(app);
+        return;
+      } catch (error) {
+        if (!(error instanceof Fault) || error.code !== 'APP_NOT_FOUND' ||
+            performance.now() >= deadline) {
+          throw error;
+        }
+        await sleep(100);
+      }
+    }
   }
 
   private async waitStep(step: Extract<StepV2, { kind: 'wait' }>): Promise<StepOutcome> {
