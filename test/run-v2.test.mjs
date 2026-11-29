@@ -1303,6 +1303,74 @@ test('a window move is relative when the window starts elsewhere', async t => {
     'the current origin 300,200 is used, not the recorded start');
 });
 
+test('a window move takes the activated window when the recorded title is gone', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '访达', 'README.md'),
+    ],
+    focused: 'w-97',
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move', name: 'Finder move',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: '应用程序' },
+      delta: [63, 0], durationMs: 320,
+    }],
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-97', 163, 100]],
+    'the focused window that activation brought forward is moved by the relative delta');
+  assert.deepEqual(entry(report, 'move').windowFallback, {
+    reason: 'focused', recordedTitle: '应用程序', actualTitle: '访达', actualWindowId: 'w-97',
+  });
+  assert.match(entry(report, 'move').message ?? '', /moved the app's focused window "访达"/);
+});
+
+test('a window move settles same-titled windows by the activated one', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [gitWindow('w-98', 'git'), gitWindow('w-97', 'git')],
+    focused: 'w-97',
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move-same-title', name: 'Finder move same title',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: 'git' },
+      delta: [10, 20],
+    }],
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-97', 110, 120]]);
+  assert.match(entry(report, 'move').message ?? '', /the focused one/);
+});
+
+test('a window move without an activated window does not guess', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(parseFlowV2({
+    version: 2, id: 'finder-move-unproved', name: 'Finder move unproved',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder-move', windowTitle: '应用程序' },
+      delta: [63, 0],
+    }],
+  }));
+  const failed = entry(report, 'move');
+  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
+  assert.match(failed.message, /none is the activated window/);
+  assert.deepEqual(callsOf(world, 'moveWindow'), []);
+});
+
 test('a recorded hover point outside the moved window follows the resolved control', async t => {
   const { world, run } = harness(t, { headed: true });
   const report = await run(hoverFlow([notesHover('hover-notes', { point: [2000, 2000] })]));

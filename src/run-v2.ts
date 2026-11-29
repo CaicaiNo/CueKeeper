@@ -1677,7 +1677,12 @@ class StepRunner {
   private async moveWindowStep(
     step: Extract<StepV2, { kind: 'move_window' }>,
   ): Promise<StepOutcome> {
-    const binding = await this.resolver.resolveWindow(step.scope);
+    // A move has no tree target to prove. When the recorded title is gone, the
+    // window the preceding activate_app brought forward is the window the
+    // operator moved; two same-titled windows are settled the same way.
+    const binding = await this.resolver.resolveWindow(step.scope, undefined, {
+      fallbackToActivated: true,
+    });
     const before = await this.resolver.snapshot(binding);
     const origin = before.tree.bounds;
     if (!origin) {
@@ -1696,13 +1701,43 @@ class StepRunner {
     const moved: Point = [Math.round(next.x - origin.x), Math.round(next.y - origin.y)];
     const exact = Math.abs(moved[0] - step.delta[0]) <= 2 &&
       Math.abs(moved[1] - step.delta[1]) <= 2;
-    return {
+    const outcome: StepOutcome = {
       delivery: exact ? 'delivered_verified' : 'delivered_unverified',
       message: exact
         ? `moved the window by ${moved[0]},${moved[1]}`
         : `WINDOW_MOVE_CLAMPED: requested ${step.delta[0]},${step.delta[1]}, ` +
           `observed ${moved[0]},${moved[1]} (the window edge or display bounds constrained it)`,
     };
+    const notes: string[] = [];
+    if (binding.rebound) {
+      binding.rebound = false;
+      notes.push('window rebound after the recorded window was recreated');
+    }
+    if (binding.sharedTitle) {
+      const which = binding.sharedTitle === 'target' ? 'the one that held its target' : 'the focused one';
+      notes.push(`more than one window was titled "${step.scope.windowTitle}", so the step ran in ${which}`);
+    }
+    const usedFallback = binding.fallback === undefined ? undefined : {
+      reason: binding.fallback.reason,
+      recordedTitle: binding.fallback.recordedTitle,
+      actualTitle: binding.observedTitle,
+      actualWindowId: binding.windowId,
+    };
+    if (binding.fallback && !binding.fallback.reported) {
+      binding.fallback.reported = true;
+      if (binding.fallback.reason !== 'only_window') {
+        const which = binding.fallback.reason === 'focused'
+          ? 'focused'
+          : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
+        notes.push(
+          `window fallback: window "${binding.fallback.recordedTitle}" is gone; ` +
+          `moved the app's ${which} window "${binding.fallback.actualTitle}"`);
+      }
+    }
+    const result = usedFallback === undefined ? outcome : { ...outcome, windowFallback: usedFallback };
+    if (!notes.length) return result;
+    const note = notes.join('; ');
+    return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
   }
 
   private async clickWithRecovery(
