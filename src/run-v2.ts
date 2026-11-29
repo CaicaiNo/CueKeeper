@@ -500,12 +500,26 @@ function describeTargetOf(step: StepV2): string {
 }
 
 /**
- * The screen point a hover rests on. A recorded point wins when it still lands
- * inside the resolved control — or when the control has no bounds to compare
- * against, which is exactly the anonymous-container case the point exists for.
- * A point outside that control falls back to its centre; a point outside the
- * bound window is refused, because moving the pointer to another window would
- * be a different action, not a hover of this step.
+ * Container roles whose recorded point is the sub-control the operator aimed
+ * at. Centering a card because the card's own bounds moved away from that point
+ * hovers a different place and can miss the tooltip the next step needs.
+ */
+const hoverContainerRoles = new Set([
+  'group', 'webarea', 'scrollarea', 'layoutarea', 'splitgroup', 'toolbar', 'panel', 'unknown',
+]);
+
+/** Whether a recorded point is kept for this resolved control. */
+function hoverKeepsPoint(node: Node, recorded: Point | undefined) {
+  return recorded !== undefined &&
+    (!node.bounds || contains(node.bounds, recorded) || hoverContainerRoles.has(node.role));
+}
+
+/**
+ * The screen point a hover rests on. For a container, the recorded point is the
+ * sub-control the operator aimed at; keep it inside the proved window. For a
+ * leaf control that moved away from the point, the centre is the safe resting
+ * place. A point outside the window is refused, because moving the pointer to
+ * another window would be a different action.
  */
 function hoverPoint(node: Node, recorded: Point | undefined, snapshot: Snapshot): Point {
   if (recorded) {
@@ -514,7 +528,7 @@ function hoverPoint(node: Node, recorded: Point | undefined, snapshot: Snapshot)
         `The recorded hover point ${recorded.join(',')} is outside the bound window; ` +
         'the window moved or resized since the recording — edit the step and pick the target again');
     }
-    if (!node.bounds || contains(node.bounds, recorded)) return recorded;
+    if (hoverKeepsPoint(node, recorded)) return recorded;
   }
   if (!node.bounds) {
     throw new Fault('HOVER_UNRESOLVED', `${describeControl(node)} has no bounds to move to`);
@@ -2001,6 +2015,12 @@ class StepRunner {
         if (node.secure) throw new Fault('UNSAFE_TARGET', 'Hover target is secure');
         const point = hoverPoint(node, recordedPoint, snapshot);
         const notes: string[] = [];
+        if (recordedPoint !== undefined && node.bounds && !contains(node.bounds, recordedPoint) &&
+            hoverKeepsPoint(node, recordedPoint)) {
+          // The point is the operator's real position; the container moved or
+          // reflowed around it. Keep the point but say so in the report.
+          notes.push('the recorded hover point is outside the resolved control; kept the recorded pointer position');
+        }
         if (binding.rebound) {
           binding.rebound = false;
           notes.push('window rebound after the recorded window was recreated');

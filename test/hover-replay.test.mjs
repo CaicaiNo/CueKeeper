@@ -497,6 +497,23 @@ test('CLI: a resting point one pixel inside the left edge is delivered in full',
   assert.ok(points.every(([x, y]) => x - 1 >= 100 && y >= 100 && y < 700), JSON.stringify(points));
 });
 
+test('CLI: a recorded hover point outside its container keeps the operator position', t => {
+  const cli = hoverFixture(t, {
+    app: notesApp, appPath: notesPath, windows: notesWindows(), focusId: 'w-31',
+  });
+  // The target group covers y=150..190; the recorded point is elsewere in the
+  // same window. Centering the group would hover a different place.
+  const result = cli.run(hoverFlow({
+    app: notesApp, appPath: notesPath, title: 'CLI Notes', point: [400, 300],
+  }));
+  assert.equal(result.status, 0, result.stderr);
+  const entry = JSON.parse(result.stdout).data.entries[0];
+  assert.equal(entry.status, 'passed');
+  assert.equal(entry.deliveredVia, 'element');
+  assert.match(entry.message, /outside the resolved control/);
+  assert.deepEqual(movePoints(cli.calls()).at(-1), [400, 300]);
+});
+
 test('CLI: a resting point the fresh read cannot prove stops before the first move', t => {
   const cli = hoverFixture(t, {
     app: notesApp, appPath: notesPath, windows: notesWindows(), focusId: 'w-31',
