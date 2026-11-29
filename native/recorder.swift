@@ -1809,6 +1809,13 @@ struct RecorderCommand {
     @MainActor
     static func main() {
         let args = CommandLine.arguments
+        // Replay's persistent desktop driver shares this binary: one code
+        // signature, one Accessibility/Input Monitoring grant, and the same
+        // bundle path as the recorder. It starts no AppKit run loop.
+        if args.count == 2, args[1] == "--driver" {
+            runDriver()
+            return
+        }
         // Ask macOS for both grants from inside the bundled recorder. The
         // app triggers this so the operator never has to find the helper in
         // Finder; the TCC prompt names the process that actually needs it.

@@ -139,7 +139,7 @@ func windowRecords() -> [WindowRecord] {
         }
         guard let box = item[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: box),
-              frame.width > 0, frame.height > 0 else {
+              frame.width >= 40, frame.height >= 40 else {
             continue
         }
         let alpha = double(item[kCGWindowAlpha as String]) ?? 1
@@ -364,15 +364,19 @@ func handle(line: String) -> [String: Any] {
     }
 }
 
-// The driver is a long-lived child: read one request per line until EOF.
-while let line = readLine(strippingNewline: true) {
-    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { continue }
-    let response = handle(line: trimmed)
-    writeLine(response)
-    if (response["ok"] as? Bool) == true,
-       let data = response["data"] as? [String: Any],
-       data["shutdown"] as? Bool == true {
-        break
+/// Enter driver mode. The recorder binary calls this for `--driver`; the
+/// same process image therefore carries both the recording and replay TCC
+/// grants, and macOS sees one helper instead of two.
+func runDriver() {
+    while let line = readLine(strippingNewline: true) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { continue }
+        let response = handle(line: trimmed)
+        writeLine(response)
+        if (response["ok"] as? Bool) == true,
+           let data = response["data"] as? [String: Any],
+           data["shutdown"] as? Bool == true {
+            break
+        }
     }
 }

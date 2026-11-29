@@ -40,7 +40,7 @@ src/run-v2.ts / src/record-v2.ts
 src/desktop-swift.ts（新）         src/desktop.ts（agent-desktop 回退）
         │  JSON line / stdio
         ▼
-dist/cuekeeper-driver（Swift）
+dist/cuekeeper-capture --driver（与录制器同一个二进制）
         ├─ WindowInventory   CGWindowList + NSWorkspace + AX 标题/焦点
         ├─ Accessibility     AXUIElement / AXObserver / ref 映射
         ├─ Input             CGEvent 鼠标/键盘/拖拽/滚轮/剪贴板
@@ -48,7 +48,12 @@ dist/cuekeeper-driver（Swift）
         └─ Capture           ScreenCaptureKit / CGWindow 截图
 ```
 
-驱动是 App bundle 内的 sidecar，和 `cuekeeper-capture` 一样由 App 启动并继承 TCC 授权。替换二进制后需要重新授权一次 Accessibility/Input Monitoring。
+**一个二进制，两种模式**：
+
+- `cuekeeper-capture --global ...`：录制器；
+- `cuekeeper-capture --driver`：常驻桌面驱动。
+
+录制器和驱动仍然可以是两个进程（录制和回放不会同时跑），但它们是**同一个代码签名/同一个 TCC 授权对象**。这样系统设置里不会出现第二个 helper，只需要授权一次 Accessibility/Input Monitoring。`dist/cuekeeper-driver` 只保留给开发对照，正式路径是 App 内的 `cuekeeper-capture --driver`。
 
 ## 协议
 
@@ -139,11 +144,11 @@ dist/cuekeeper-driver（Swift）
 
 ## TCC 与打包
 
-- 编译产物：`dist/cuekeeper-driver`，打包到 `CueKeeper.app/Contents/Resources/cuekeeper/lib/dist/`；
-- 与 `cuekeeper-capture` 一样 ad-hoc 签名，随 App 一起签；
-- TCC 授权对象是 App；驱动作为子进程继承 App 的 Accessibility/Input Monitoring；
-- 替换驱动二进制会改变 cdhash，需要重新授权一次；
-- 开发时用 `CUEKEEPER_DRIVER=dist/cuekeeper-driver` 指向本地构建。
+- 编译产物：`dist/cuekeeper-capture`（包含 `--driver` 模式），打包到 `CueKeeper.app/Contents/Resources/cuekeeper/lib/dist/`；
+- 与 App 一起 ad-hoc 签名，只有一个 helper 路径/一个 cdhash；
+- TCC 授权对象是 App；录制和驱动作为同一个二进制的子进程继承 App 的 Accessibility/Input Monitoring；
+- 替换 helper 会改变 cdhash，只需要重新授权一次；
+- 开发时可以用 `dist/cuekeeper-driver` 单独跑驱动，但它不是正式路径。
 
 ## 分阶段
 

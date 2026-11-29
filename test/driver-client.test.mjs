@@ -7,11 +7,14 @@ import { SwiftDriverClient } from '../dist/driver-client.js';
 // The Swift driver is a macOS sidecar. It is built by `npm run build:driver`;
 // a source checkout that has not built it skips these protocol checks rather
 // than failing the whole suite or silently spawning a different binary.
-const binary = fileURLToPath(new URL('../dist/cuekeeper-driver', import.meta.url));
+const standalone = fileURLToPath(new URL('../dist/cuekeeper-driver', import.meta.url));
+const unified = fileURLToPath(new URL('../dist/cuekeeper-capture', import.meta.url));
+const binary = existsSync(unified) ? unified : standalone;
+const args = binary === unified ? ['--driver'] : [];
 const available = process.platform === 'darwin' && existsSync(binary);
 
 test('the Swift driver speaks the inventory protocol', { skip: !available && 'dist/cuekeeper-driver is not built' }, async t => {
-  const client = new SwiftDriverClient(binary);
+  const client = new SwiftDriverClient(binary, undefined, args);
   t.after(() => client.close());
   await client.start();
   const version = await client.version();
@@ -35,7 +38,7 @@ test('the Swift driver speaks the inventory protocol', { skip: !available && 'di
 });
 
 test('a driver command timeout is a bounded fault', { skip: !available && 'dist/cuekeeper-driver is not built' }, async t => {
-  const client = new SwiftDriverClient(binary);
+  const client = new SwiftDriverClient(binary, undefined, args);
   t.after(() => client.close());
   await client.start();
   await assert.rejects(client.request('snapshot', { windowId: 'w-1' }, 1), error =>

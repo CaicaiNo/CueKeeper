@@ -25,11 +25,12 @@ export class SwiftDriverClient {
   constructor(
     private readonly binary: string,
     private readonly signal?: AbortSignal,
+    private readonly args: string[] = [],
   ) {}
 
   async start(timeoutMs = 5000): Promise<void> {
     if (this.child) return;
-    const child = spawn(this.binary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.binary, this.args, { stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     this.lines = createInterface({ input: child.stdout });
     this.lines.on('line', line => this.receive(line));
