@@ -463,16 +463,30 @@ func handle(line: String) -> [String: Any] {
 /// Enter driver mode. The recorder binary calls this for `--driver`; the
 /// same process image therefore carries both the recording and replay TCC
 /// grants, and macOS sees one helper instead of two.
+///
+/// stdin is read on a background queue so the main thread stays in the run
+/// loop. NSWorkspace's activation notifications are only delivered while the
+/// main run loop runs; blocking the main thread in readLine() froze the
+/// frontmost app and running-app list at process start. A SecurityAgent
+/// dialog that appeared during a checkpoint was therefore never the front
+/// window and the automatic secure-input path could not see it.
 func runDriver() {
-    while let line = readLine(strippingNewline: true) {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { continue }
-        let response = handle(line: trimmed)
-        writeLine(response)
-        if (response["ok"] as? Bool) == true,
-           let data = response["data"] as? [String: Any],
-           data["shutdown"] as? Bool == true {
-            break
+    let input = DispatchQueue(label: "cuekeeper.driver.stdin")
+    input.async {
+        while let line = readLine(strippingNewline: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            DispatchQueue.main.async {
+                let response = handle(line: trimmed)
+                writeLine(response)
+                if (response["ok"] as? Bool) == true,
+                   let data = response["data"] as? [String: Any],
+                   data["shutdown"] as? Bool == true {
+                    exit(0)
+                }
+            }
         }
+        DispatchQueue.main.async { exit(0) }
     }
+    RunLoop.main.run()
 }

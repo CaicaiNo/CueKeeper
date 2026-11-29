@@ -52,6 +52,7 @@ test('the stored password is written only into a trusted secure dialog', async (
     ['press', 'return', 'w-security'],
     ['snapshotWindow', 'w-security'],
     ['setValue', '@s:e1', 'admin-password'],
+    ['snapshotWindow', 'w-security'],
   ], 'the password is re-asserted before the explicit confirm click');
 });
 

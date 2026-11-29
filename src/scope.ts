@@ -89,6 +89,14 @@ export class ScopeResolver {
   private readonly processes = new Map<string, AppBinding>();
   /** Window this run last saw (or left) in front; a different one is a steal. */
   private expectedForeground: string | undefined;
+  /**
+   * The window the run itself left in front when it last moved elsewhere. A
+   * foreground read that still names it is a slow activation, not an operator
+   * takeover: the run may raise its own new window again while the hand-off is
+   * recent.
+   */
+  private previousForeground: string | undefined;
+  private previousForegroundAt = 0;
 
   constructor(options: ScopeResolverOptions) {
     this.desktop = options.desktop;
@@ -100,6 +108,14 @@ export class ScopeResolver {
   }
 
   get foreground(): string | undefined { return this.expectedForeground; }
+
+  private expectForeground(windowId: string): void {
+    if (this.expectedForeground !== windowId) {
+      this.previousForeground = this.expectedForeground;
+      this.previousForegroundAt = performance.now();
+    }
+    this.expectedForeground = windowId;
+  }
 
   /** Whether this key is already bound through a window fallback. */
   hasFallback(windowKey: string): boolean {
@@ -524,14 +540,53 @@ export class ScopeResolver {
     // command it was waiting for issued by a read that landed afterwards.
     signal?.throwIfAborted();
     live?.();
-    if (this.expectedForeground !== undefined && focused !== undefined &&
-        focused.id !== this.expectedForeground && focused.id !== binding.windowId) {
-      throw new Fault('FOCUS_INTERRUPTED',
-        `Another window (${focused.id}) took the foreground; the run does not take focus back`);
-    }
     if (focused?.id === binding.windowId) {
-      this.expectedForeground = binding.windowId;
+      this.expectForeground(binding.windowId);
       return;
+    }
+    if (this.expectedForeground !== undefined && focused !== undefined &&
+        focused.id !== this.expectedForeground) {
+      // The hand-off is still in flight when the previous foreground is the
+      // run's own last window: raise the step's window once more instead of
+      // stopping on a race the run caused itself. An operator switch names a
+      // window the run never left in front, and still fails closed below.
+      if (focused.id === this.previousForeground &&
+          performance.now() - this.previousForegroundAt < 5_000) {
+        await this.focus(binding, signal, live);
+        return;
+      }
+      // A just-activated app can answer the focus command before its window
+      // settles; give the run's own binding a short grace instead of treating
+      // the previous front window as an operator interruption. A sheet of the
+      // same app (Installer's validation progress) takes key focus while it
+      // runs; wait for it to close rather than calling it a takeover. An
+      // operator switch to another app still fails after the short grace.
+      const sameApp = focused.pid !== undefined && focused.pid === binding.pid;
+      const grace = performance.now() + (sameApp ? 2_500 : 400);
+      for (;;) {
+        if (performance.now() >= grace) {
+          throw new Fault('FOCUS_INTERRUPTED',
+            `Another window (${focused.id}) took the foreground; the run does not take focus back`);
+        }
+        signal?.throwIfAborted();
+        live?.();
+        await sleep(50, undefined, { signal });
+        const again = await this.observedForeground();
+        if (again?.id === binding.windowId) {
+          this.expectForeground(binding.windowId);
+          return;
+        }
+        if (again?.id === this.expectedForeground) {
+          await this.focus(binding, signal, live);
+          return;
+        }
+        if (again !== undefined && again.id !== focused.id && again.id !== binding.windowId &&
+            again.id !== this.expectedForeground) {
+          // A third window means the operator moved again during the grace.
+          throw new Fault('FOCUS_INTERRUPTED',
+            `Another window (${again.id}) took the foreground; the run does not take focus back`);
+        }
+      }
     }
     await this.focus(binding, signal, live);
   }
@@ -556,7 +611,7 @@ export class ScopeResolver {
         `The hover window "${binding.title}" is not in front (${focused.id} is); ` +
         'a hover is read-only and does not bring a window forward');
     }
-    this.expectedForeground = binding.windowId;
+    this.expectForeground(binding.windowId);
   }
 
   /**
@@ -589,7 +644,23 @@ export class ScopeResolver {
     binding.pid = identity.pid ?? binding.pid;
     binding.processInstance = identity.processInstance ?? binding.processInstance;
     binding.focusGeneration += 1;
-    this.expectedForeground = binding.windowId;
+    // A raise can leave another window of the same app as the key window.
+    // Finder then shows the raised window on top while its AX key window — and
+    // every AXPress sent into it — stays with the old window. Click the title
+    // bar once to make the bound window key; the next input still re-proves it.
+    const observed = await this.observedForeground();
+    if (observed?.id !== binding.windowId) {
+      const windows = await this.identityFor(binding.app).ownedWindows(this.desktop).catch(() => []);
+      const target = windows.find(window => window.id === binding.windowId);
+      if (target?.bounds) {
+        const point: [number, number] = [
+          Math.round(target.bounds.x + target.bounds.width / 2),
+          Math.round(target.bounds.y + 12),
+        ];
+        await this.desktop.clickScreen(point).catch(() => undefined);
+      }
+    }
+    this.expectForeground(binding.windowId);
   }
 
   /** Explicitly focuses a declared window after a step. */
@@ -636,21 +707,34 @@ export class ScopeResolver {
     // LaunchServices usually brings the app's own front window forward. Give
     // that a short chance first so an app-scope hand-off stays a single
     // activation command, as the recorded step meant.
-    const settle = Math.min(deadline, performance.now() + 700);
+    const settle = Math.min(deadline, performance.now() + 300);
     while (performance.now() < settle) {
       if (await this.foregroundBelongsTo(app)) return binding;
       await this.wait(100);
     }
     // An already-running app can answer success without raising a window (the
     // workbench or a System Settings pane may still own the foreground). Raise
-    // one of the app's own windows through the driver, then keep the bounded
-    // foreground check.
+    // one of the app's own windows through the driver and trust that raise; a
+    // global foreground read here is slow (it walks every visible app) and was
+    // outlasting the activation deadline. The next input still re-proves its
+    // own bound window.
+    let raisedId: string | undefined;
     try {
-      const windows = await identity.ownedWindows(this.desktop);
-      const target = windows.find(window => window.isFocused === true) ?? windows[0];
-      if (target) await this.desktop.focusWindow(target.id);
+      const windows = (await this.desktop.listWindows(app))
+        .filter(window => window.processInstance === undefined ||
+          window.processInstance === instance.pid);
+      raisedId = (windows.find(window => window.isFocused === true) ?? windows[0])?.id;
     } catch {
       // No window (or an unreadable inventory): the loop below decides.
+    }
+    if (raisedId) {
+      await this.desktop.focusWindow(raisedId);
+      // Trust the raise: the desktop can report the old front window for a
+      // moment while the new one takes over. The next input still proves its
+      // own binding, and a read that names this run's previous window is
+      // treated as the same hand-off rather than an operator takeover.
+      this.expectForeground(raisedId);
+      return binding;
     }
     for (;;) {
       if (await this.foregroundBelongsTo(app)) return binding;
@@ -666,7 +750,7 @@ export class ScopeResolver {
     if (!focused) return false;
     const owned = await this.identityFor(app).ownedWindows(this.desktop);
     if (!owned.some(window => window.id === focused.id)) return false;
-    this.expectedForeground = focused.id;
+    this.expectForeground(focused.id);
     return true;
   }
 }

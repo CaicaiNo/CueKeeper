@@ -1998,8 +1998,12 @@ class StepRunner {
   ): Promise<StepOutcome | undefined> {
     if (step?.kind !== 'click' || step.target.kind !== 'point') return undefined;
     const fault = toFault(error);
-    if (fault.code !== 'TARGET_NOT_READY' ||
-        !/could not be read yet|ACTION_NOT_SUPPORTED/.test(fault.message)) return undefined;
+    // The readiness proof's own cancellation can surface as a generic abort
+    // rather than TARGET_NOT_READY; it is still "this sheet cannot be read in
+    // time", which is exactly what the physical point fallback covers.
+    const aborted = fault.code === 'ACTION_FAILED' && /aborted/i.test(fault.message);
+    if (!(fault.code === 'TARGET_NOT_READY' || aborted)) return undefined;
+    if (!aborted && !/could not be read yet|has not been read yet|ACTION_NOT_SUPPORTED/i.test(fault.message)) return undefined;
     const point = step.target.point;
     let windows: WindowInfo[];
     try {

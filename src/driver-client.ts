@@ -137,6 +137,7 @@ export class SwiftDriverClient {
         ...(positive(window.process_instance) === undefined
           ? {} : { processInstance: positive(window.process_instance) }),
         ...(positive(window.pid) === undefined ? {} : { pid: positive(window.pid) }),
+        ...(typeof window.app_name === 'string' && window.app_name ? { appName: window.app_name } : {}),
         ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
         ...(typeof window.minimized === 'boolean' ? { minimized: window.minimized } : {}),
         ...(bounds(window.bounds) === undefined ? {} : { bounds: bounds(window.bounds) }),
