@@ -1253,7 +1253,12 @@ function renderV2() {
     event => { state.v2Filter = event.target.value; renderV2(); });
   filter.value = state.v2Filter;
 
-  const rowActions = step => el('div', { className: 'v2-row-actions' },
+  const rowActions = step => el('div', {
+    className: 'v2-row-actions',
+    // The row itself opens the step inspector. An action button belongs to its
+    // own operation (edit/delete/move/copy) and must not also select the row.
+    onclick: event => event.stopPropagation(),
+  },
     step.kind === 'gap'
       ? button('处理缺口', () => v2GapDialog(step), { style: 'small', icon: 'sliders', disabled: busy })
       : step.kind === 'manual_checkpoint'
