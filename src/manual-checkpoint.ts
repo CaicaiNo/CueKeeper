@@ -6,11 +6,12 @@ import { defaultCheckpointTimeoutMs } from './contracts-v2.js';
 import type { ReportV2Entry, WindowScope } from './contracts-v2.js';
 import { Fault } from './locator.js';
 
-// A manual checkpoint is the only way a secure interval continues: recording
+// A manual checkpoint is the fallback for a secure interval: recording
 // collapses it into one step, replay pauses and the operator works in the real
-// app or system dialog. CueKeeper never reads, stores or forwards a password;
-// it only waits for an independent confirmation and proves that secure input
-// has cleared together with the declared resume condition.
+// app or system dialog. The workbench can opt into the keychain-backed path in
+// run-v2, which writes the stored credential into an AX secure field and then
+// uses these same probes to prove that secure input cleared and the resume
+// condition holds. The manual path never reads or forwards a password.
 
 export type CheckpointMetadata = NonNullable<ReportV2Entry['checkpoint']>;
 

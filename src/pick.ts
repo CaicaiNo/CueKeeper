@@ -14,7 +14,7 @@ const interactiveRoles = new Set([
 ]);
 
 export interface PickCandidate {
-  /** agent-desktop ref id from the snapshot, e.g. `@scuekeeper:e1`. */
+  /** Driver ref id from the snapshot, e.g. `@scuekeeper:e1`. */
   ref: string;
   role: string;
   name: string;

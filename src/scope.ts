@@ -106,6 +106,16 @@ export class ScopeResolver {
     return this.windows.get(windowKey)?.fallback !== undefined;
   }
 
+  /**
+   * Drop the cached binding for one key. A page can move to a window that did
+   * not exist when the step first bound its key (Installer replaces its pane);
+   * the next resolve must be allowed to see it. Only called before any input,
+   * when a target has been absent across repeated reads.
+   */
+  forgetWindow(windowKey: string): void {
+    this.windows.delete(windowKey);
+  }
+
   identity(app: string): AppIdentitySession {
     return this.identityFor(app);
   }
@@ -159,6 +169,7 @@ export class ScopeResolver {
       repair = true,
       fallback,
       fallbackToActivated = false,
+      fallbackAll = false,
     }: {
       repair?: boolean;
       /**
@@ -176,6 +187,12 @@ export class ScopeResolver {
        * passes this, because every other input still needs its own target.
        */
       fallbackToActivated?: boolean;
+      /**
+       * Read every candidate and require a unique proof (or one focused
+       * winner). Used by point clicks where the same coordinate can name a
+       * control in more than one overlapping window.
+       */
+      fallbackAll?: boolean;
     } = {},
   ): Promise<WindowBinding> {
     this.signal.throwIfAborted();
@@ -184,7 +201,26 @@ export class ScopeResolver {
     const app = await this.requireRunning(scope.app);
     const identity = this.identityFor(scope.app);
     const owned = await identity.ownedWindows(this.desktop);
-    const matches = owned.filter(window => window.title === scope.windowTitle);
+    let matches = owned.filter(window => window.title === scope.windowTitle);
+    if (!matches.length && owned.length && scope.windowTitle) {
+      // A driver's global inventory may not carry titles for a background app
+      // (CGWindowName is empty without Screen Recording). The app-filtered
+      // inventory enriches that app through AX; use it only to fill titles on
+      // windows the identity cross-check already proved belong to the instance.
+      const titled = await this.desktop.listWindows(scope.app, 3000).catch(() => []);
+      if (titled.length) {
+        const byId = new Map(titled.map(window => [window.id, window]));
+        for (const window of owned) {
+          const extra = byId.get(window.id);
+          if (!extra) continue;
+          if (extra.title) window.title = extra.title;
+          if (extra.isFocused !== undefined) window.isFocused = extra.isFocused;
+          if (extra.bounds !== undefined) window.bounds = extra.bounds;
+          if (extra.minimized !== undefined) window.minimized = extra.minimized;
+        }
+        matches = owned.filter(window => window.title === scope.windowTitle);
+      }
+    }
     /** The message a missing title keeps, whatever explains the refusal. */
     const missing = () => {
       const open = owned.map(window => `"${titleOf(window)}"`).join(', ');
@@ -276,18 +312,18 @@ export class ScopeResolver {
         } else {
           const ordered = [...focused, ...visible.filter(window => window.isFocused !== true)];
           let proofError: unknown;
+          let unreadable = false;
+          const proofed: WindowInfo[] = [];
           for (const candidate of ordered) {
             try {
               await fallback(candidate);
-              chosen = candidate;
-              fallbackProved = true;
-              fallbackReason = visible.length === 1
-                ? 'sole_normal'
-                : candidate.isFocused === true ? 'focused' : 'target';
-              break;
+              proofed.push(candidate);
+              if (!fallbackAll) break;
             } catch (error) {
-              if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
+              if (error instanceof Fault &&
+                  ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
                 proofError = error;
+                if (error.code === 'ACTION_NOT_SUPPORTED' || error.code === 'PERM_DENIED') unreadable = true;
                 continue;
               }
               // An ambiguous target in this window is not evidence to try a
@@ -295,9 +331,31 @@ export class ScopeResolver {
               throw error;
             }
           }
-          if (!chosen && proofError instanceof Fault) {
-            throw new Fault(proofError.code, `${missing()}; ${proofError.message}`,
-              proofError.dependency, proofError.reason);
+          if (proofed.length === 1 || (proofed.length > 1 && !fallbackAll)) {
+            chosen = proofed[0];
+            fallbackProved = true;
+            fallbackReason = visible.length === 1
+              ? 'sole_normal'
+              : chosen.isFocused === true ? 'focused' : 'target';
+          } else if (proofed.length > 1) {
+            const focusedProofed = proofed.filter(window => window.isFocused === true);
+            if (focusedProofed.length !== 1) {
+              throw new Fault('AMBIGUOUS_TARGET',
+                `${missing()}; ${proofed.length} non-minimized windows hold a clickable control at the recorded point`);
+            }
+            chosen = focusedProofed[0];
+            fallbackProved = true;
+            fallbackReason = 'focused';
+          } else if (proofError instanceof Fault) {
+            // An unreadable sibling is a transient condition: the Installer
+            // licence window can appear one read after the old windows were
+            // listed. Surface it as WINDOW_NOT_FOUND so the readiness proof
+            // keeps retrying instead of stopping on the driver's code.
+            const code = unreadable ? 'WINDOW_NOT_FOUND' : proofError.code;
+            throw new Fault(code,
+              `${missing()}; ${proofError.message}${unreadable ? '; some windows could not be read yet' : ''}`,
+              proofError.dependency,
+              unreadable ? 'fallback_window_unreadable' : proofError.reason);
           }
         }
         if (!chosen) {
@@ -327,8 +385,13 @@ export class ScopeResolver {
       try {
         await fallback(chosen);
       } catch (error) {
-        if (error instanceof Fault && error.code === 'WINDOW_NOT_FOUND') {
-          throw new Fault(error.code, `${missing()}; ${error.message}`, error.dependency, error.reason);
+        if (error instanceof Fault &&
+            ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
+          const unreadable = error.code !== 'WINDOW_NOT_FOUND';
+          throw new Fault('WINDOW_NOT_FOUND',
+            `${missing()}; ${error.message}${unreadable ? '; the window could not be read yet' : ''}`,
+            error.dependency,
+            unreadable ? 'fallback_window_unreadable' : error.reason);
         }
         throw error;
       }
@@ -570,6 +633,25 @@ export class ScopeResolver {
     const binding: AppBinding = { app, pid: instance.pid, processInstance: instance.startedAt };
     this.processes.set(app, binding);
     const deadline = performance.now() + timeoutMs;
+    // LaunchServices usually brings the app's own front window forward. Give
+    // that a short chance first so an app-scope hand-off stays a single
+    // activation command, as the recorded step meant.
+    const settle = Math.min(deadline, performance.now() + 700);
+    while (performance.now() < settle) {
+      if (await this.foregroundBelongsTo(app)) return binding;
+      await this.wait(100);
+    }
+    // An already-running app can answer success without raising a window (the
+    // workbench or a System Settings pane may still own the foreground). Raise
+    // one of the app's own windows through the driver, then keep the bounded
+    // foreground check.
+    try {
+      const windows = await identity.ownedWindows(this.desktop);
+      const target = windows.find(window => window.isFocused === true) ?? windows[0];
+      if (target) await this.desktop.focusWindow(target.id);
+    } catch {
+      // No window (or an unreadable inventory): the loop below decides.
+    }
     for (;;) {
       if (await this.foregroundBelongsTo(app)) return binding;
       if (performance.now() >= deadline) {

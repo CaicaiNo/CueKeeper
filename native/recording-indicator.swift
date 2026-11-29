@@ -16,12 +16,12 @@ enum IndicatorLayout {
     }
 
     /// Diameter of the status dot.
-    static let dotSize: CGFloat = 10
+    static let dotSize: CGFloat = 8
     /// Space between the dot and the text.
-    static let gap: CGFloat = 10
+    static let gap: CGFloat = 7
     /// Smallest distance the group keeps from the plate's left/right edge.
-    static let padding: CGFloat = 10
-    static let font = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+    static let padding: CGFloat = 8
+    static let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
 
     /// The label the panel draws, created here so the panel and the offline
     /// tests measure one identically configured control instead of drifting.
@@ -85,6 +85,9 @@ final class RecordingIndicator {
     private let mode: Mode
     private var panel: IndicatorPanel?
     private var displayID = CGMainDisplayID()
+    /// The plate's icon buttons call back into the recorder/replay helper.
+    var onPause: (() -> Void)?
+    var onStop: (() -> Void)?
 
     init(mode: Mode = .recording) {
         self.mode = mode
@@ -97,7 +100,8 @@ final class RecordingIndicator {
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[key] as? NSNumber)?.uint32Value == displayID
         }) else { return "Primary display is unavailable to AppKit" }
-        guard let panel = IndicatorPanel(screen: screen, mode: mode) else {
+        guard let panel = IndicatorPanel(screen: screen, mode: mode,
+                                         onPause: onPause, onStop: onStop) else {
             return "AppKit did not create the indicator backing layer"
         }
         self.panel = panel
@@ -107,6 +111,7 @@ final class RecordingIndicator {
                                                paused: false, starting: false),
                      paused: false)
         panel.orderFrontRegardless()
+        panel.showControls()
         panel.displayIfNeeded()
         CATransaction.flush()
         return nil
@@ -158,7 +163,7 @@ final class RecordingIndicator {
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        panel?.hide()
         panel = nil
     }
 }
@@ -179,18 +184,20 @@ private final class IndicatorPanel: NSPanel {
     private var glow: [CAGradientLayer] = []
     private let badge = CALayer()
     private let dot = CALayer()
+    private var controls: IndicatorControlPanel?
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init?(screen: NSScreen, mode: RecordingIndicator.Mode) {
+    init?(screen: NSScreen, mode: RecordingIndicator.Mode,
+          onPause: (() -> Void)?, onStop: (() -> Void)?) {
         self.mode = mode
         self.accent = mode == .replay ? Self.replayAccent : Self.recordingAccent
         let frame = screen.frame
         let size = frame.size
-        let hudWidth = min(380, size.width - 20)
-        hud = NSRect(x: (size.width - hudWidth) / 2, y: screen.visibleFrame.maxY - frame.minY - 58,
-                     width: hudWidth, height: 46)
+        let hudWidth = min(240, size.width - 20)
+        hud = NSRect(x: (size.width - hudWidth) / 2, y: screen.visibleFrame.maxY - frame.minY - 56,
+                     width: hudWidth, height: 44)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isOpaque = false
@@ -220,7 +227,7 @@ private final class IndicatorPanel: NSPanel {
         for layer in glow { backing.addSublayer(layer) }
 
         badge.frame = hud
-        badge.cornerRadius = 14
+        badge.cornerRadius = 12
         badge.borderWidth = 1
         badge.borderColor = accent.cgColor
         badge.backgroundColor = Self.plateColor.cgColor
@@ -240,6 +247,29 @@ private final class IndicatorPanel: NSPanel {
         // left of the plate after the dot.
         view.addSubview(label)
         layout()
+
+        // The plate stays a mouse-transparent full-screen glow; only this small
+        // child window over the plate accepts clicks. That keeps the rest of the
+        // desktop clickable while the pause/stop icons remain real buttons.
+        let controlsWidth: CGFloat = mode == .replay ? 24 : 54
+        let controlsHeight: CGFloat = 34
+        let controlsFrame = NSRect(
+            x: frame.minX + hud.maxX - controlsWidth - 8,
+            y: frame.minY + hud.minY + (hud.height - controlsHeight) / 2,
+            width: controlsWidth, height: controlsHeight)
+        controls = IndicatorControlPanel(mode: mode, accent: accent, frame: controlsFrame,
+                                         onPause: onPause, onStop: onStop)
+    }
+
+    func showControls() {
+        guard let controls else { return }
+        addChildWindow(controls, ordered: .above)
+        controls.orderFrontRegardless()
+    }
+
+    func hide() {
+        controls?.orderOut(nil)
+        orderOut(nil)
     }
 
     private static func edgeGlow(accent: NSColor, size: CGSize, width: CGFloat) -> [CAGradientLayer] {
@@ -285,6 +315,7 @@ private final class IndicatorPanel: NSPanel {
             label.stringValue = text
             layout()
         }
+        controls?.update(paused: paused)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // The plate is fixed for the whole session in both modes. A pause
@@ -301,5 +332,106 @@ private final class IndicatorPanel: NSPanel {
         guard frame.contains(point) else { return false }
         let local = convertPoint(fromScreen: point)
         return hud.contains(local)
+    }
+}
+
+/// The small interactive strip over the right side of the plate. It is a
+/// separate window so the full-screen edge glow can keep ignoring the mouse;
+/// only these icon buttons receive clicks.
+@MainActor
+private final class IndicatorControlPanel: NSPanel {
+    private let accent: NSColor
+    private let mode: RecordingIndicator.Mode
+    private let onPause: (() -> Void)?
+    private let onStop: (() -> Void)?
+    private var pauseButton: NSButton?
+    private var stopButton: NSButton?
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(mode: RecordingIndicator.Mode, accent: NSColor, frame: NSRect,
+         onPause: (() -> Void)?, onStop: (() -> Void)?) {
+        self.mode = mode
+        self.accent = accent
+        self.onPause = onPause
+        self.onStop = onStop
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        ignoresMouseEvents = false
+        isMovable = false
+        level = .statusBar
+        collectionBehavior = [.ignoresCycle]
+        sharingType = ProcessInfo.processInfo.environment["CUEKEEPER_INDICATOR_HIDDEN"] == "1"
+            ? .none : .readOnly
+
+        let view = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView = view
+
+        let buttonY: CGFloat = 10
+        if mode == .recording {
+            let pause = makeButton(symbol: "pause.fill", tint: .white,
+                                   tooltip: "暂停（⌃⌥P）", action: #selector(pausePressed))
+            pause.frame = NSRect(x: 0, y: buttonY, width: 24, height: 24)
+            view.addSubview(pause)
+            view.addSubview(shortcutLabel("⌃⌥P", x: 0, width: 24))
+            pauseButton = pause
+        }
+        let stop = makeButton(symbol: "stop.fill", tint: accent,
+                              tooltip: mode == .replay ? "结束回放（⌃⌥X）" : "停止录制（⌃⌥X）",
+                              action: #selector(stopPressed))
+        let stopX: CGFloat = mode == .recording ? 30 : 0
+        stop.frame = NSRect(x: stopX, y: buttonY, width: 24, height: 24)
+        view.addSubview(stop)
+        view.addSubview(shortcutLabel("⌃⌥X", x: stopX, width: 24))
+        stopButton = stop
+    }
+
+    private func shortcutLabel(_ text: String, x: CGFloat, width: CGFloat) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
+        label.textColor = NSColor.white.withAlphaComponent(0.62)
+        label.alignment = .center
+        label.lineBreakMode = .byClipping
+        label.frame = NSRect(x: x, y: 0, width: width, height: 9)
+        return label
+    }
+
+    private func makeButton(symbol: String, tint: NSColor, tooltip: String,
+                            action: Selector) -> NSButton {
+        let button = NSButton()
+        button.isBordered = false
+        button.setButtonType(.momentaryChange)
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        button.contentTintColor = tint
+        button.toolTip = tooltip
+        button.target = self
+        button.action = action
+        button.focusRingType = .none
+        return button
+    }
+
+    func update(paused: Bool) {
+        guard let pauseButton else { return }
+        let symbol = paused ? "play.fill" : "pause.fill"
+        let tooltip = paused ? "继续（⌃⌥P）" : "暂停（⌃⌥P）"
+        pauseButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        pauseButton.toolTip = tooltip
+    }
+
+    @objc private func pausePressed() {
+        onPause?()
+    }
+
+    @objc private func stopPressed() {
+        onStop?()
     }
 }

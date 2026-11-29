@@ -484,7 +484,7 @@ const stateCheckResult = object({
 const checkpointResult = object({
   reason: checkpointReason,
   triggerStepId: id,
-  confirmedBy: T.Optional(T.Literal('operator')),
+  confirmedBy: T.Optional(T.Union([T.Literal('operator'), T.Literal('auto')])),
   timeoutMs: T.Optional(T.Integer({ minimum: 1_000, maximum: maxWaitTimeoutMs })),
 });
 const entry = object({

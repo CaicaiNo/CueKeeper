@@ -11,6 +11,7 @@ import {
 import { createAppPicker } from './picker.js';
 import { createBatchView } from './batch.js';
 import { createGuide } from './guide.js';
+import { startRecording } from './record.js';
 
 const $ = name => document.getElementById(name);
 const dialog = $('dialog');
@@ -331,7 +332,7 @@ function renderSummary() {
   }
   $('session-name').textContent = session?.name ?? '';
   if (!session) {
-    $('summary').replaceChildren(muted('尚未导入运行目录'));
+    $('summary').replaceChildren(muted('尚未导入运行目录（也可拖入工作流文件或目录）'));
     $('app-picker').disabled = true;
     $('app-picker-label').textContent = '全部应用';
     $('app-picker-icon').replaceChildren(icon('appWindow', 15));
@@ -497,7 +498,7 @@ function renderTimeline() {
       button('清除', () => { state.selected.clear(); render(); }, { style: 'small', icon: 'x' })),
   ] : []));
   if (!rows.length) {
-    $('timeline').replaceChildren(empty(state.session ? '当前筛选下没有动作。' : '导入运行目录后查看录制动作。'));
+    $('timeline').replaceChildren(empty(state.session ? '当前筛选下没有动作。' : '导入运行目录，或把工作流文件/目录拖入窗口后查看动作。'));
     return;
   }
   const groupSteps = new Map((state.session?.scopeGroups ?? []).map(group => [group.key, group.stepIds.length]));
@@ -1252,7 +1253,12 @@ function renderV2() {
     event => { state.v2Filter = event.target.value; renderV2(); });
   filter.value = state.v2Filter;
 
-  const rowActions = step => el('div', { className: 'v2-row-actions' },
+  const rowActions = step => el('div', {
+    className: 'v2-row-actions',
+    // The row itself opens the step inspector. An action button belongs to its
+    // own operation (edit/delete/move/copy) and must not also select the row.
+    onclick: event => event.stopPropagation(),
+  },
     step.kind === 'gap'
       ? button('处理缺口', () => v2GapDialog(step), { style: 'small', icon: 'sliders', disabled: busy })
       : step.kind === 'manual_checkpoint'
@@ -1270,11 +1276,11 @@ function renderV2() {
       style: 'small', icon: 'copy', iconOnly: true, title: '复制步骤',
       disabled: busy || !V2_COPYABLE_KINDS.has(step.kind),
     }),
-    button('删除', () => step.kind === 'gap' ? v2GapDialog(step) : v2Delete(step.id), {
+    button('删除', () => step.kind === 'gap' ? v2DeleteGapDialog(step) : v2Delete(step.id), {
       style: 'small danger', icon: 'trash', iconOnly: true, disabled: busy,
       // A gap is the one step whose deletion drops input evidence, so its row
-      // delete opens the same confirmation dialog instead of deleting silently.
-      title: step.kind === 'gap' ? '删除缺口需先确认' : '删除步骤',
+      // delete asks for one explicit confirmation instead of deleting silently.
+      title: step.kind === 'gap' ? '删除缺口' : '删除步骤',
     }));
 
   const rows = visible.map(step => {
@@ -1513,7 +1519,69 @@ async function v2LiveDialog() {
     return [name, record];
   }));
   const checkpoints = flow.steps.filter(step => step.kind === 'manual_checkpoint');
+  const secureCheckpoints = checkpoints.filter(step => step.reason === 'secure_input');
+  const systemCheckpoints = checkpoints.filter(step => step.reason !== 'secure_input');
+  let credential;
+  if (secureCheckpoints.length) {
+    try {
+      credential = await api('sudo/status');
+      if (!stillCurrent()) return;
+    } catch {
+      credential = undefined;
+    }
+  }
   const screenHovers = flow.steps.filter(step => step.kind === 'hover' && step.scope?.kind === 'screen');
+  const password = input({
+    type: 'password', maxLength: 1024, autocomplete: 'new-password',
+    placeholder: '管理员密码',
+  });
+  const credentialStatus = el('p', { className: 'muted' },
+    credential?.configured
+      ? `自动授权 · 已保存管理员密码（${credential.account}）`
+      : '自动授权 · 尚未保存管理员密码；回放无法自动完成系统密码框。');
+  const passwordBox = el('div', { className: 'stack-list' },
+    field('管理员密码', password),
+    muted('只保存到登录钥匙串，不写入 flow、报告或本次回放参数；已有密码时重新填写即可覆盖。'));
+  const saveCredential = button('保存管理员密码', async () => {
+    if (!password.value) {
+      credentialStatus.textContent = '请先填写管理员密码';
+      return;
+    }
+    saveCredential.disabled = true;
+    try {
+      const saved = await api('sudo/set', { password: password.value, confirm: true });
+      password.value = '';
+      credential = { ...saved, configured: true };
+      credentialStatus.textContent = `自动授权 · 已保存管理员密码（${saved.account}）`;
+      saveCredential.textContent = '更新管理员密码';
+      clearCredential.hidden = false;
+    } catch (error) {
+      credentialStatus.textContent = `保存失败：${error.message}`;
+    } finally {
+      saveCredential.disabled = false;
+    }
+  }, { style: 'small primary', icon: 'lock' });
+  const clearCredential = button('清除已保存密码', async () => {
+    clearCredential.disabled = true;
+    try {
+      await api('sudo/clear', { confirm: true });
+      credential = { ...(credential ?? {}), configured: false };
+      credentialStatus.textContent = '自动授权 · 尚未保存管理员密码；回放无法自动完成系统密码框。';
+      saveCredential.textContent = '保存管理员密码';
+      clearCredential.hidden = true;
+    } catch (error) {
+      credentialStatus.textContent = `清除失败：${error.message}`;
+    } finally {
+      clearCredential.disabled = false;
+    }
+  }, { style: 'small danger', icon: 'trash' });
+  clearCredential.hidden = credential?.configured !== true;
+  if (credential?.configured) saveCredential.textContent = '更新管理员密码';
+  const autoCredential = secureCheckpoints.length ? el('div', { className: 'stack-list' },
+    el('h3', {}, '自动授权'),
+    credentialStatus,
+    passwordBox,
+    el('div', { className: 'actions' }, saveCredential, clearCredential)) : undefined;
   openDialog('实时回放全局录制流程', [
     muted(!live
       ? '当前有未保存的修改，请先保存工作流。'
@@ -1522,9 +1590,9 @@ async function v2LiveDialog() {
         : `将直接回放导入的录制文件：${live.path}`),
     muted('会占用前台并可能触发 macOS 权限提示；运行期间点「停止回放」会中断 CLI。'),
     ...(storedWarning ? [muted(`已存参数值读取失败，本次请手动填写：${storedWarning}`)] : []),
-    ...(checkpoints.length ? [muted(
-      `含 ${checkpoints.length} 个人工检查点：回放会暂停在检查点，由你在真实界面完成授权，` +
-      '再回到工作台点「已完成授权，继续」。工作台不接收密码；超时或取消就停在检查点。')] : []),
+    autoCredential,
+    ...(systemCheckpoints.length ? [muted(
+      `含 ${systemCheckpoints.length} 个系统弹框检查点：回放会暂停，由你在真实界面处理后再继续。`)] : []),
     ...(screenHovers.length ? [muted(
       `含 ${screenHovers.length} 条屏幕坐标悬停：只移动指针并停留，不点击、不聚焦；` +
       '坐标与录制时的屏幕布局绑定，窗口改名或版面变化后可能不再落在同一处。')] : []),
@@ -1754,6 +1822,7 @@ function pickedTargetPatch(locator) {
   return {
     ...locator,
     ...(locator.name === undefined ? { name: null } : {}),
+    ...(locator.identifier === undefined ? { identifier: null } : {}),
     ...(locator.path === undefined ? { path: null } : {}),
     ...(locator.index === undefined ? { index: null } : {}),
   };
@@ -2318,6 +2387,38 @@ function v2CheckpointDialog(step) {
   ]);
 }
 
+/**
+ * The row's trash can on a gap asks only to remove it. The conversion dialog
+ * stays on the explicit "处理缺口" button; mixing both made Delete look like it
+ * had opened the wrong panel.
+ */
+function v2DeleteGapDialog(step) {
+  const onlyStep = v2Steps().length <= 1;
+  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  let gapDialog;
+  const remove = button('确认没有需要重放的操作并移除', () => void removeGap(), {
+    style: 'small danger', icon: 'trash', disabled: true,
+  });
+  const syncRemove = pending => {
+    remove.disabled = pending || onlyStep || !confirmed.checked;
+  };
+  confirmed.onchange = () => syncRemove(gapDialog?.busy() ?? false);
+  const removeGap = async () => {
+    if (!confirmed.checked || onlyStep) return;
+    if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
+    gapDialog.close();
+    status(`已移除缺口 ${step.id}；可用「撤销」恢复，差异里会记下这次删除。`, 'success');
+  };
+  gapDialog = openDialog(withStepId(`删除缺口 · ${step.code}`, step), [
+    muted(gapReason(step.code)),
+    muted('删除会丢弃这段缺口证据；只有确认期间没有需要重放的操作时才移除。'),
+    onlyStep
+      ? muted('这是流程里唯一的一步：先插入别的步骤，才能移除最后一个缺口。')
+      : el('label', { className: 'check-row' }, confirmed, '我确认这段缺口期间没有需要重放的操作'),
+    remove,
+  ], undefined, undefined, { onBusyChange: syncRemove });
+}
+
 function v2GapDialog(step) {
   const kind = select([['wait', '转为等待'], ['manual_checkpoint', '转为人工检查点']]);
   const fields = v2ScopeFields(step.scope);
@@ -2626,7 +2727,15 @@ async function v2PickDialog(step, onPicked, { commit = true } = {}) {
     // `commit: false` hands the pick back to an editor that submits it with its
     // own fields (the hover dialog); every other editor writes it right away,
     // and its form mirrors the pick so applying it cannot restore the old target.
-    if (commit) await v2Edit({ kind: 'update', id: step.id, patch: { target: candidate.locator } });
+    if (commit) {
+      // A pick is a wholesale replacement. If the picked control has no stable
+      // identifier, clear any identifier the old target carried instead of
+      // silently merging it back in.
+      const target = candidate.locator.identifier === undefined
+        ? { ...candidate.locator, identifier: null }
+        : candidate.locator;
+      await v2Edit({ kind: 'update', id: step.id, patch: { target } });
+    }
     onPicked?.(candidate.locator, candidate);
   });
 }
@@ -2736,27 +2845,49 @@ function openDialog(title, content, submitLabel, submit, options = {}) {
   };
 }
 
+async function importPath(value) {
+  const imported = await api('import', { directory: value });
+  setSession(imported);
+  status('已导入本地会话', 'success');
+  const shell = imported.shell ?? { reachable: 0, definitions: 0, privileged: 0 };
+  if (shell.reachable || shell.definitions) {
+    setTimeout(() => openDialog('导入完成', [
+      el('h3', {}, `Shell 定义 ${shell.reachable + shell.definitions} 个`),
+      muted(`可执行 ${shell.reachable} 个 · 行为定义内 ${shell.definitions} 个（含尚未调用的行为）`),
+      shell.privileged
+        ? muted(`其中 ${shell.privileged} 个是提权步骤；密码授权型 Root 步骤会在运行确认后弹框，钥匙串模式需先执行 cuekeeper sudo set。${state.allowSudo ? '' : ' 本次启动用 --no-allow-sudo 关闭了提权，运行会被拒绝。'}`)
+        : muted('全部是用户态步骤。'),
+      muted(`保存、校验和离线预览都不会执行；实时运行需在运行前确认。${state.allowShell ? '' : ' 本次启动用 --no-allow-shell 关闭了 Shell 执行。'}`),
+    ]), 0);
+  }
+  return imported;
+}
+
+// The native shell marks the drag on enter/leave so the page can show where
+// the path will land; the drop itself calls the same importer as the dialog.
+window.cuekeeperDragActive = active => {
+  const overlay = document.getElementById('drop-overlay');
+  if (overlay) overlay.hidden = !active;
+};
+
+// The native shell evaluates this after a Finder drop. The path is already a
+// local file or run directory; the same importer is used by the dialog.
+window.cuekeeperImportPath = path => {
+  window.cuekeeperDragActive?.(false);
+  if (typeof path !== 'string' || !path.trim()) return;
+  status('正在导入拖入的工作流…');
+  void importPath(path.trim()).catch(error => status(error.message, 'error'));
+};
+
 function importDialog() {
   const directory = input({ required: true, placeholder: '/…/recording-xxx.flow.json 或 /…/运行目录' });
   openDialog('导入工作流', [
     field('工作流文件或运行目录', directory),
     muted('可以直接填一个 .flow.json 文件，也可以填包含 flow.json 的运行目录。同目录的 report.json、actions.json 与 snapshot.json 存在时一并导入。'),
+    muted('也可以直接把这个文件或运行目录从 Finder 拖入窗口。'),
     state.draft.length ? muted('成功导入后将切换会话。请先保存要保留的草稿。') : undefined,
   ], '导入', async () => {
-    const imported = await api('import', { directory: directory.value.trim() });
-    setSession(imported);
-    status('已导入本地会话', 'success');
-    const shell = imported.shell ?? { reachable: 0, definitions: 0, privileged: 0 };
-    if (shell.reachable || shell.definitions) {
-      setTimeout(() => openDialog('导入完成', [
-        el('h3', {}, `Shell 定义 ${shell.reachable + shell.definitions} 个`),
-        muted(`可执行 ${shell.reachable} 个 · 行为定义内 ${shell.definitions} 个（含尚未调用的行为）`),
-        shell.privileged
-          ? muted(`其中 ${shell.privileged} 个是提权步骤；密码授权型 Root 步骤会在运行确认后弹框，钥匙串模式需先执行 cuekeeper sudo set。${state.allowSudo ? '' : ' 本次启动用 --no-allow-sudo 关闭了提权，运行会被拒绝。'}`)
-          : muted('全部是用户态步骤。'),
-        muted(`保存、校验和离线预览都不会执行；实时运行需在运行前确认。${state.allowShell ? '' : ' 本次启动用 --no-allow-shell 关闭了 Shell 执行。'}`),
-      ]), 0);
-    }
+    await importPath(directory.value.trim());
   });
 }
 
@@ -3538,7 +3669,7 @@ for (const tab of ['actions', 'library']) $(`${tab}-tab`).onclick = () => { stat
 
 const guide = createGuide({
   dialog: $('guide-dialog'), dom,
-  onStart: () => $('record-start')?.click(),
+  onStart: () => { void startRecording({ recheck: true }); },
 });
 $('guide-button').onclick = () => guide.open();
 

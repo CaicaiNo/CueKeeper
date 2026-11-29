@@ -22,8 +22,16 @@
     <span id="session-name" class="session-name"></span>
     <button id="guide-button" class="btn btn-sm" type="button">使用引导</button>
     <button id="template-button" class="btn btn-sm trailing" type="button">模板</button>
-    <button id="import-button" class="btn btn-primary btn-sm" type="button">导入运行目录</button>
+    <button id="import-button" class="btn btn-primary btn-sm" type="button"
+      title="导入工作流文件或运行目录，也可以直接从 Finder 拖入">导入运行目录</button>
   </header>
+
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-card">
+      <strong>松开以导入工作流</strong>
+      <span>支持 .flow.json 文件或运行目录</span>
+    </div>
+  </div>
 
   <main id="edit-workspace" class="workspace">
     <aside class="summary pane card" aria-labelledby="session-title">

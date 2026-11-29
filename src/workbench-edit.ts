@@ -49,6 +49,7 @@ export class EditError extends Error {
 export interface ElementFields {
   role?: string;
   name?: string | null;
+  identifier?: string | null;
   path?: string[] | null;
   index?: number | null;
 }
@@ -447,6 +448,15 @@ function elementFromFields(
       });
     }
     element.name = name;
+  }
+  const identifier = 'identifier' in fields ? fields.identifier : base?.identifier;
+  if (identifier !== undefined && identifier !== null) {
+    if (typeof identifier !== 'string' || identifier.length > 512) {
+      throw new EditError('INVALID_TARGET', 'target identifier must be at most 512 characters', {
+        stepId, field: `${field}.identifier`,
+      });
+    }
+    element.identifier = identifier;
   }
   const path = 'path' in fields ? fields.path : base?.path;
   if (path !== undefined && path !== null) element.path = clone(path);

@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { writeSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { discoverAssets } from './assets.js';
 import { countdown, detectTarget } from './auto-target.js';
@@ -43,6 +44,7 @@ import { blockedShellReport, runFlow } from './run.js';
 import { startReplayIndicator } from './indicator.js';
 import type { ShellRunOptions } from './run.js';
 import { runFlowV2 } from './run-v2.js';
+import { confirmSecureDialog, revealPasswordPrompt, secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
 import { createRootPrivilegeRunner } from './shell-privilege.js';
 import { createSudoKeychainStore, runSudoCommand } from './sudo-credential.js';
 import { flowHasShellDefinitions, reachableShells, shellGate } from './shell.js';
@@ -61,14 +63,14 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper flow validate <flow.json|test.json> [--json]
   cuekeeper run <flow.json|test.json> [--data <rows.json>] [--dry-run [--snapshot <snapshot.json>]] [--headed] [--interactive|--non-interactive] [--report <report.json>] [--allow-shell] [--allow-sudo] [--capture-shell-output] [--input-source-switch [--input-source <id>] [--strict-ime]] [--json]
   cuekeeper run <flow-v2.json> --dry-run [--report <report-v2.json>] [--json]   (v2: scope plan only)
-  cuekeeper run <flow-v2.json> --foreground [--inputs <values.json> | --no-stored-inputs] [--headed] [--report <report-v2.json>] [--json [--checkpoint-events]]
+  cuekeeper run <flow-v2.json> --foreground [--inputs <values.json> | --no-stored-inputs] [--headed] [--report <report-v2.json>] [--json [--checkpoint-events | --auto-checkpoints]]
   cuekeeper run ... [--no-input-source-switch]   (accepted; equal to the default)
   cuekeeper sudo set|status|clear [--json]   (login-keychain credential for --non-interactive root steps)
   cuekeeper ime status|list [--input-source <id>] [--json]
   cuekeeper ime set <id> [--json]
   cuekeeper ime restore --run <run-directory> [--strict-ime] [--json]
   cuekeeper ime unlock --run <run-id> [--json]
-  cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
+  cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--auto-checkpoints] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
   cuekeeper mcp                              (stdio MCP bridge for external AI clients)
   cuekeeper pick --app <bundle-id> --window <title> [--app-path <path>] [--select <ref>] [--snapshot <snapshot.json>] [--json]
   cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--clipboard] [--trace-clicks] [--json]
@@ -455,7 +457,8 @@ async function main() {
         'no-input-source-switch': { type: 'boolean' }, 'input-source': { type: 'string' },
         'input-source-switch': { type: 'boolean' },
         'strict-ime': { type: 'boolean' },
-        'checkpoint-events': { type: 'boolean' }, 'no-indicator': { type: 'boolean' },
+        'checkpoint-events': { type: 'boolean' }, 'auto-checkpoints': { type: 'boolean' },
+        'no-indicator': { type: 'boolean' },
         progress: { type: 'boolean' },
       },
     });
@@ -466,6 +469,7 @@ async function main() {
     // The checkpoint event channel is only meaningful to a parent process that
     // reads the machine report; a terminal run keeps the human prompt.
     const checkpointEvents = values['checkpoint-events'] ?? false;
+    const autoCheckpoints = values['auto-checkpoints'] ?? false;
     if (checkpointEvents && !machine) {
       throw new UsageFault('CHECKPOINT_EVENTS_REQUIRES_JSON',
         '--checkpoint-events is the machine checkpoint channel; combine it with --json');
@@ -542,10 +546,21 @@ async function main() {
       // no independent confirmation channel unless the parent asked for the
       // fixed --checkpoint-events channel, so refuse before any desktop call.
       const hasCheckpoints = flow.steps.some(step => step.kind === 'manual_checkpoint');
-      if (machine && hasCheckpoints && !checkpointEvents) {
+      if (machine && hasCheckpoints && !checkpointEvents && !autoCheckpoints) {
         throw new UsageFault('MANUAL_CHECKPOINT_REQUIRED',
-          'A flow with manual checkpoints needs an interactive terminal or --checkpoint-events; ' +
-          '--json alone has no operator confirmation channel');
+          'A flow with manual checkpoints needs an interactive terminal, --checkpoint-events, ' +
+          'or --auto-checkpoints; --json alone has no operator confirmation channel');
+      }
+      let autoPassword: string | undefined;
+      if (autoCheckpoints) {
+        try {
+          autoPassword = await createSudoKeychainStore().readPassword();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new UsageFault('AUTO_CREDENTIAL_REQUIRED',
+            `Automatic secure input needs the administrator password in the login keychain (${message}); ` +
+            'run cuekeeper sudo set once, then retry');
+        }
       }
       macOnly();
       // Explicit --inputs always wins; otherwise the sidecar next to the flow
@@ -560,13 +575,57 @@ async function main() {
       });
       let report;
       try {
+        const secureInputActive = nativeSecureInputProbe();
         report = await withDesktop({ headed: values.headed ?? false, signal }, desktop =>
           runFlowV2(flow, {
             desktop, signal, baselineDir,
             ...(inputs ? { inputs } : {}),
             checkpoints: checkpointEvents ? eventsCheckpointChannel() : terminalCheckpointChannel(),
-            secureInputActive: nativeSecureInputProbe(),
+            secureInputActive,
             systemDialogVisible: nativeSystemDialogProbe(),
+            ...(autoPassword === undefined ? {} : {
+              autoCheckpoint: async request => {
+                const deadline = Date.now() + Math.min(request.timeoutMs, 15_000);
+                for (;;) {
+                  if (await secureInputActive()) break;
+                  // Installer's authorization sheet can expose a secure AX
+                  // field without turning on the global secure-input flag. The
+                  // dialog itself is the evidence the prompt has appeared.
+                  if (await secureDialogVisible(desktop)) break;
+                  // Touch ID sheets hide the password field behind 使用密码.
+                  // Reveal it and let the next poll find the secure field.
+                  if (await revealPasswordPrompt(desktop)) {
+                    await sleep(250, undefined, { signal });
+                    continue;
+                  }
+                  if (Date.now() >= deadline) {
+                    throw new Fault('SECURE_INPUT_FAILED',
+                      'The system password prompt did not appear before the automatic input deadline');
+                  }
+                  await sleep(250, undefined, { signal });
+                }
+                await submitSecurePassword(desktop, autoPassword!);
+                // Return normally presses the sheet's default button. If the
+                // sheet is still there, click its explicit 同意/好 button, the
+                // same control the operator clicked; no password is recorded.
+                await sleep(300, undefined, { signal });
+                if (await secureDialogVisible(desktop)) {
+                  await confirmSecureDialog(desktop);
+                }
+                // A wrong password leaves the sheet open. Say so here instead
+                // of confirming the checkpoint and sending the next step into
+                // a blocked window.
+                const verifyDeadline = Date.now() + 10_000;
+                while (await secureDialogVisible(desktop)) {
+                  if (Date.now() >= verifyDeadline) {
+                    throw new Fault('SECURE_INPUT_FAILED',
+                      'The authorization dialog is still open after the password was submitted; ' +
+                      'the saved administrator password may be wrong');
+                  }
+                  await sleep(250, undefined, { signal });
+                }
+              },
+            }),
             // Machine output streams one line per finished step so a parent can
             // follow the replay live; the final report stays the last line.
             ...(machine && values.progress ? {
@@ -784,6 +843,7 @@ async function main() {
       args: rest, allowPositionals: true, options: {
         ...common, port: { type: 'string', default: '0' }, library: { type: 'string' },
         mcp: { type: 'boolean', default: false },
+        'auto-checkpoints': { type: 'boolean', default: false },
         'allow-live-replay': { type: 'boolean', default: true },
         'no-live-replay': { type: 'boolean' }, 'allow-shell': { type: 'boolean' },
         'allow-sudo': { type: 'boolean' },
@@ -808,6 +868,7 @@ async function main() {
       // The app shell owns the TCC grant and enables the bridge by launching us
       // with CUEKEEPER_APP_PATH. A source checkout can opt in with --mcp.
       mcp: values.mcp === true || process.env.CUEKEEPER_APP_PATH !== undefined,
+      autoCheckpoints: values['auto-checkpoints'] === true || process.env.CUEKEEPER_APP_PATH !== undefined,
       signal,
     });
     success({ url: workbench.url }, workbench.url);

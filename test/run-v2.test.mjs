@@ -90,7 +90,10 @@ function fakeWorld(options = {}) {
   const instanceOf = pid => [...state.apps.values()].flat().find(instance => instance.pid === pid);
   const inventoryOf = app => state.windows
     .filter(window => window.app === app)
-    .map(window => ({ id: window.id, title: window.title, processInstance: window.pid }));
+    .map(window => ({
+      id: window.id, title: window.title, processInstance: window.pid,
+      ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
+    }));
 
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -340,6 +343,7 @@ function harness(t, options = {}) {
     ...((overrides.launchTimeoutMs ?? options.launchTimeoutMs) === undefined
       ? {} : { launchTimeoutMs: overrides.launchTimeoutMs ?? options.launchTimeoutMs }),
     ...(overrides.checkpoints === undefined ? {} : { checkpoints: overrides.checkpoints }),
+    ...(overrides.autoCheckpoint === undefined ? {} : { autoCheckpoint: overrides.autoCheckpoint }),
     ...(overrides.secureInputActive === undefined ? {} : { secureInputActive: overrides.secureInputActive }),
     ...(overrides.systemDialogVisible === undefined ? {} : { systemDialogVisible: overrides.systemDialogVisible }),
     ...(overrides.systemCheckDeps === undefined ? {} : { systemCheckDeps: overrides.systemCheckDeps }),
@@ -1082,6 +1086,26 @@ test('a cancelled checkpoint blocks and sends no later step', async t => {
   assert.deepEqual(callsOf(world.world, 'type'), []);
 });
 
+test('an automatic secure checkpoint runs without an operator channel', async t => {
+  const world = harness(t);
+  let automatic = 0;
+  const report = await world.run(checkpointFlow(), {
+    autoCheckpoint: async request => {
+      automatic += 1;
+      assert.equal(request.reason, 'secure_input');
+      assert.equal(request.triggerStepId, 'install');
+    },
+    secureInputActive: async () => false,
+  });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(automatic, 1);
+  assert.deepEqual(entry(report, 'auth').checkpoint, {
+    reason: 'secure_input', triggerStepId: 'install', timeoutMs: 20_000, confirmedBy: 'auto',
+  });
+  assert.deepEqual(callsOf(world.world, 'type'), [['type', '@w21:e1', 'draft text']]);
+  assert.ok(reportV2Check.Check(report));
+});
+
 test('a checkpoint without an operator channel blocks before the hand-off', async t => {
   const world = harness(t);
   const report = await world.run(checkpointFlow(), { secureInputActive: async () => false });
@@ -1738,6 +1762,18 @@ test('a control with no action reference is pressed through its actionable conta
   assert.equal(entry(report, 'click-control').message, undefined);
 });
 
+test('a scrollable control taller than its window is clicked in its visible part', async t => {
+  const { world, run } = electronWorld(t, [{
+    role: 'group', name: '协议正文',
+    bounds: { x: 600, y: 200, width: 400, height: 2000 }, states: [],
+  }], { headed: true });
+  const report = await run(identifierClickFlow({ kind: 'element', role: 'group', name: '协议正文' }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [750, 450], 1]],
+    'the visible intersection is 200..700, not the content centre at y=1200');
+  assert.match(entry(report, 'click-control').message ?? '', /clicked its centre instead/);
+});
+
 test('a control with no reference anywhere is clicked at its own centre, headed only', async t => {
   const children = [{
     role: 'group', name: '接入地址', bounds: { x: 600, y: 200, width: 400, height: 200 }, states: [],
@@ -1966,6 +2002,24 @@ test('a missing window names the windows the app does have', async t => {
   assert.match(blocked.message, /No window titled "git" belongs to com.apple.finder \(its windows: "下载", "桌面"\)/);
 });
 
+test('an unreadable same-titled window does not hide the readable one', async t => {
+  const { world, run } = finderWorld(t, {
+    windows: [gitWindow('w-98', 'README.md'), gitWindow('w-97', 'README.md')],
+    focused: 'w-97',
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  const attempted = [];
+  world.desktop.snapshotWindow = async id => {
+    attempted.push(id);
+    if (id === 'w-98') throw new Fault('ACTION_NOT_SUPPORTED', 'AX tree is unavailable');
+    return real(id);
+  };
+  const report = await run(gitClickFlow('README.md'));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
+  assert.ok(attempted.includes('w-98'), 'the unreadable window was tried before the readable target holder');
+});
+
 test('a same-titled window that is focused wins over an older duplicate', async t => {
   const { world, run } = finderWorld(t, {
     windows: [gitWindow('w-98', 'git'), gitWindow('w-97', 'git')],
@@ -2077,7 +2131,7 @@ test('a single-window fallback proves the step target before binding', async t =
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
 });
 
-test('a single-window fallback cannot bind a coordinate click', async t => {
+test('a single-window fallback proves a coordinate click before binding', async t => {
   const { world, run } = finderWorld(t, {
     headed: true,
     windows: [retitledWindow('w-97', '桌面', 'README.md')],
@@ -2086,13 +2140,13 @@ test('a single-window fallback cannot bind a coordinate click', async t => {
   const report = await run(gatedFallbackFlow({
     id: 'open-pkg', kind: 'click', count: 2,
     scope: { kind: 'window', app: finderApp, windowKey: 'git', windowTitle: 'git' },
-    target: { kind: 'point', point: [200, 200] },
+    target: { kind: 'point', point: [120, 150] },
   }));
-  const failed = entry(report, 'open-pkg');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /a point cannot prove/);
-  assert.deepEqual(callsOf(world, 'clickPoint'), []);
-  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.reason, 'only_window');
+  assert.match(passed.message ?? '', /recorded point was proven against row/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [120, 150], 2]]);
 });
 
 test('a single-window fallback cannot bind a key step', async t => {
@@ -2379,7 +2433,26 @@ test('a focused fallback window without the target uses another window that prov
     'the focused window is tried first, then the target-proven one');
 });
 
-test('a recorded point never falls back to another window', async t => {
+test('a recorded point uses the activated window when the recorded title is gone', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: 'w-97',
+  });
+  const report = await run(pointClickFlow([120, 150]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'focused', recordedTitle: 'Finder', actualTitle: '桌面', actualWindowId: 'w-97',
+  });
+  assert.match(passed.message, /recorded point was proven against row/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [120, 150], 2]]);
+});
+
+test('an auto-located point over a text area is refused, not clicked', async t => {
   const { world, run } = finderWorld(t, {
     headed: true,
     windows: [
@@ -2391,9 +2464,113 @@ test('a recorded point never falls back to another window', async t => {
   const report = await run(pointClickFlow([200, 200]));
   const failed = entry(report, 'open-pkg');
   assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /a point cannot prove it still names the same control in another window/);
+  assert.match(failed.message, /has no clickable control at the recorded point 200,200/);
   assert.deepEqual(callsOf(world, 'clickPoint'), []);
-  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+});
+
+function pointWindow(id, title, child) {
+  return {
+    id, app: finderApp, pid: 700, title,
+    data: {
+      complete: true,
+      window: { id, title },
+      tree: {
+        role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [child],
+      },
+    },
+  };
+}
+
+test('a point click inside an unreadable app window is delivered physically', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [retitledWindow('w-97', '桌面', 'README.md')],
+    focused: 'w-97',
+  });
+  world.desktop.snapshotWindow = async () => {
+    throw new Fault('ACTION_NOT_SUPPORTED', 'the accessibility tree is unavailable');
+  };
+  const report = await run(gatedFallbackFlow({
+    id: 'open-pkg', kind: 'click', count: 1,
+    scope: { kind: 'window', app: finderApp, windowKey: 'git', windowTitle: 'Finder' },
+    target: { kind: 'point', point: [200, 200] },
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.match(passed.message ?? '', /could not be read; clicked the recorded point 200,200/);
+  assert.deepEqual(callsOf(world, 'clickScreen'), [['clickScreen', [200, 200], 'left']]);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [], 'the unproven coordinate path did not run');
+});
+
+test('a point click finds the same-app window that holds a control under the point', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      pointWindow('w-98', '安装器', {
+        role: 'textfield', name: 'notes', states: [], children: [],
+        bounds: { x: 100, y: 100, width: 800, height: 600 },
+      }),
+      pointWindow('w-97', '安装器', {
+        role: 'button', name: '同意', ref: '@w97:e1', states: [], children: [],
+        bounds: { x: 180, y: 180, width: 120, height: 40 },
+      }),
+    ],
+    focused: 'w-98',
+  });
+  const report = await run(pointClickFlow([200, 200]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.reason, 'target');
+  assert.equal(passed.windowFallback?.actualWindowId, 'w-97');
+  assert.match(passed.message, /proven against button "同意"/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [200, 200], 2]]);
+});
+
+test('a point click retries until the readable licence window appears', async t => {
+  const late = pointWindow('w-97', '安装器', {
+    role: 'button', name: '同意', ref: '@w97:e1', states: [], children: [],
+    bounds: { x: 180, y: 180, width: 120, height: 40 },
+  });
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [retitledWindow('w-98', '安装器', 'README.md')],
+    focused: 'w-98',
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  let injected = false;
+  world.desktop.snapshotWindow = async id => {
+    if (id === 'w-98') {
+      if (!injected) {
+        injected = true;
+        world.state.windows.push(late);
+      }
+      throw new Fault('ACTION_NOT_SUPPORTED', 'the old installer window is unreadable');
+    }
+    return real(id);
+  };
+  const report = await run(pointClickFlow([200, 200]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.actualWindowId, 'w-97');
+  assert.match(passed.message, /proven against button "同意"/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [200, 200], 2]]);
+});
+
+test('a recorded point does not guess when no window was activated', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(pointClickFlow([200, 200]));
+  const failed = entry(report, 'open-pkg');
+  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
+  assert.match(failed.message, /has no clickable control at the recorded point 200,200/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), []);
 });
 
 test('without a focused window the only non-minimized window stands in and is focused once', async t => {
@@ -4097,6 +4274,48 @@ test('HAOC-227: two slow reads of a stable target agree and press once', async t
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e9']], 'exactly one press was delivered');
   assert.equal(readsOfWindow(world, 'w-21'), 2,
     'the proof compared the target across two reads instead of timing out after the first');
+});
+
+test('a target that moves to a newly appeared window is re-bound before input', async t => {
+  const first = windowRecord({
+    id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']],
+  });
+  const { world, run } = harness(t, { windows: [first], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2,
+    id: 'rebind-after-page',
+    name: 'Rebind after page',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [
+      { id: 'activate', kind: 'activate_app', scope: { kind: 'app', app: textedit } },
+      {
+        id: 'press', kind: 'click',
+        scope: { kind: 'window', app: textedit, windowKey: 'notes', windowTitle: 'Gone Notes' },
+        target: { kind: 'element', role: 'button', name: 'Continue' },
+      },
+    ],
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  let reads = 0;
+  world.desktop.snapshotWindow = async id => {
+    if (id === 'w-21') {
+      reads += 1;
+      if (reads === 2) {
+        // The licence pane closes: the old window stays readable but empty,
+        // and the next pane is a new window that holds 继续.
+        withoutContinue(first);
+        world.state.windows.push(windowRecord({
+          id: 'w-22', app: textedit, pid: 601, title: 'QA Notes', fields: [['draft', '@w22:e1']],
+        }));
+      }
+    }
+    return real(id);
+  };
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w22:e9']],
+    'the press followed the page to the window that now holds the control');
+  assert.equal(entry(report, 'press').windowFallback?.actualWindowId, 'w-22');
 });
 
 test('HAOC-227: slow reads of a target that keeps moving still time out with zero input', async t => {

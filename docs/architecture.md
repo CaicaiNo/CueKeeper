@@ -5,7 +5,7 @@
 ```mermaid
 flowchart LR
   Native["macOS 只读事件监听"] --> Record["录制编译"]
-  Desktop["agent-desktop 1.3.1"] --> Record
+  Desktop["cuekeeper-capture --driver (Swift)"] --> Record
   Record --> Flow["flow v1"]
   Manual["手写流程"] --> Flow
   Flow --> Run["定位、前置条件、回放"]
@@ -14,7 +14,7 @@ flowchart LR
   Report --> Zip["离线报告 ZIP"]
 ```
 
-- `native/recorder.swift` 用 CGEventTap 在显式时限内监听鼠标和键盘。它先检查输入监控权限，只在指定应用位于前台时读取事件。可访问性树全部由 agent-desktop 读取。
+- `native/recorder.swift` 用 CGEventTap 在显式时限内监听鼠标和键盘。它先检查输入监控权限，只在指定应用位于前台时读取事件。可访问性树全部由 `cuekeeper-capture --driver` 读取。
 - `native/recorder.swift` 只采集前台目标应用的键盘输入。鼠标点击按目标窗口命中判断，包含用来激活目标的首击。独立的键盘过滤器消费暂停和停止的组合键，普通按键原样传递。切换应用、暂停和点击 HUD 会结束当前文字段。两个 tap 预热且确认启用，窗口服务器确认主屏 HUD 后，录制才开始，停止时面板随之关闭。
 - `src/auto-target.ts` 实现一键录制：倒计时结束后从驱动 `list-windows` 取 `is_focused` 的前台窗口，用窗口属主 PID 在 `list-apps` 里匹配 `bundle_id`，得到与显式参数同形的 `{app, window}` 目标。没有前台窗口报 `WINDOW_NOT_FOUND`，无法确认窗口所属应用的 bundle ID 报 `APP_NOT_FOUND`；倒计时结束时仍停在 Terminal/iTerm 就录制它，不做特殊猜测。`--app`/`--window`/`--out` 显式给出时完全跳过探测与倒计时，仍按精确标题录制。未给 `--out` 时写入 `~/.cuekeeper/recordings/recording-<UTC 时间戳>.flow.json`，重名加 `-2` 后缀，不覆盖已有录制；工作台可直接打开该目录里最新的 `recording-*.flow.json`。
 - `src/record.ts` 在录制开始时按精确窗口标题解析目标窗口（同 `pick`），再从该窗口 ID 读取首帧快照；标题不存在时直接返回 `WINDOW_NOT_FOUND`，不会因为应用的前台窗口是另一扇窗口而报 `WINDOW_MISMATCH`。之后为点击及文字段首取快照。点击取包含事件坐标且层级最深的可操作节点，同层优先选面积更小的节点。文字根据焦点控件和时间间隙合并。受保护控件、无法及时观测的输入和不支持的操作会被跳过。权限丢失时停止采集。已捕获步骤按 v1 schema 写入，跳过与中断的原因由 CLI 返回。
@@ -29,7 +29,7 @@ flowchart LR
 - `src/workbench-record.ts` 负责网页工作台的全局录制：`POST /api/record/start` 用 `record --global --out` 起一个子进程，`GET /api/record/status` 汇报阶段（准备启动 / 倒计时 / 准备中 / 录制中）、计时和错误，`POST /api/record/stop` 发 SIGINT 等它写出 flow（超时 10 秒后 SIGKILL），再把该文件交给 `loadSession` 导入时间线。计时零点是录制器 `ready` 回报的 `readyAt`（`native/recorder.swift` 在开始采集那一刻取时间），不是子进程启动时刻；倒计时也只能以 CLI 报的真实结束时刻为准（CLI 的预检与输入源切换在它自己的倒计时之前），所以收到 CLI 的倒计时报告前显示「准备启动…」，倒计时结束到真正采集之间的空档计时区留空（不显示「准备中」、不显示「录制中 00:00」），两者都不计入录制时长；原生 HUD 也同样只在 `ready` 那一刻才出现（`native/recorder.swift` 的 `prepare` 不显示指示器，`begin` 才 `show()` 并当场校验可见性）。这些事实由 CLI 经继承的 3 号文件描述符（`--progress-fd`）转交，stdout 仍然只有一条结果 JSON；页面按阶段调整轮询间隔（准备中 200 ms、倒计时结束前后按剩余时间），避免 350 ms 的准备窗口落在两次整秒轮询之间。一个工作台同时只允许一个录制；子进程自行退出或崩溃时状态立即变为失败，不会假装仍在录制。停止超时被强杀时 CLI 还没有写出文件，结果会明确报告没有可导入的 flow。
 - `src/report.ts` 校对流程摘要与动作顺序，再打包 `index.html`、`report.json`、`flow.json`、`manifest.json` 和可选的 `assets/`。清单记录每个归档内容文件的长度、SHA-256 以及资产与步骤的对应关系。`src/viewer.ts` 生成预渲染的静态查看器，时间线、失败展开、断言、日志和断流预览都在本地完成，不依赖网络。
 - `src/mcp-tools.ts` 是外部 AI 的受限工具层：只读列出 App/窗口、读取窗口 AX 候选、读写 `~/.cuekeeper` 下的 flow、创建/校验/dry-run；不提供点击、输入、shell 或回放。`src/mcp-bridge.ts` 是外部客户端启动的 stdio 桥，只把工具调用转发给 App 的 `/mcp` 端点；端点用每次启动生成的 token 保护，桌面读取仍在 `CueKeeper.app` 进程内完成，TCC 归属不变。详见 [MCP 接入](mcp.md)。
-- `src/doctor.ts` 提供只读环境自检与录制前预检：Node 版本、`dist/` 与 `workbench/` 文件、agent-desktop 1.3.1、录制器可执行性和辅助功能/输入监控状态。权限状态由录制器的 `--permissions` 预检返回，不触发系统弹框；`record` 在启动 agent-desktop 前调用同一套检查。`src/version.ts` 从 `build-info.json`（发布包）或 `package.json`（源码）读取版本。
+- `src/doctor.ts` 提供只读环境自检与录制前预检：Node 版本、`dist/` 与 `workbench/` 文件、统一 helper 的驱动版本、录制器可执行性和辅助功能/输入监控状态。权限状态由录制器的 `--permissions` 预检返回，不触发系统弹框；`record` 在启动 helper 前调用同一套检查。`src/version.ts` 从 `build-info.json`（发布包）或 `package.json`（源码）读取版本。
 - 分发产物由 `scripts/package.mjs` 组装：内置 Node 运行时、`dist/`、`workbench/`、预编译录制器和运行时依赖闭包，并生成两级校验和。细节见 [打包与分发](packaging.md)。
 
 接口以 v1 契约为准。录制和回放绑定一个标题精确匹配的应用窗口；macOS 回放可在 setup 中按需启动应用或打开窗口。录制支持左键（单击/双击/三击）、右键、滚轮、拖拽、悬停、ASCII 与 IME 提交的 Unicode 连续输入、剪贴板粘贴（显式开启）和常用快捷键。滚轮以 CGEvent 行增量记录，正 `deltaY` 记为向上；这一符号约定与驱动 `mouse-wheel --dy` 一致，但真机顺滑度与惯性仍列入实机验证。拖拽只回放左键直线路径与总时长，不承诺复刻路径曲率、spring-loaded 文件夹、拖拽自动滚动或跨应用拖放。悬停只回放指针移动与停留，不保证 tooltip / 菜单瞬时出现。剪贴板只固化纯文本且默认关闭，IME 只保留提交结果、不重放组合过程。多窗口及系统对话框将在相应支持进入里程碑后验收。坐标以当前屏幕的逻辑点表示，回放会检查落点和窗口焦点，依然需要真实显示布局与无遮挡的测试窗口。保护字段判断依赖操作系统与控件提供的安全状态，测试流程请使用专用测试数据。
@@ -57,6 +57,12 @@ v2 flow 的 `window` scope 用 `windowKey + windowTitle` 绑定：第一次绑�
 - **常规绑定**：标题精确匹配一扇窗口即绑定；多扇同名窗口由该步自己的目标唯一证明（`pickSameTitled`），否则 `AMBIGUOUS_TARGET`。
 - **窗口回退**：记录标题在该进程里一扇窗口都不匹配时，只对 `click` / `scroll` / `type` / `paste` / `drag` 且带可寻址元素目标的步骤尝试一次回退。三层候选按顺序取第一层成立的：① App 只剩一扇窗口（`only_window`）；② 非最小化且 `isFocused` 的窗口恰好一扇（`focused`）；③ 非最小化窗口恰好一扇（`sole_normal`）。三层都必须先证明该步目标；无候选、多候选或步骤没有可证明的元素目标（坐标点击、`key` 等）都不回退，也不聚焦。`move_window` 是例外：它没有元素目标，标题不存在时使用刚激活的前台窗口或唯一可见窗口，由移动动作本身决定绑定。回退路径的准备是只读的：即使 Finder 只剩一扇窗口，也不会先按侧栏项或做其他会改变界面的准备。
 - **唯一性证明**：三层候选都必须先由该步自己的规则在候选窗口的一棵树里证明目标——元素目标唯一命中，`drag` 两端都唯一；右键点击证明它实际会按下的目标（只接受属于录制容器、或属于本步目标的选中行/上一次点击），不只看记录 locator；进入就绪屏障后，每次读取都必须仍是绑定前证明的那个目标，不能稳定到另一行；命中 secure → `UNSAFE_TARGET`；0 命中 → `WINDOW_NOT_FOUND`（`fallback_target_absent`）；多命中 → `AMBIGUOUS_TARGET`（`fallback_target_ambiguous`）；坐标目标 → `fallback_point_target`；无元素目标（`key` 等）→ `fallback_unprovable_step`。证明读取的这棵树直接用于该步派发，不再整树重读，其实际读取耗时也计入就绪预算；证明之后照常 `confirmForeground`，候选本来就是前台时不会发 `focus-window`。`fallback_target_absent` 是决策而不是慢窗口：在就绪屏障内也立即停止，不再重读成 `TARGET_NOT_READY`；已回退绑定再消失时保留 `WINDOW_CHANGED`。
+- **安全区间触发点击**：打开 secure 区间的第一次点击如果是 proved 窗口里的命名按钮（安装/授权），录制为普通 click 步骤放在 checkpoint 之前；密码字符和授权框内的确认点击仍不进入 flow。
+- **自动授权检测**：安全输入检查点不只等全局 `IsSecureEventInputEnabled`；Installer 的授权 sheet 可能只暴露安全 AX 输入框而不打开全局标志。自动路径先识别 Touch ID 页的「使用密码」按钮并点击，露出 secure 字段后提交密码；Return 未关闭授权 sheet 时显式点击「同意/好」，并验证对话框已关闭；密码错误时停在检查点并说明原因。
+- **稳定身份**：安装器、系统面板的主按钮会换标签（`继续` → `安装`），但 AX `identifier` 不变。元素目标优先记录并匹配 `identifier`，标签只作回退和展示；工作台编辑不再丢弃拾取到的 `identifier`。这样页面记住上次选项、跳过中间页时，回放仍命中同一个主按钮。
+- **页面切换**：许可页等界面的按钮在页面重建时会短暂从可访问树里消失。目标连续两次读不到时，回放把该 `windowKey` 的缓存窗口放掉、重新读取同 App 的窗口清单并在新窗口中重新证明；缺目标最多等 10 秒，仍在同一窗口出现则继续，目标一直不出现才停止。
+- **坐标点击不可读兜底**：`click` 的 `point` 目标在 5 秒窗口选择内无法从任何 App 窗口读到树时，只要该点落在 App 的某个可见窗口 bounds 内，就按记录点做一次物理点击，报告标记 `delivered_unverified` 并写出窗口 ID；不再等 90 秒后直接失败。
+- **坐标点击**：记录标题不存在时，`click` 的 `point` 目标会按焦点优先扫描同 App 的可见窗口，选择该点落在可点击控件（按钮、复选框、行等）上的窗口；只有一个命中或命中窗口中有唯一焦点时继续。多个命中且无焦点报 `AMBIGUOUS_TARGET`，全部不命中报 `WINDOW_NOT_FOUND`；文本区、容器和空白不会被当作控件，派发前还会再证明一次。许可页等窗口刚出现时 AX 快照可能连续几秒返回 `ACTION_NOT_SUPPORTED`：这类不可读窗口每轮再宽限 30 秒，最多等到 90 秒，仍不可读才停止。
 - **一次性**：回退只改运行时绑定，不写 flow、不改 hash。同一 `windowKey` 一次运行只回退一次；回退绑定上的窗口再消失时直接 `WINDOW_CHANGED`，不再按标题或单窗口重绑。
 - **报告**：每个在回退窗口里执行的条目带 `windowFallback: { reason, recordedTitle, actualTitle, actualWindowId }`，状态仍是通过；说明文字只在该 key 的第一条 `message` 出现。`WINDOW_NOT_FOUND` 保留既有 `No window titled ... (its windows: ...)` 前缀，后面追加没有回退的原因。
 - **dry-run / 工作台**：dry-run 不打开窗口、不触发回退，只按 `windowFallbackSteps(flow)` 汇总一行提示，工作台直接消费服务端算出的同一个计数；菜单项走菜单表面路径，不计入窗口回退；工作台结果里带回退的条目显示灰色「已自动定位」标记与「记录窗口 → 实际窗口」tooltip，状态不变。
@@ -69,6 +75,6 @@ v2 flow 的 `window` scope 用 `windowKey + windowTitle` 绑定：第一次绑�
 | M2 · 录制与工作台 | 应用筛选、时间线、元素拾取、行为复用与前置条件编辑。用一条录制会话完成整理、撤销和回放 |
 | M3 · Windows 兼容与报告上传 | Windows 原生采集桥、同一 v1 流程格式、报告查看及可选幂等上传。本机保留上传失败的 ZIP |
 
-`design/` 保存六份既有原型，供 M2 复用。执行协议以 [agent-desktop v1.3.1](https://github.com/vercel-labs/agent-desktop/tree/v1.3.1) 为准。
+`design/` 保存六份既有原型，供 M2 复用。桌面协议由内建的 `cuekeeper-capture --driver` 实现；旧的 agent-desktop 适配器仅作为测试/调试的显式后备。
 
 M3 的 Windows 可行性、与 macOS 的差异、驱动接口改动清单和实机待确认项见 [Windows 适配](windows.md)；首版做到哪一步、文件级实施拆分与稳定标题编辑器验收清单见 [Windows 首版（W1）范围决策](windows-scope.md)。

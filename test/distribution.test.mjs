@@ -25,15 +25,13 @@ function fixture(t, files) {
   return root;
 }
 
-function agentDesktopScript(version) {
+function recorderScript(accessibility, inputMonitoring, driverVersion = '0.1.0', protocol = 1) {
   return `#!/bin/sh
-printf '%s\\n' '{"version":"2.6","ok":true,"command":"version","data":{"version":"${version}"}}'
-`;
-}
-
-function recorderScript(accessibility, inputMonitoring) {
-  return `#!/bin/sh
-printf '%s\\n' '{"accessibility":${accessibility},"inputMonitoring":${inputMonitoring}}'
+case "$1" in
+  --permissions) printf '%s\\n' '{"accessibility":${accessibility},"inputMonitoring":${inputMonitoring}}' ;;
+  --driver-version) printf '%s\\n' '{"version":"${driverVersion}","protocol":${protocol}}' ;;
+  *) exit 2 ;;
+esac
 `;
 }
 
@@ -44,13 +42,11 @@ function doctorCli(env) {
   return { code: result.status, response: JSON.parse(result.stdout), stderr: result.stderr };
 }
 
-test('doctor is ready when the recorder, agent-desktop and workbench files are present', t => {
+test('doctor is ready when the unified recorder and workbench files are present', t => {
   const root = fixture(t, {
-    'agent-desktop': agentDesktopScript('1.3.1'),
     'cuekeeper-capture': recorderScript(true, true),
   });
   const { code, response } = doctorCli({
-    CUEKEEPER_AGENT_DESKTOP: join(root, 'agent-desktop'),
     CUEKEEPER_RECORDER: join(root, 'cuekeeper-capture'),
   });
   assert.equal(code, 0);
@@ -58,27 +54,27 @@ test('doctor is ready when the recorder, agent-desktop and workbench files are p
   assert.equal(response.data.ok, true);
   const statuses = Object.fromEntries(response.data.checks.map(check => [check.id, check.status]));
   assert.deepEqual(statuses, {
-    platform: 'pass', runtime: 'pass', install: 'pass', 'agent-desktop': 'pass',
-    recorder: 'pass', accessibility: 'pass', 'input-monitoring': 'pass',
+    platform: 'pass', runtime: 'pass', install: 'pass',
+    recorder: 'pass', driver: 'pass', accessibility: 'pass', 'input-monitoring': 'pass',
   });
   assert.deepEqual(response.data.nextSteps, []);
 });
 
-test('doctor names the pinned agent-desktop version when the dependency is missing or outdated', t => {
-  const missing = doctorCli({ CUEKEEPER_AGENT_DESKTOP: join(tmpdir(), 'cuekeeper-no-such-agent-desktop') });
+test('doctor names the driver version when the helper is missing or outdated', t => {
+  const missing = doctorCli({ CUEKEEPER_RECORDER: join(tmpdir(), 'cuekeeper-no-such-recorder') });
   assert.equal(missing.code, 1);
   assert.equal(missing.response.data.ok, false);
-  const missingCheck = missing.response.data.checks.find(check => check.id === 'agent-desktop');
+  const missingCheck = missing.response.data.checks.find(check => check.id === 'driver');
   assert.equal(missingCheck.status, 'fail');
-  assert.match(missingCheck.detail, /not found/);
-  assert.ok(missing.response.data.nextSteps.some(step => step.includes('agent-desktop 1.3.1')));
+  assert.match(missingCheck.detail, /unavailable/);
+  assert.ok(missing.response.data.nextSteps.some(step => step.includes('build:recorder')));
 
-  const root = fixture(t, { 'agent-desktop': agentDesktopScript('1.2.0') });
-  const outdated = doctorCli({ CUEKEEPER_AGENT_DESKTOP: join(root, 'agent-desktop') });
+  const root = fixture(t, { 'cuekeeper-capture': recorderScript(true, true, '0.0.9', 1) });
+  const outdated = doctorCli({ CUEKEEPER_RECORDER: join(root, 'cuekeeper-capture') });
   assert.equal(outdated.code, 1);
-  const outdatedCheck = outdated.response.data.checks.find(check => check.id === 'agent-desktop');
+  const outdatedCheck = outdated.response.data.checks.find(check => check.id === 'driver');
   assert.equal(outdatedCheck.status, 'fail');
-  assert.match(outdatedCheck.detail, /found 1\.2\.0, expected 1\.3\.1/);
+  assert.match(outdatedCheck.detail, /found 0\.0\.9 protocol 1, expected 0\.1\.0 protocol 1/);
 });
 
 test('doctor reports a missing recorder without guessing about permissions', () => {
@@ -93,11 +89,9 @@ test('doctor reports a missing recorder without guessing about permissions', () 
 
 test('doctor points at both System Settings panes when permissions are not granted', t => {
   const root = fixture(t, {
-    'agent-desktop': agentDesktopScript('1.3.1'),
     'cuekeeper-capture': recorderScript(false, false),
   });
   const { code, response } = doctorCli({
-    CUEKEEPER_AGENT_DESKTOP: join(root, 'agent-desktop'),
     CUEKEEPER_RECORDER: join(root, 'cuekeeper-capture'),
   });
   assert.equal(code, 1);
@@ -123,14 +117,10 @@ test('doctor flags an incomplete install and an old Node runtime', async t => {
     nodeVersion: '20.11.0',
     host: 'test',
     env: {},
-    run: async (executable, args) => {
-      assert.equal(args[0], 'version');
-      assert.equal(executable, 'agent-desktop');
-      return {
-        code: 0, stderr: '',
-        stdout: '{"version":"2.6","ok":true,"command":"version","data":{"version":"1.3.1"}}',
-      };
-    },
+    run: async () => ({
+      code: 0, stderr: '',
+      stdout: '{"accessibility":true,"inputMonitoring":true}',
+    }),
   });
   assert.equal(report.ok, false);
   const install = report.checks.find(check => check.id === 'install');

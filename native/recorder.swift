@@ -917,6 +917,15 @@ final class Capture {
         }
         var indicatorEvidence: Any = false
         if let indicator {
+            // The plate's icon buttons are real controls. They drive the same
+            // pause/stop state as the hotkeys, so a mouse and a chord never
+            // disagree about the session.
+            indicator.onPause = { [weak self] in
+                guard let self else { return }
+                self.togglePause()
+                self.updateIndicator()
+            }
+            indicator.onStop = { [weak self] in self?.stop() }
             if let detail = indicator.show() {
                 stop("INDICATOR_NOT_VISIBLE", detail: detail)
                 return true
@@ -1743,6 +1752,12 @@ private enum ReplayIndicatorMode {
         _ = application.setActivationPolicy(.accessory)
         application.finishLaunching()
         let indicator = RecordingIndicator(mode: .replay)
+        // The replay HUD exposes the one control that matters: a clickable end
+        // button. It emits the same cancel event as ⌃⌥X.
+        indicator.onStop = {
+            FileHandle.standardOutput.write(Data("{\"event\":\"cancel\"}\n".utf8))
+            exit(0)
+        }
         if let detail = indicator.show() {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
@@ -1794,6 +1809,17 @@ struct RecorderCommand {
     @MainActor
     static func main() {
         let args = CommandLine.arguments
+        // Replay's persistent desktop driver shares this binary: one code
+        // signature, one Accessibility/Input Monitoring grant, and the same
+        // bundle path as the recorder. It starts no AppKit run loop.
+        if args.count == 2, args[1] == "--driver" {
+            runDriver()
+            return
+        }
+        if args.count == 2, args[1] == "--driver-version" {
+            print("{\"version\":\"\(driverVersion)\",\"protocol\":\(protocolVersion)}")
+            exit(0)
+        }
         // Ask macOS for both grants from inside the bundled recorder. The
         // app triggers this so the operator never has to find the helper in
         // Finder; the TCC prompt names the process that actually needs it.

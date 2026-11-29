@@ -397,6 +397,11 @@ async function finish() {
 }
 
 startButton.addEventListener('click', () => { void begin(); });
+/** The guide starts through this entry after refreshing its health. */
+export async function startRecording({ recheck = false } = {}) {
+  if (recheck) await loadHealth();
+  await begin();
+}
 stopButton.addEventListener('click', () => { void finish(); });
 recheckButton.addEventListener('click', () => { void loadHealth(); });
 // The tab was throttled while the operator worked in another app; catch up the

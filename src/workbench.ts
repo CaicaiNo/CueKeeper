@@ -279,7 +279,7 @@ export async function startWorkbench(options: {
   cliPath?: string;
   /**
    * The read-only window snapshot the v2 editor picks elements from; tests
-   * replace the live agent-desktop call with a fake desktop.
+   * replace the live desktop call with a fake desktop.
    */
   pickWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<WindowPickResult>;
   /**
@@ -288,6 +288,12 @@ export async function startWorkbench(options: {
    * and config path are generated when omitted.
    */
   mcp?: boolean | { token?: string; configPath?: string; stateRoot?: string };
+  /**
+   * Use the login-keychain administrator password for secure-input checkpoints
+   * instead of pausing for the operator. Enabled by the app shell; tests and
+   * source workbenches keep the manual path unless they opt in.
+   */
+  autoCheckpoints?: boolean;
   record?: { cli?: string; recordings?: string; stopTimeoutMs?: number };
   /** Tests replace the read-only probe that gates the record button. */
   recordHealth?: () => Promise<RecordHealth>;
@@ -430,6 +436,7 @@ export async function startWorkbench(options: {
     ? mcpOption.configPath
     : join(homedir(), '.cuekeeper', 'mcp.json');
   const mcpStateRoot = typeof mcpOption === 'object' ? mcpOption.stateRoot : undefined;
+  const autoCheckpoints = options.autoCheckpoints === true;
   const recorder = createRecordController({
     cli: options.record?.cli ?? fileURLToPath(new URL('./cli.js', import.meta.url)),
     recordings: options.record?.recordings,
@@ -1212,6 +1219,17 @@ export async function startWorkbench(options: {
         // tab since then is not that file.
         if (targetChanged(data.target, live.path)) return sendTargetChanged(response);
         const checkpoints = flow.steps.filter(step => step.kind === 'manual_checkpoint');
+        const secureCheckpoints = checkpoints.filter(step => step.reason === 'secure_input');
+        if (autoCheckpoints && secureCheckpoints.length) {
+          const credential = await sudoStore.status();
+          if (!credential.configured) {
+            return send(response, 400, {
+              error: 'AUTO_CREDENTIAL_REQUIRED',
+              message: 'This flow needs automatic secure input, but no administrator password is stored in the login keychain. ' +
+                'Open the live replay dialog and save it once under 自动授权, or run cuekeeper sudo set, then start again.',
+            });
+          }
+        }
         // Claim the one desktop slot before the first await. Two requests that
         // both passed the check above would otherwise both reach startCli.
         running = true;
@@ -1257,6 +1275,7 @@ export async function startWorkbench(options: {
             ? inputValues(flow.inputs as string[], { ...stored, ...requested })
             : undefined;
           const args = ['run', live.path, '--foreground', '--headed', '--json', '--progress'];
+          if (autoCheckpoints && secureCheckpoints.length) args.push('--auto-checkpoints');
           // A checkpoint flow uses the machine channel: the CLI announces the
           // wait on stderr and reads one answer line from stdin.
           if (checkpoints.length) args.push('--checkpoint-events');

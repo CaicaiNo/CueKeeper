@@ -16,10 +16,10 @@ import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, WindowInfo } fro
 import { parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
-import { Fault, contains, flatten, resolve, toLocator } from './locator.js';
+import { Fault, contains, flatten, hitTest, resolve, toLocator } from './locator.js';
 import type { Located, Node, Point, Snapshot } from './locator.js';
 import { CheckpointFault, runHandOff } from './manual-checkpoint.js';
-import type { CheckpointChannel, CheckpointMetadata } from './manual-checkpoint.js';
+import type { CheckpointChannel, CheckpointMetadata, CheckpointRequest } from './manual-checkpoint.js';
 import { ReportV2Session } from './report-v2.js';
 import type { AppIdentityRecord, StepResult } from './report-v2.js';
 import { RunLease, ScopeResolver } from './scope.js';
@@ -61,6 +61,12 @@ export interface FlowV2RunOptions {
   onEntry?: (entry: import('./contracts-v2.js').ReportV2Entry) => void;
   /** Operator hand-off channel; a checkpoint without one blocks the run. */
   checkpoints?: CheckpointChannel;
+  /**
+   * Explicitly enabled automatic secure-input path. It is given the password
+   * from the login keychain, types it into the active system prompt and submits
+   * it; verification still uses the same secure-input/resume probes.
+   */
+  autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
   /** System secure input probe; a hand-off cannot prove recovery without it. */
   secureInputActive?: () => Promise<boolean>;
   /** Read-only visibility of supported macOS system dialogs. */
@@ -78,7 +84,7 @@ const blockingCodes = new Set([
   'IDENTITY_DEPENDENCY', 'RUN_BUSY', 'RUN_LEASE_FAILED', 'INPUT_MISSING',
   'SURFACE_UNSUPPORTED', 'MANUAL_CHECKPOINT_REQUIRED', 'MANUAL_CHECKPOINT_CANCELLED',
   'MANUAL_CHECKPOINT_TIMEOUT', 'SECURE_INPUT', 'SYSTEM_DIALOG_VISIBLE', 'WAIT_UNSUPPORTED',
-  'UNSAFE_POINT', 'UNSAFE_TARGET', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
+  'UNSAFE_POINT', 'UNSAFE_TARGET', 'POINT_TARGET_UNPROVEN', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
   'COMMAND_TIMEOUT', 'TIMEOUT', 'DESKTOP_DEPENDENCY', 'UNSUPPORTED_PLATFORM',
   'DOWNLOAD_PATH_INVALID', 'DOWNLOAD_NOT_FOUND', 'DOWNLOAD_INCOMPLETE',
   'DOWNLOAD_AMBIGUOUS', 'PROCESS_MISMATCH',
@@ -95,6 +101,29 @@ const transientWaitCodes = new Set(['NOT_FOUND', 'WINDOW_NOT_FOUND', 'APP_NOT_FO
 // Paste needs a control that accepts typed text; a non-editable first responder
 // would swallow Cmd+V without an error.
 const pasteEditable = new Set(['textfield', 'textbox', 'textarea', 'searchfield', 'combobox']);
+
+/** Controls a recorded point may stand in for after a window auto-location. */
+const pointControlRoles = new Set([
+  'button', 'checkbox', 'radio', 'radiobutton', 'switch', 'toggle', 'tab', 'link',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'row', 'cell',
+  'listitem', 'outlineitem', 'outlinerow', 'pop up button', 'popupbutton',
+  'segmented control', 'slider', 'stepper', 'disclosure triangle', 'menu button',
+]);
+
+/** Containers whose hit is not proof that the point names a clickable control. */
+const pointContainerRoles = new Set([
+  'window', 'application', 'group', 'scrollarea', 'webarea', 'layoutarea',
+  'splitgroup', 'panel', 'toolbar', 'outline', 'list', 'table', 'grid', 'text',
+  'statictext', 'image', 'unknown',
+]);
+
+function pointLandsOnControl(node: Node) {
+  const role = node.role.toLowerCase();
+  if (node.secure || node.states.includes('hidden') || pasteEditable.has(role)) return false;
+  if (pointContainerRoles.has(role)) return false;
+  if (pointControlRoles.has(role)) return true;
+  return (node.actions ?? []).some(action => /^(click|press|axpress)$/i.test(action));
+}
 
 function toFault(error: unknown): Fault {
   if (error instanceof Fault) return error;
@@ -204,11 +233,26 @@ function centreOf(node: Node, snapshot: Snapshot): Point {
       `${describeControl(node)} has no action reference and no bounds to click; ` +
       'edit the step and pick the target from the window again');
   }
-  const point: Point = [
+  const window = snapshot.tree.bounds;
+  const centre: Point = [
     Math.round(bounds.x + bounds.width / 2),
     Math.round(bounds.y + bounds.height / 2),
   ];
-  if (!contains(snapshot.tree.bounds, point)) {
+  if (contains(window, centre)) return centre;
+  // A scrollable text view can report content bounds far taller than the
+  // window. Its geometric centre then sits below the window and is not a place
+  // the operator could have clicked. Use the centre of the visible part; it is
+  // still the same control and it stays inside the window the driver proves.
+  const left = window === undefined ? bounds.x : Math.max(bounds.x, window.x);
+  const top = window === undefined ? bounds.y : Math.max(bounds.y, window.y);
+  const right = window === undefined ? bounds.x + bounds.width : Math.min(bounds.x + bounds.width, window.x + window.width);
+  const bottom = window === undefined ? bounds.y + bounds.height : Math.min(bounds.y + bounds.height, window.y + window.height);
+  if (right <= left || bottom <= top) {
+    throw new Fault('UNSAFE_POINT',
+      `${describeControl(node)} sits outside the bound window; edit the step and pick the target again`);
+  }
+  const point: Point = [Math.round((left + right) / 2), Math.round((top + bottom) / 2)];
+  if (!contains(window, point)) {
     throw new Fault('UNSAFE_POINT',
       `${describeControl(node)} sits outside the bound window; edit the step and pick the target again`);
   }
@@ -267,6 +311,8 @@ const readinessProofTimeoutMs = 1500;
  * it, and nothing is dispatched on a read that landed after this.
  */
 const readinessProofMaxTimeoutMs = 4000;
+/** A control that is not there yet may be a page still loading (Installer). */
+const readinessAbsentMaxTimeoutMs = 10_000;
 
 /**
  * Choosing between same-titled windows is not a stability judgment: the proof
@@ -278,6 +324,12 @@ const readinessProofMaxTimeoutMs = 4000;
  * never read.
  */
 const readinessSelectionTimeoutMs = 3000;
+/** A point fallback may wait for a sheet that the driver lists before it can read. */
+const pointSelectionTimeoutMs = 5_000;
+/** While the app answers ACTION_NOT_SUPPORTED, keep asking up to this cap. */
+const unreadableWindowMaxTimeoutMs = 90_000;
+/** Each unreadable answer buys this much more time, within the cap. */
+const unreadableWindowRetryMs = 30_000;
 
 /** Steps whose first event after a window switch waits for a ready target. */
 const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
@@ -767,6 +819,7 @@ class StepRunner {
     appPaths: Readonly<Record<string, string>>;
     baselineDir?: string;
     checkpoints?: CheckpointChannel;
+    autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
     secureInputActive?: () => Promise<boolean>;
     systemDialogVisible?: () => Promise<boolean>;
     /** True when a checkpoint in the flow makes secure-state proof mandatory. */
@@ -836,6 +889,8 @@ class StepRunner {
   private async awaitReadyWindow(
     step: ReadinessGatedStep,
     fallback?: (candidate: WindowInfo) => Promise<Snapshot>,
+    fallbackToActivated = false,
+    fallbackAll = false,
   ): Promise<{ binding: WindowBinding; snapshot: Snapshot }> {
     // The same same-title disambiguation the step itself will use: the gate must
     // not turn a window the flow can prove into an ambiguity, and a window that
@@ -915,7 +970,10 @@ class StepRunner {
     // cancellation, so a read that lands late can never start the focus command
     // it was waiting for.
     let selecting = true;
-    let deadline = performance.now() + readinessSelectionTimeoutMs;
+    const selectionStartedAt = performance.now();
+    const selectionTimeoutMs = fallbackAll ? pointSelectionTimeoutMs : readinessSelectionTimeoutMs;
+    const selectionCapAt = selectionStartedAt + unreadableWindowMaxTimeoutMs;
+    let deadline = selectionStartedAt + selectionTimeoutMs;
     /** When the stability phase started, and the hard cap on all of it. */
     let proofStartedAt = 0;
     let proofCapAt = 0;
@@ -925,12 +983,12 @@ class StepRunner {
     const unreadProblem = 'the window has not been read yet';
     const fail = (problem: string, reads: number): Fault => {
       const elapsed = selecting
-        ? `${readinessSelectionTimeoutMs} ms`
+        ? `${Math.round(performance.now() - selectionStartedAt)} ms`
         : `${Math.max(0, Math.round(performance.now() - proofStartedAt))} ms`;
       const saw = reads ? describeProofReads(proofReads) : '';
       return new Fault('TARGET_NOT_READY',
         `${describeTarget(step)} was not ready ${elapsed} ` +
-        `${selecting ? 'while its window was being chosen' : 'after the window was brought forward'}: ` +
+        `${selecting ? 'while its window was being chosen' : 'after the window was brought forward'}${binding === undefined ? '' : ` in window ${binding.windowId} "${binding.observedTitle}"`}: ` +
         `${problem === unreadProblem && candidates.length ? 'the window choice did not settle before its deadline' : problem} ` +
         `(${reads} read${reads === 1 ? '' : 's'} of the bound window` +
         `${saw ? `; ${saw}` : ''}` +
@@ -960,6 +1018,10 @@ class StepRunner {
     let previous: string | undefined;
     let problem = unreadProblem;
     let reads = 0;
+    /** Consecutive reads that could not find the target at all. */
+    let absentReads = 0;
+    /** A page that moved to another window is looked for once. */
+    let rescans = 0;
     /**
      * Evidence that landed at or past its phase's deadline, or after the proof
      * was cancelled, is not evidence. Checked before a result is adopted, before
@@ -987,6 +1049,8 @@ class StepRunner {
               this.resolver.resolveWindow(step.scope, pick, {
                 repair: false,
                 ...(fallbackProof === undefined ? {} : { fallback: fallbackProof }),
+                ...(fallbackToActivated ? { fallbackToActivated: true } : {}),
+                ...(fallbackAll ? { fallbackAll: true } : {}),
               }),
               deadline, () => fail(problem, reads));
             if (binding.fallback) fallbackUsed = true;
@@ -1008,7 +1072,7 @@ class StepRunner {
               this.resolver.confirmForeground(binding, cancel.signal, () => live(problem)),
               deadline, () => fail(problem, reads));
             live(problem);
-            if (fallbackUsed && proved !== undefined && step.kind === 'click') {
+            if (fallbackUsed && proved !== undefined && step.kind === 'click' && step.target.kind === 'element') {
               // Pin the control the fallback proof accepted. Later reads may
               // settle, but they may not silently switch to another selected row.
               pinnedTarget ??= clickLocatorKey(this.clickTargetOf(step, proved).locator);
@@ -1049,7 +1113,10 @@ class StepRunner {
           }
           reads += 1;
           read = this.readinessOf(snapshot, binding!, step);
-          if (pinnedTarget !== undefined && step.kind === 'click') {
+          // The pin keeps a fallback from silently switching to a different
+          // row. A target that is simply absent is a page in transition, not a
+          // switched target: the rescan below may find it in another window.
+          if (pinnedTarget !== undefined && step.kind === 'click' && read.signature !== undefined) {
             let current: string;
             try {
               current = clickLocatorKey(this.clickTargetOf(step, snapshot).locator);
@@ -1065,7 +1132,19 @@ class StepRunner {
           // turns it into TARGET_NOT_READY. That includes a fallback candidate
           // whose tree simply does not hold the target: the step already chose
           // a window it could not prove, so a second read is another guess.
-          if (fault.reason?.startsWith('fallback_')) throw error;
+          //
+          // The app is still building the window we need: a licence sheet can
+          // answer "snapshot not supported" for several seconds after it is
+          // listed. Give each unreadable round more time instead of turning the
+          // first 15 seconds into a hard stop, but never wait past the cap.
+          if (selecting && !fallbackAll && fault.reason === 'fallback_window_unreadable') {
+            const extended = Math.min(selectionCapAt, performance.now() + unreadableWindowRetryMs);
+            if (extended > deadline) {
+              deadline = extended;
+              arm(deadline);
+            }
+          }
+          if (fault.reason?.startsWith('fallback_') && fault.reason !== 'fallback_window_unreadable') throw error;
           // Once a fallback window was bound, a window that closes or moves is
           // the fallback's own terminal condition, not a transient read failure.
           // Keep WINDOW_CHANGED instead of retrying until it becomes
@@ -1081,6 +1160,22 @@ class StepRunner {
         }
         if (read !== undefined) {
           proofReads.push(read);
+          // A control that is absent (or disabled) while a page rebuilds gets a
+          // longer ceiling than a control that keeps moving: Installer swaps a
+          // licence sheet for the next pane and briefly reports no 继续 at all.
+          const missing = read.signature === undefined &&
+            read.observed === 'no such control in the tree';
+          if (!selecting && missing) {
+            absentReads += 1;
+            proofCapAt = Math.max(proofCapAt, proofStartedAt + readinessAbsentMaxTimeoutMs);
+            // A control that is not there yet is a page still loading, not a
+            // slow read: spend the absence ceiling waiting for it rather than
+            // letting the short stability budget end the step.
+            deadline = Math.max(deadline, proofCapAt);
+            arm(deadline);
+          } else {
+            absentReads = 0;
+          }
           // The timeout wording follows what the adopted reads actually saw. A
           // target has changed only when two reads name a different place or
           // state; a single observation keeps that read's own reason (missing,
@@ -1103,6 +1198,56 @@ class StepRunner {
         // A read that outlived the deadline is not evidence.
         live(problem);
         if (read?.refuse) return { binding: binding!, snapshot: snapshot! };
+        // Installer can replace its pane with a new window while the old one
+        // stays alive and readable but empty. After two misses, ask the same
+        // fallback proof whether another window now holds the target. Only a
+        // proven window is adopted, nothing is dispatched yet, and this happens
+        // at most once so a flapping app cannot make the proof chase windows.
+        if (!selecting && read !== undefined && read.signature === undefined &&
+            read.observed === 'no such control in the tree' &&
+            absentReads >= 2 && rescans === 0 && fallback !== undefined && binding !== undefined) {
+          rescans += 1;
+          absentReads = 0;
+          const current = binding.windowId;
+          try {
+            // The resolver caches the key's window; a pane that moved to a new
+            // window needs a fresh inventory, and nothing has been dispatched.
+            this.resolver.forgetWindow(step.scope.windowKey);
+            const next = await this.withinDeadline(
+              this.resolver.resolveWindow(step.scope, pick, {
+                repair: false,
+                fallback: fallbackProof,
+                ...(fallbackAll ? { fallbackAll: true } : {}),
+              }),
+              deadline, () => fail(problem, reads));
+            if (next.windowId !== current) {
+              binding = next;
+              if (next.fallback) fallbackUsed = true;
+              await this.withinDeadline(
+                this.resolver.confirmForeground(next, cancel.signal, () => live(problem)),
+                deadline, () => fail(problem, reads));
+              previous = undefined;
+              proofReads.length = 0;
+              reads = 0;
+              selectionRead = undefined;
+              proved = undefined;
+              proofStartedAt = performance.now();
+              deadline = proofStartedAt + readinessProofTimeoutMs;
+              proofCapAt = proofStartedAt + readinessAbsentMaxTimeoutMs;
+              arm(deadline);
+              problem = 'the target moved to another window';
+              live(problem);
+              continue;
+            }
+          } catch (error) {
+            const fault = toFault(error);
+            // No readable window holds the target yet. Stay on the current
+            // binding; the absence ceiling decides whether this was a page
+            // rebuild or a target that is really gone.
+            if (!['WINDOW_NOT_FOUND', 'AMBIGUOUS_TARGET', 'ACTION_NOT_SUPPORTED',
+                  'PERM_DENIED', 'TARGET_NOT_READY'].includes(fault.code)) throw error;
+          }
+        }
         if (read?.signature !== undefined && read.signature === previous) {
           // The windows were read over a moment in which the operator can take
           // the foreground away. Dispatch only happens while the run still
@@ -1506,7 +1651,7 @@ class StepRunner {
         await this.resolver.launch(step.scope.app);
         return {};
       case 'activate_app':
-        await this.resolver.requireRunning(step.scope.app);
+        await this.requireRunningApp(step.scope.app);
         return {};
       case 'move_window':
         return this.moveWindowStep(step);
@@ -1541,11 +1686,37 @@ class StepRunner {
               throw new Fault('UNSAFE_POINT',
                 'A recorded click point is outside the bound window; edit the step to an element target');
             }
+            // A point click can only use an auto-located window when the point
+            // still lands on a clickable control. The tree is the proof; a
+            // text area or blank container is not, so it is refused instead of
+            // pressing whatever happens to sit there.
+            let proof: Located | undefined;
+            if (binding.fallback !== undefined) {
+              try {
+                proof = hitTest(snapshot!, point);
+              } catch (error) {
+                if (error instanceof Fault && error.code === 'AMBIGUOUS_HIT') {
+                  throw new Fault('POINT_TARGET_UNPROVEN',
+                    `The recorded point ${point.join(',')} overlaps more than one control in the auto-located window; edit the step and pick the target again`);
+                }
+                throw error;
+              }
+              if (!proof || !pointLandsOnControl(proof.node)) {
+                throw new Fault('POINT_TARGET_UNPROVEN',
+                  `The recorded point ${point.join(',')} no longer names a clickable control in the auto-located window ` +
+                  `"${binding.observedTitle}"; edit the step and pick the target again`);
+              }
+            }
             const delivery = await this.desktop.clickPoint(snapshot!, this.targetOf(binding), point, {
               ...(step.count === undefined ? {} : { count: step.count as 1 | 2 | 3 }),
               ...(step.button === undefined ? {} : { button: step.button }),
             });
-            return delivery === undefined ? {} : { delivery };
+            return {
+              ...(delivery === undefined ? {} : { delivery }),
+              ...(proof === undefined ? {} : {
+                message: `the recorded point was proven against ${describeControl(proof.node)}`,
+              }),
+            };
           }
           // A right click on a list container means "the item selected inside
           // it". Finder records a context-menu click on the outline, but the
@@ -1815,6 +1986,44 @@ class StepRunner {
    * target refuses instead of guessing. Identity is checked before and after the
    * read, exactly as the bound-window snapshot path does.
    */
+  /**
+   * A point click whose app windows cannot be read at all: the license sheet
+   * can block its own accessibility tree while it waits for 同意. Once the
+   * point is known to be inside a visible window of the recorded app, click
+   * the recorded point as physical input instead of waiting forever for a
+   * tree that may never answer. The report keeps the window and the point.
+   */
+  private async clickUnreadablePoint(
+    step: StepV2 | undefined, scope: WindowScope, error: unknown,
+  ): Promise<StepOutcome | undefined> {
+    if (step?.kind !== 'click' || step.target.kind !== 'point') return undefined;
+    const fault = toFault(error);
+    if (fault.code !== 'TARGET_NOT_READY' ||
+        !/could not be read yet|ACTION_NOT_SUPPORTED/.test(fault.message)) return undefined;
+    const point = step.target.point;
+    let windows: WindowInfo[];
+    try {
+      windows = await this.desktop.listWindows(scope.app);
+    } catch {
+      return undefined;
+    }
+    const inside = windows.filter(window => window.minimized !== true &&
+      window.bounds !== undefined && contains(window.bounds, point));
+    if (!inside.length) return undefined;
+    const chosen = inside.find(window => window.isFocused === true) ?? inside[0];
+    try {
+      const delivery = await this.desktop.clickScreen(point,
+        step.button === 'right' ? { button: 'right' } : undefined);
+      return {
+        ...(delivery === undefined ? {} : { delivery }),
+        message: `the app's windows could not be read; clicked the recorded point ${point.join(',')} ` +
+          `inside ${chosen.id} "${chosen.title}" as physical input`,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   private async proveWindowFallback(candidate: WindowInfo, step: StepV2, app: string): Promise<Snapshot> {
     if (step.kind === 'click' && step.target.kind === 'point') {
       throw new Fault('WINDOW_NOT_FOUND',
@@ -1905,25 +2114,47 @@ class StepRunner {
     // The proof reads the candidate once and the step dispatches from that tree.
     const proofBox: { tree?: Snapshot } = {};
     const takeProof = (): Snapshot | undefined => proofBox.tree;
-    const fallback = step === undefined ? undefined : async (candidate: WindowInfo) => {
-      const proof = await this.proveWindowFallback(candidate, step, scope.app);
-      proofBox.tree = proof;
-      return proof;
-    };
+    // A point target cannot name a control, but it can prove which same-app
+    // window the point belongs to: read each visible candidate and require the
+    // point to land on one clickable control there. This is what finds an
+    // Installer licence sheet that is not the focused window.
+    const pointClick = step?.kind === 'click' && step.target.kind === 'point';
+    const point = pointClick && step?.kind === 'click' && step.target.kind === 'point'
+      ? step.target.point : undefined;
+    const fallback = step === undefined ? undefined : pointClick
+      ? async (candidate: WindowInfo) => {
+        const proof = await this.desktop.snapshotWindow(candidate.id);
+        const hit = hitTest(proof, point!);
+        if (!hit || !pointLandsOnControl(hit.node)) {
+          throw new Fault('WINDOW_NOT_FOUND',
+            `its window "${candidate.title}" has no clickable control at the recorded point ` +
+            `${point!.join(',')}`, false, 'fallback_point_target');
+        }
+        proofBox.tree = proof;
+        return proof;
+      }
+      : async (candidate: WindowInfo) => {
+        const proof = await this.proveWindowFallback(candidate, step, scope.app);
+        proofBox.tree = proof;
+        return proof;
+      };
+    let unreadablePointFallback = false;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let binding: WindowBinding;
       let snapshot: Snapshot;
       proofBox.tree = undefined;
+      try {
       if (gate && attempt === 0) {
         // The proof hands back the very snapshot the step dispatches from, so
         // the target it accepted is the target that is pressed.
-        ({ binding, snapshot } = await this.awaitReadyWindow(step as ReadinessGatedStep, fallback));
+        ({ binding, snapshot } = await this.awaitReadyWindow(
+          step as ReadinessGatedStep, fallback, false, pointClick));
         await this.recheckInputGates();
       } else {
         binding = await this.resolver.resolveWindow(
           scope,
           step ? candidates => this.pickSameTitled(candidates, step) : undefined,
-          fallback === undefined ? undefined : { fallback },
+          fallback === undefined ? undefined : { fallback, ...(pointClick ? { fallbackAll: true } : {}) },
         );
         await this.resolver.confirmForeground(binding);
         const provenTree = takeProof();
@@ -1932,7 +2163,6 @@ class StepRunner {
           ? provenTree
           : await this.resolver.snapshot(binding);
       }
-      try {
         const outcome = await work(binding, snapshot);
         const notes: string[] = [];
         if (binding.rebound) {
@@ -1968,7 +2198,12 @@ class StepRunner {
         const note = notes.join('; ');
         return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
       } catch (error) {
-        const retryable = error instanceof Fault && error.code === 'NOT_FOUND';
+        if (!unreadablePointFallback) {
+          unreadablePointFallback = true;
+          const clicked = await this.clickUnreadablePoint(step, scope, error);
+          if (clicked !== undefined) return clicked;
+        }
+        const retryable = error instanceof Fault && ['NOT_FOUND', 'WINDOW_NOT_FOUND'].includes(error.code);
         if (!retryable || attempt === 3) throw error;
         lastError = error;
         await sleep(200);
@@ -2127,7 +2362,7 @@ class StepRunner {
         }
         return { binding, snapshot, point, notes };
       } catch (error) {
-        const retryable = error instanceof Fault && error.code === 'NOT_FOUND';
+        const retryable = error instanceof Fault && ['NOT_FOUND', 'WINDOW_NOT_FOUND'].includes(error.code);
         if (!retryable || attempt === 3) throw error;
         lastError = error;
         await sleep(200);
@@ -2236,6 +2471,8 @@ class StepRunner {
     }
     const holders: WindowInfo[] = [];
     const ambiguous: WindowInfo[] = [];
+    const unreadable: WindowInfo[] = [];
+    let unreadableFault: Fault | undefined;
     /** The tree each candidate was read from, handed back for the chosen one. */
     const reads = new Map<string, CandidateRead>();
     for (const candidate of candidates) {
@@ -2253,16 +2490,24 @@ class StepRunner {
         snapshot = await this.desktop.snapshotWindow(candidate.id);
         tookMs = performance.now() - started;
       } catch (error) {
-        // A tree that cannot be read right now leaves the window in contention.
-        // A caller under its own deadline retries a transient read; anything
-        // else is the driver's own failure and keeps its code.
-        if (!prove) return undefined;
+        // A tree that cannot be read right now leaves one window in
+        // contention. If another same-titled window can be read and holds the
+        // target, that readable tree is still evidence; an Installer sheet with
+        // unreadable siblings is the common case.
         const fault = toFault(error);
         onRead?.({
           phase: 'done', windowId: candidate.id, title: candidate.title,
           outcome: 'error', detail: fault.code,
         });
         ensureLive?.();
+        if (fault.code === 'ACTION_NOT_SUPPORTED' || fault.code === 'PERM_DENIED') {
+          unreadable.push(candidate);
+          unreadableFault = fault;
+          continue;
+        }
+        // A caller without its own proof keeps the ambiguity it would report;
+        // a readiness proof retries transient reads and keeps hard faults.
+        if (!prove) return undefined;
         if (!readinessTransientCodes.has(fault.code)) throw error;
         throw fault;
       }
@@ -2292,16 +2537,21 @@ class StepRunner {
       }
     }
     // A window the tree could not rule out may be the recorded one, so no
-    // candidate is chosen while one of them is ambiguous.
+    // candidate is chosen while one of them is ambiguous. An inaccessible
+    // sibling is different: it cannot rule the target in, but it also cannot
+    // invalidate a readable window that does.
     if (ambiguous.length) return undefined;
     if (holders.length === 0) {
       // No candidate holds the target yet. A caller under its own deadline
       // treats that as "not ready" and reads the windows again; a plain step
       // keeps the ambiguity it would otherwise report.
       if (!prove) return undefined;
+      const unread = unreadable.length
+        ? `; ${unreadable.length} window(s) could not be read (${unreadableFault?.code ?? 'UNREADABLE'})`
+        : '';
       throw new Fault('WINDOW_NOT_FOUND',
         `None of the ${candidates.length} windows titled "${candidates[0]?.title ?? ''}" ` +
-        'holds the recorded target yet');
+        `holds the recorded target yet${unread}`);
     }
     if (holders.length === 1) {
       return { window: holders[0], reason: 'target', read: reads.get(holders[0].id) };
@@ -2325,7 +2575,8 @@ class StepRunner {
   ): Promise<StepOutcome> {
     const channel = this.ctx.checkpoints;
     const probe = this.ctx.secureInputActive;
-    if (!channel || !probe) {
+    const automatic = this.ctx.autoCheckpoint !== undefined && step.reason === 'secure_input';
+    if (!probe || (!channel && !automatic)) {
       throw new Fault('MANUAL_CHECKPOINT_REQUIRED',
         'A manual checkpoint needs an operator confirmation channel and the secure input probe; ' +
         'run it from an interactive terminal with the rebuilt capture helper', true);
@@ -2340,21 +2591,29 @@ class StepRunner {
       timeoutMs: step.timeoutMs ?? defaultCheckpointTimeoutMs,
       reason: step.reason,
     };
+    const autoChannel: CheckpointChannel = {
+      async announce() {},
+      async confirm() { return 'continue'; },
+    };
+    if (automatic) await this.ctx.autoCheckpoint!(request);
     const checkpoint: CheckpointMetadata = await runHandOff({
       request,
-      channel,
+      channel: automatic ? autoChannel : channel!,
       signal: this.signal,
-      timeoutMs: request.timeoutMs,
+      // A submitted password either clears the prompt quickly or is wrong;
+      // do not hold the desktop for the full manual timeout.
+      timeoutMs: automatic ? Math.min(request.timeoutMs, 20_000) : request.timeoutMs,
       probe: {
         secureInput: probe,
         ...(this.ctx.systemDialogVisible ? { systemDialogVisible: this.ctx.systemDialogVisible } : {}),
         resume: () => this.resumeHolds(step),
       },
     });
-    // The operator just used the desktop; the next step brings its own window
-    // forward instead of treating that interaction as an unexpected focus steal.
+    // The automatic path or the operator just used the desktop; the next step
+    // brings its own window forward instead of treating that interaction as an
+    // unexpected focus steal.
     this.resolver.acceptHandoff();
-    return { checkpoint };
+    return { checkpoint: automatic ? { ...checkpoint, confirmedBy: 'auto' } : checkpoint };
   }
 
   /** The checkpoint's read-only resume condition, evaluated without input. */
@@ -2465,6 +2724,28 @@ class StepRunner {
         ...(input === undefined ? {} : { input }),
       };
     }, step);
+  }
+
+  /**
+   * A click that opens a package/app can start it a moment after the click
+   * returns (Installer is the common case). `activate_app` still means "use the
+   * running app", but give a just-launched process a bounded chance to appear
+   * instead of failing on the first inventory read.
+   */
+  private async requireRunningApp(app: string): Promise<void> {
+    const deadline = performance.now() + 3_000;
+    for (;;) {
+      try {
+        await this.resolver.requireRunning(app);
+        return;
+      } catch (error) {
+        if (!(error instanceof Fault) || error.code !== 'APP_NOT_FOUND' ||
+            performance.now() >= deadline) {
+          throw error;
+        }
+        await sleep(100);
+      }
+    }
   }
 
   private async waitStep(step: Extract<StepV2, { kind: 'wait' }>): Promise<StepOutcome> {
@@ -2786,6 +3067,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     appPaths: flow.appPaths ?? {},
     ...(options.baselineDir === undefined ? {} : { baselineDir: options.baselineDir }),
     ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
+    ...(options.autoCheckpoint === undefined ? {} : { autoCheckpoint: options.autoCheckpoint }),
     ...(options.secureInputActive === undefined ? {} : { secureInputActive: options.secureInputActive }),
     ...(systemDialogVisible === undefined ? {} : { systemDialogVisible }),
     requireSecureState: flow.steps.some(step => step.kind === 'manual_checkpoint'),

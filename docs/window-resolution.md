@@ -1,0 +1,101 @@
+# 窗口遍历与“找不到”兜底
+
+本文按一次回放从 App 到输入的顺序，列出现有的窗口解析层、每个“找不到”场景的当前行为和兜底方案。原则是：
+
+1. **身份先于标题**：窗口必须属于这次运行绑定的 App 实例；
+2. **标题只是提示**：标题消失时可以换窗口，但必须有本步骤自己的证据；
+3. **没有证据就停**：不按相似标题、不按列表顺序、不跨 App 猜；
+4. **能读就证明，读不到才用物理坐标**：物理兜底必须在记录点落在该 App 的可见窗口内。
+
+## 1. 解析链路
+
+```text
+App 运行/实例
+  ↓
+窗口清单（CGWindowList + NSWorkspace + AX 标题/焦点）
+  ↓
+按记录标题匹配
+  ↓
+同标题多窗口 → 本步骤目标/焦点证明
+  ↓
+标题 0 命中 → only_window / focused / sole_normal / target-proven
+  ↓
+绑定窗口 → 前台确认 → readiness 两次读取
+  ↓
+元素目标 / 坐标点击 / 键盘
+```
+
+### 1.1 App 身份
+
+`AppIdentitySession` 先用原生 probe 取本次运行绑定的 PID / 启动标记，再用驱动的窗口清单核对：
+
+- probe 里的每个窗口号都必须出现在驱动清单里；
+- 驱动返回的 `processInstance` 必须等于绑定实例的 PID；
+- 任一不一致 → `APP_AMBIGUOUS` / `APP_NOT_FOUND`，不换实例。
+
+路径固定（`bundle_path`）的流程永远用全局窗口清单核对，**不**退化成“按 bundle id 再找一个实例”。
+
+### 1.2 驱动窗口清单
+
+`cuekeeper-capture --driver` 的 `list-windows`：
+
+1. `CGWindowListCopyWindowInfo(.optionAll)` 取窗口号、PID、bounds、是否 onscreen；
+2. 保留 layer **0–3**（普通窗口、sheet、浮动面板/对话框），过滤菜单栏/状态项；
+3. `NSWorkspace.frontmostApplication` 给出前台 App；
+4. 对每个可见 App 用 AX 补齐标题、`AXMinimized`、`AXFocused`；
+5. 只有**系统前台 App** 的 AX `focused` 才算 `isFocused`，后台 App 的 key window 不会冒充前台；
+6. 1 秒缓存，避免每次 readiness 都重新走 AX。
+
+## 2. 找不到的场景与兜底
+
+| 场景 | 当前行为 | 兜底 |
+| --- | --- | --- |
+| App 没运行 | `requireRunning` 失败 | `activate_app` 不负责启动；`launch_app` / `ensure` 负责。`focusAfter` 的 activate 只接受已运行实例 |
+| App 有 0 个窗口 | `WINDOW_NOT_FOUND` | `focusAfter` 可激活 App；Finder 侧栏可准备窗口；`launch_app` 的 `ensure(window)` 会轮询窗口出现 |
+| 标题被 App 改写（Finder/编辑器/Chrome） | 标题 0 命中 | ① App 只有一扇窗口 → `only_window`；② 只有一扇前台/非最小化窗口 → `focused`/`sole_normal`；③ 多窗口时逐窗证明本步骤目标 → `target-proven` |
+| 同标题多窗口 | `AMBIGUOUS_TARGET` | 本步骤目标在哪个窗口唯一 → `target`；目标在多个窗口都有且其中只有一个前台 → `focused`；否则停 |
+| 窗口被关闭后重建 | `WINDOW_CHANGED` | 同一 `windowKey` 允许**一次**重新绑定：标题仍唯一，或 App 只剩一扇窗口；第二次不再换 |
+| 窗口最小化 | 标题命中仍可绑定；`visible` 过滤会排除它 | `focus-window` 先清 `AXMinimized` 再 `AXRaise`；标题消失且只剩最小化窗口时，选择唯一/前台最小化窗口 |
+| 窗口在另一个 Space / 全屏 | CGWindowList 可见，AX 可读 | `focus-window` 的 `NSRunningApplication.activate` + `AXRaise` 切 Space；readiness 再读窗口 |
+| 窗口被其他 App 遮挡 | `is_focused=false` | `focusWindow` 激活；`confirmForeground` 读前台，前台被别的窗口抢走则 `FOCUS_INTERRUPTED`，不抢回 |
+| 后台 App 标题为空（无屏幕录制授权） | 全局清单标题为空 | 驱动对所有可见 App 用 AX 补标题；Node 侧再用 `listWindows(app)` 给已证明的窗口补标题/焦点 |
+| AX 读不到（`ACTION_NOT_SUPPORTED`） | readiness 重试；元素目标最多等 90s | 坐标点击 5s 后，若记录点落在 App 可见窗口 bounds 内，就做一次物理点击并标 `delivered_unverified`；元素目标仍停，不盲点 |
+| Sheet / 对话框 / 浮动面板 | 只收 layer 0 | 驱动收 layer 0–3；sheet 在父窗口树里，目标证明直接找 |
+| 窗口 Tab 组 | 读当前选中 Tab 的树 | 后续：按 Tab 标题选 AXTab；当前不猜 |
+| 安全输入框 / 授权 sheet | 折叠成 `manual_checkpoint` | Swift 自动授权：找 secure 字段、Touch ID 的「使用密码」、AX set-value、点「同意/好」、验证关闭 |
+| 菜单 / popover | `snapshotSurface`（Swift 尚未实现） | 旧路径菜单停止；后续补 `snapshot-surface` + `surface-press` |
+| 元素目标树读不到 | `TARGET_NOT_READY` / `INCOMPLETE_TREE` | 重读、窗口重扫；不把元素目标降级成盲坐标。后续：录制时给元素目标存一个 `point` 提示，才能像点一样物理兜底 |
+| 记录点不在窗口内 / 窗口移动 | `UNSAFE_POINT` | 不点；坐标型悬停可降级为屏幕点。元素目标用最新 bounds 中心 |
+| App 重启 / 新实例 | `WINDOW_CHANGED` / `APP_AMBIGUOUS` | 当前停；后续：同一 App 新实例只允许在标题/目标唯一证明后重绑一次 |
+| 窗口 bounds 缺失 | 读不到树 / 坐标不证明 | 用驱动清单的 CGWindow bounds；仍缺失则停 |
+| 窗口最大化/缩放动画 | 两次读取不一致 | readiness 等稳定；超时报“仍在变化”，不点击 |
+
+## 3. 明确不做的“兜底”
+
+这些看起来能提高成功率，但会把输入送到错误窗口，保持拒绝：
+
+- **同标题多窗口、没有目标证据**：不按列表第一扇、不按最近使用猜；
+- **key / wait 没有元素目标**：不把标题消失的键盘步骤绑到“碰巧在前台”的窗口；
+- **元素目标读不到树**：不按最后一次 bounds 或窗口中心盲点；
+- **坐标点不在已证明窗口内**：不做屏幕坐标硬点；
+- **路径固定流程**：不按 bundle id 退回到另一个 App 实例。
+
+## 4. 本轮补齐
+
+- [x] 驱动全局清单为所有可见 App 补 AX 标题；
+- [x] 焦点只取系统前台 App 的 AX key window，后台 App 不冒充；
+- [x] 驱动窗口清单纳入 layer 0–3（sheet/面板/对话框）；
+- [x] `focus-window` 先清 `AXMinimized` 再 raise；
+- [x] Node 侧对已证明的窗口用 `listWindows(app)` 补标题/焦点；
+- [x] 坐标点击不可读时，5s 后在可见窗口内物理点击；
+- [x] 目标连续两次消失时，放掉 windowKey 缓存并重扫窗口；
+- [x] 录制时保留打开 secure 区间的命名按钮点击；
+- [x] 工作台拾取器在标题缺失时读焦点窗口。
+
+## 5. 后续
+
+- [ ] Tab 组按标题选 Tab；
+- [ ] `snapshot-surface` / `surface-press` 菜单；
+- [ ] 元素目标录制时附带 `point` 提示，树读不到时可物理兜底；
+- [ ] App 新实例的一次重绑；
+- [ ] 截图断言（ScreenCaptureKit）。

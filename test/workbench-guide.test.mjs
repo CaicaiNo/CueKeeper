@@ -46,7 +46,12 @@ async function bootPage(t, health) {
       healthCalls += 1;
       return { ok: true, status: 200, json: async () => health };
     }
-    if (String(target).endsWith('/api/record/start')) startCalls += 1;
+    if (String(target).endsWith('/api/record/start')) {
+      startCalls += 1;
+      // The guide test only needs to prove the request left the page. Refuse
+      // the start so no recorder child or polling loop is created.
+      return { ok: false, status: 400, json: async () => ({ error: 'guide test refusal' }) };
+    }
     return realFetch(target, {
       ...init, headers: { ...(init.headers ?? {}), origin: started.url },
     });
@@ -178,6 +183,24 @@ test('a blocked record button opens the guide instead of starting a recording', 
   await sleep(50);
   assert.equal(document.getElementById('guide-dialog').open, true);
   assert.equal(startCalls(), 0, 'a blocked record button never posts a start request');
+});
+
+test('the guide start sends a fresh recording request instead of clicking a stale button', async t => {
+  const { document, startCalls, healthCalls } = await bootPage(t, {
+    ok: true,
+    recorderPath: '/Users/sheng/Documents/git/cuekeeper-qa/dist/cuekeeper-capture',
+  });
+  document.getElementById('guide-button').click();
+  await sleep(50);
+  const dialog = document.getElementById('guide-dialog');
+  const start = buttonByText(dialog, '开始录制');
+  assert.equal(start.disabled, false);
+  const before = healthCalls();
+  start.click();
+  await sleep(80);
+  assert.equal(dialog.open, false, 'the guide closes before the recorder starts');
+  assert.ok(healthCalls() > before, 'the start path rechecks health first');
+  assert.equal(startCalls(), 1, 'the guide start reaches /api/record/start');
 });
 
 test('the guide offers recording when health is ready and closes cleanly', async t => {

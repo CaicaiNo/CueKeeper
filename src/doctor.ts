@@ -4,7 +4,7 @@ import { access, stat } from 'node:fs/promises';
 import { hostname, release } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentDesktopVersion } from './desktop.js';
+import { swiftDriverVersion, swiftDriverProtocol } from './driver-client.js';
 import { Fault } from './locator.js';
 import { buildInfo } from './version.js';
 import type { BuildInfo } from './version.js';
@@ -92,7 +92,7 @@ export interface RecordHealth {
 }
 
 /** The checks a `record --global` run needs; anything else does not gate it. */
-const recordingGate = new Set(['recorder', 'accessibility', 'input-monitoring', 'agent-desktop']);
+const recordingGate = new Set(['recorder', 'accessibility', 'input-monitoring']);
 
 function defaultRoot() {
   return resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -195,9 +195,9 @@ function permissionHint(missing: Array<'accessibility' | 'inputMonitoring'>) {
   return lines.join('\n');
 }
 
-function agentDesktopHint() {
-  return `Install agent-desktop ${agentDesktopVersion} and keep it on PATH, or point ` +
-    'CUEKEEPER_AGENT_DESKTOP at the executable. Cuekeeper pins this version and refuses other builds.';
+function driverHint() {
+  return 'Rebuild the unified helper with `npm run build:recorder`, or reinstall the release archive; ' +
+    'the desktop driver is built into cuekeeper-capture.';
 }
 
 function nextSteps(checks: DoctorCheck[], root: string) {
@@ -214,8 +214,8 @@ function nextSteps(checks: DoctorCheck[], root: string) {
       steps.push(check.hint);
     }
   }
-  if (checks.some(check => check.id === 'agent-desktop' && check.status === 'fail')) {
-    steps.push(agentDesktopHint());
+  if (checks.some(check => check.id === 'driver' && check.status === 'fail')) {
+    steps.push(driverHint());
   }
   if (checks.some(check => ['accessibility', 'input-monitoring'].includes(check.id) && check.status === 'fail')) {
     const missing: Array<'accessibility' | 'inputMonitoring'> =
@@ -233,7 +233,7 @@ function nextSteps(checks: DoctorCheck[], root: string) {
 }
 
 /**
- * Read-only environment diagnosis. It runs `agent-desktop version` and the
+ * Read-only environment diagnosis. It runs the unified helper's driver probe and the
  * recorder's `--permissions` probe; neither asks macOS for new permissions,
  * opens a window, or touches the desktop.
  */
@@ -276,31 +276,12 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
     ...(missing.length ? { hint: 'Reinstall the release archive; workbench files must live next to dist/.' } : {}),
   });
 
-  const agentDesktop = env.CUEKEEPER_AGENT_DESKTOP?.trim() || 'agent-desktop';
-  const versionResult = await run(agentDesktop, ['version'], 5000);
-  const envelope = parseJsonLine(versionResult.stdout);
-  const data = envelope?.ok === true && envelope.command === 'version' && envelope.data !== null &&
-    typeof envelope.data === 'object' ? envelope.data as Record<string, unknown> : undefined;
-  if (versionResult.missing || versionResult.code !== 0 || !data) {
-    checks.push({
-      id: 'agent-desktop', label: 'agent-desktop', status: 'fail',
-      detail: versionResult.missing ? `not found (${agentDesktop})` : `${agentDesktop} did not report a version`,
-    });
-  } else if (data.version !== agentDesktopVersion) {
-    checks.push({
-      id: 'agent-desktop', label: 'agent-desktop', status: 'fail',
-      detail: `found ${String(data.version)}, expected ${agentDesktopVersion} (${agentDesktop})`,
-    });
-  } else {
-    checks.push({
-      id: 'agent-desktop', label: 'agent-desktop', status: 'pass',
-      detail: `${agentDesktopVersion} (${agentDesktop})`,
-    });
-  }
-
   if (!mac) {
     checks.push({
       id: 'recorder', label: 'recorder', status: 'skip', detail: 'macOS only',
+    });
+    checks.push({
+      id: 'driver', label: 'driver', status: 'skip', detail: 'macOS only',
     });
     checks.push({
       id: 'accessibility', label: 'accessibility', status: 'skip', detail: 'macOS only',
@@ -316,6 +297,32 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
       detail: recorder.present && recorder.executable ? recorder.path :
         recorder.present ? `not executable: ${recorder.path}` : `missing: ${recorder.path}`,
     });
+    if (!recorder.present || !recorder.executable) {
+      checks.push({
+        id: 'driver', label: 'driver', status: 'fail',
+        detail: 'the unified helper is unavailable',
+        hint: driverHint(),
+      });
+    } else {
+      const driverResult = await run(recorder.path, ['--driver-version'], 5000);
+      const driver = parseJsonLine(driverResult.stdout);
+      if (driverResult.code !== 0 || driver?.version !== swiftDriverVersion ||
+          driver?.protocol !== swiftDriverProtocol) {
+        checks.push({
+          id: 'driver', label: 'driver', status: 'fail',
+          detail: driver?.version === undefined
+            ? `${recorder.path} --driver-version did not answer`
+            : `found ${String(driver.version)} protocol ${String(driver.protocol)}, expected ` +
+              `${swiftDriverVersion} protocol ${swiftDriverProtocol}`,
+          hint: driverHint(),
+        });
+      } else {
+        checks.push({
+          id: 'driver', label: 'driver', status: 'pass',
+          detail: `cuekeeper-capture --driver ${swiftDriverVersion}`,
+        });
+      }
+    }
     const permissions = recorder.permissions;
     const probeDetail = recorder.probeError;
     checks.push({
@@ -372,7 +379,7 @@ export function formatDoctor(report: DoctorReport) {
 }
 
 /**
- * Pre-capture check used by `record` before agent-desktop starts. It reports
+ * Pre-capture check used by `record` before the capture helper starts. It reports
  * missing recorder binaries and ungranted permissions instead of failing later
  * with a bare spawn error. It never asks macOS to grant anything.
  */
@@ -417,7 +424,7 @@ export function preflightFault({ issues }: CapturePreflight) {
 
 /**
  * The doctor subset that gates a web-driven recording: the recorder binary, its
- * macOS permissions, and the pinned agent-desktop build. The workbench asks
+ * macOS permissions, and the unified helper. The workbench asks
  * before it offers the record button, so a missing binary shows up on page load
  * instead of as a fault on the first press.
  */

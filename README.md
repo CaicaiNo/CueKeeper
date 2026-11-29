@@ -45,13 +45,13 @@ npm run quickstart
 3. 运行 `doctor` 检查环境；
 4. 启动工作台并打开浏览器 `http://127.0.0.1:17899`。
 
-首次打开工作台会自动显示 4 步使用引导（授权录制器 → 录制 → 检查流程 → 回放报告）；之后可从顶部「使用引导」重新打开。引导里的“重新检查环境”会实时读取录制器、辅助功能、输入监控和 agent-desktop 状态。
+首次打开工作台会自动显示 4 步使用引导（授权录制器 → 录制 → 检查流程 → 回放报告）；之后可从顶部「使用引导」重新打开。引导里的“重新检查环境”会实时读取录制器、辅助功能、输入监控和内置 Swift 桌面驱动状态。
 
-`doctor` 会检查三件事，缺任何一项都会给出系统设置入口：
+`doctor` 会检查这些项，缺任何一项都会给出系统设置入口：
 
 - 辅助功能权限（录制/回放需要）；
 - 输入监控权限（全局键盘事件）；
-- `agent-desktop` 1.3.1（版本锁定）。
+- 内置 Swift 桌面驱动（随 `cuekeeper-capture --driver` 打包，无需另外安装）。
 
 授权后重新执行 `npm run quickstart` 即可。
 
@@ -88,11 +88,11 @@ mkdir -p ~/Applications
 tar -xzf cuekeeper-<version>-macos-<arch>.tar.gz -C ~/Applications
 export PATH="$HOME/Applications/cuekeeper-<version>-macos-<arch>/bin:$PATH"
 
-# 3. 自检：Node 运行时、文件完整性、agent-desktop、录制器与权限
+# 3. 自检：Node 运行时、文件完整性、统一录制/驱动 helper 与权限
 cuekeeper doctor
 ```
 
-`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。缺 `agent-desktop` 时按提示安装 1.3.1——Cuekeeper 锁定该版本，其他版本会拒绝执行。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
+`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。桌面驱动已经编进 `cuekeeper-capture`，不再需要安装 `agent-desktop`。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
 
 首次打开未签名产物时 macOS 会拦截。发布包没有 Developer ID 签名，也没有公证：右击产物 → 打开，或在「系统设置 → 隐私与安全性」中选择「仍要打开」；也可以在终端移除隔离属性后重试：
 
@@ -210,14 +210,14 @@ npm run build
 node dist/cli.js workbench /path/to/run-directory
 ```
 
-也可以省略目录，进入工作台后用「导入运行目录」选择。目录必须有 `flow.json` 或 `recorded.flow.json`；只有 `record` 默认生成的 `recording-*.flow.json` 时，工作台打开其中最新的一份。可同时放入以下文件。
+也可以省略目录，进入工作台后用「导入运行目录」选择，或直接把 `.flow.json` 文件/运行目录从 Finder 拖入窗口。目录必须有 `flow.json` 或 `recorded.flow.json`；只有 `record` 默认生成的 `recording-*.flow.json` 时，工作台打开其中最新的一份。可同时放入以下文件。
 
 | 文件 | 工作台用途 |
 | --- | --- |
 | `report.json` | 校验与 flow 配对，显示回放或离线运行时间 |
 | `actions.json` | 提供录制时间、应用、窗口和缩略图索引 |
 | `lifecycle.json` | 提供下载、安装、卸载事件，用于提出待确认的 `wait` 候选；`record --global` 会在有事件时自动写 |
-| `snapshot.json` | 提供同一目标窗口的 agent-desktop 2.6 快照，支持重新拾取和离线运行 |
+| `snapshot.json` | 提供同一目标窗口的 2.6 兼容快照，支持重新拾取和离线运行 |
 
 `actions.json` 使用 `{"version":1,"flowId":"…","durationMs":1800,"actions":[{"id":"step-1","atMs":240,"durationMs":35,"thumbnail":"images/step-1.png"}]}`。动作 ID 使用流程的展开 ID。可选的 `app` 和 `window` 默认取自 flow。旧录制缺少时间或图片时，工作台会显示现有的数据。v1 测试项仍绑定一个目标窗口，其他应用或窗口的动作可筛选和复盘。
 
@@ -327,7 +327,7 @@ flow 里写作 `{{url}}`。变量名以字母开头，只含字母、数字与�
 
 | 命令 | 用途 |
 | --- | --- |
-| `doctor [--json]` | 只读自检：Node 运行时、文件完整性、agent-desktop 版本、录制器与辅助功能/输入监控权限；末行为下一步 |
+| `doctor [--json]` | 只读自检：Node 运行时、文件完整性、统一录制/驱动 helper 与辅助功能/输入监控权限；末行为下一步 |
 | `--version` | 打印版本，发布包还带构建提交 |
 | `flow validate <flow.json\|test.json>` | 检查 v1 结构、ID、行为引用和参数绑定；v2 则校验每步 scope、windowKey 绑定、appPaths/inputs/intent 引用，含缺口时拒绝 |
 | `record [--app <bundle-id>] [--window <精确标题>] [--out <flow.json>] [--app-path <路径>] [--countdown 3]` | 默认倒计时后录制当前前台窗口，流程写入 `~/.cuekeeper/recordings`；显式参数优先。显示计时 HUD，支持 `--no-indicator`、`--sound` 与显式开启剪贴板文本的 `--clipboard` |
@@ -354,7 +354,7 @@ v2 flow 顶层没有 `target`，每一步用 `scope` 声明窗口、应用或系
 
 v2 实时回放需要显式 `--foreground`，因为它会跨 App 抢前台并注入输入。运行时一次只持有一个前台租约（`~/.cuekeeper/run.lock`，可用 `CUEKEEPER_STATE_DIR` 改目录），取消、失败和正常结束都会释放。每步先按 `windowKey` 绑定进程实例与原生窗口号，再确认前台；窗口被移动或改名不影响绑定，同名新窗口不会接管旧 `windowKey`，进程重启、路径错误副本和人工切走分别以 `APP_AMBIGUOUS`、`APP_PATH_INVALID`、`FOCUS_INTERRUPTED` 停在原步骤。
 
-密码与系统授权界面不中止整条录制：连续 secure 区间折叠成一个 `manual_checkpoint`，区间内的按键、文本、截图和剪贴板一律丢弃，系统授权界面（Security Agent）不作为可回放的作用域。回放暂停后由操作者在真实界面完成授权或输入密码，再回到运行终端输入 `continue` 独立确认；CueKeeper 只验证系统 secure 状态已清除且 `resume` 的只读条件成立，默认等待 120 秒。取消、超时或无法证实恢复都会停在该检查点，后续步骤不执行，报告只记录检查点、触发步、恢复条件与结果。含检查点的 flow 需要交互式终端，`--json` 会在任何桌面操作前以 `MANUAL_CHECKPOINT_REQUIRED` 拒绝；secure 状态探测和录制一样来自 `npm run build:recorder` 构建的 helper。密码、Keychain 内容和授权值不进入 flow、报告、日志或 argv。
+密码与系统授权界面不中止整条录制：连续 secure 区间折叠成一个 `manual_checkpoint`，区间内的按键、文本、截图和剪贴板一律丢弃，系统授权界面（Security Agent）不作为可回放的作用域。**触发授权的那一次命名按钮点击（例如「安装」）会作为普通 `click` 步骤保留在 checkpoint 之前**，所以回放能先走到授权提示；密码本身仍只从钥匙串读，不进入 flow。工作台在启动时把安全输入检查点交给登录钥匙串里的管理员密码自动完成：既看系统 secure 输入标志，也直接识别 Installer/授权窗口里的安全输入框（Installer 的授权 sheet 不一定打开全局标志）；Touch ID 授权页先点击「使用密码」露出密码框；再用 AX `set-value` 写入密码并提交；Return 没有关闭授权 sheet 时，再显式点击其中的「同意/好」按钮，随后要求该对话框关闭。密码错误会明确报「授权对话框仍未关闭，保存的管理员密码可能不对」，不会继续后面的步骤。密码必须是当前 macOS 用户的实际管理员密码；任意自定义文本不能通过系统授权。没有保存密码时，回放开始前直接报 `AUTO_CREDENTIAL_REQUIRED`，不再暂停等操作者。CLI 保持手动路径，显式传 `--auto-checkpoints` 才使用钥匙串。系统弹框（`system_dialog`）仍需人工处理。密码只短暂经过进程内存，不进入 flow、报告、日志或 argv；取消、超时或无法证实恢复都会停在检查点，后续步骤不执行。含检查点的 flow 需要交互式终端，`--json` 在手动模式下会在任何桌面操作前以 `MANUAL_CHECKPOINT_REQUIRED` 拒绝。
 
 macOS 全局录制也会把 `CoreServicesUIAgent` 的可见弹框（包括由该系统进程显示的 Gatekeeper 安全提示）保存为人工检查点，原因是 `system_dialog`。例如从 Finder 双击 `.pkg` 后，录制会把弹框检查点放在该双击之后。回放先等待检测到弹框，操作者处理后在运行终端输入 `continue`，CueKeeper 确认弹框关闭、secure 状态清除且恢复条件成立后才继续。只记录弹框的出现与消失，弹框的文案和操作留在桌面界面。使用此功能需要重新构建录制 helper。
 

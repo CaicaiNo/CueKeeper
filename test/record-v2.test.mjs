@@ -439,6 +439,31 @@ test('a secure interval becomes one manual checkpoint and never carries content'
   assert.ok(!output.includes('"chars"'));
 });
 
+test('the click that asks for authorization is recorded before the secure checkpoint', async () => {
+  const data = fixture('secure-input');
+  const click = {
+    kind: 'click', t: 209, seen: 1_700_000_000_000, point: [500, 500], count: 1,
+    focusGeneration: 1, secure: true, decision: 'record',
+    owner: {
+      app: 'com.apple.installer', pid: 44, processInstance: 1_700_000_000_000,
+      windowNumber: 21, windowTitle: '安装器', role: 'AXButton', name: '安装', pressable: true,
+    },
+  };
+  const recording = new GlobalRecording(readerFor(data), { now: () => NOW });
+  await recording.add(parseCaptureEvent(click));
+  for (const event of data.events.filter(entry => entry.secure)) {
+    await recording.add(parseCaptureEvent(structuredClone(event)));
+  }
+  const last = data.events.filter(entry => !entry.secure).at(-1);
+  if (last) await recording.add(parseCaptureEvent(structuredClone(last)));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'manual_checkpoint', 'type']);
+  const trigger = flow.steps[0];
+  assert.deepEqual(trigger.target, { kind: 'element', role: 'button', name: '安装' });
+  assert.equal(flow.steps[1].triggerStepId, trigger.id);
+  assert.deepEqual(flow.steps[1].scope, trigger.scope);
+});
+
 test('consecutive secure intervals fold into one checkpoint', async () => {
   const data = fixture('secure-input');
   const [first, ...rest] = data.events;

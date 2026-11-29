@@ -6,9 +6,9 @@ import Foundation
 /// and is checked here with the same label factory the panel uses.
 @main
 struct RecordingHudLayoutTests {
-    static let running = "录制中  00:00     ⌃⌥P 暂停   ⌃⌥X 停止"
-    static let paused = "已暂停  00:12     ⌃⌥P 继续   ⌃⌥X 停止"
-    static let replaying = "回放中  00:03     ⌃⌥X 取消"
+    static let running = "录制  00:00"
+    static let paused = "暂停  00:12"
+    static let replaying = "回放  00:03"
 
     static func main() {
         theLabelIsMeasuredByTheControl()
@@ -116,10 +116,10 @@ struct RecordingHudLayoutTests {
     static func theClockKeepsItsWidthSoTheGroupNeverJitters() {
         let hud = CGRect(x: 0, y: 0, width: 380, height: 46)
         let samples = [
-            "录制中  00:00     ⌃⌥P 暂停   ⌃⌥X 停止",
-            "录制中  00:01     ⌃⌥P 暂停   ⌃⌥X 停止",
-            "录制中  09:59     ⌃⌥P 暂停   ⌃⌥X 停止",
-            "录制中  59:59     ⌃⌥P 暂停   ⌃⌥X 停止",
+            "录制  00:00",
+            "录制  00:01",
+            "录制  09:59",
+            "录制  59:59",
         ]
         let widths = samples.map { size($0).width }
         check(Set(widths).count == 1, "clock digits changed the control's width: \(widths)")
@@ -142,8 +142,9 @@ struct RecordingHudLayoutTests {
             check(abs(centre - hud.midX) <= 0.001, "\(name): centre \(centre) vs \(hud.midX)")
             check(abs(frames.dot.midY - hud.midY) <= 0.001, "\(name): dot not vertically centred")
         }
-        check(recording.label.width != replay.label.width,
-              "fixtures must differ in width to prove recentring, both \(recording.label.width)")
+        let wide = IndicatorLayout.frames(hud: hud, text: size("录制  00:00 · 暂停"))
+        let wideCentre = (wide.dot.minX + wide.label.maxX) / 2
+        check(abs(wideCentre - hud.midX) <= 0.001, "wide fixture: centre \(wideCentre) vs \(hud.midX)")
     }
 
     /// A plate too narrow for the wording loses text width, never the gap or

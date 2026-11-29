@@ -19,7 +19,7 @@ if [ ! -x dist/cuekeeper-capture ]; then
   npm run build:recorder
 fi
 
-echo "==> checking environment (accessibility, input monitoring, agent-desktop)"
+echo "==> checking environment (accessibility, input monitoring, desktop driver)"
 node dist/cli.js doctor || {
   echo
   echo "doctor reported a problem. Grant the listed permissions in System Settings,"

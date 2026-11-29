@@ -661,6 +661,44 @@ test('the v2 editor picks a target from the scoped window snapshot', async t => 
   assert.match(unknown.error, /No step missing-step/);
 });
 
+test('an edit keeps a picked target\'s stable accessibility identifier', async t => {
+  const { root, directory } = await fixture(t);
+  const { post } = await server(t, { root, pickWindow: () => { throw new Error('not used'); } });
+  const session = await post('import', { directory });
+  const updated = await edit(post, session, {
+    kind: 'update', id: 'type-address',
+    patch: {
+      target: {
+        kind: 'element', role: 'textfield', name: '地址与搜索',
+        identifier: 'address-field',
+        path: ['window', 'textfield'],
+      },
+    },
+  });
+  assert.deepEqual(stepOf(updated.flow, 'type-address').target, {
+    kind: 'element', role: 'textfield', name: '地址与搜索',
+    identifier: 'address-field', path: ['window', 'textfield'],
+  });
+});
+
+test('a pick reads the focused window when the recorded title was retitled', async t => {
+  const { root, directory } = await fixture(t);
+  const desktop = fakeDesktop([
+    { id: 'w-9', title: '安装器', isFocused: true },
+    { id: 'w-8', title: '安装器' },
+  ]);
+  const { post } = await server(t, {
+    root, pickWindow: (scope, signal) => pickWindowCandidates(desktop, scope),
+  });
+  const session = await post('import', { directory });
+  const picked = await post('v2/pick', { session: session.id, stepId: 'type-address' });
+  assert.equal(picked.windowId, 'w-9');
+  assert.equal(picked.windowTitle, '安装器');
+  assert.equal(picked.scope.windowTitle, 'Cuekeeper 测试页',
+    'the scope keeps its recorded title; only the read is redirected');
+  assert.deepEqual(picked.candidates.map(candidate => candidate.role), ['textfield', 'button']);
+});
+
 test('a closed window is an explicit pick error, never a silent old target', async t => {
   const { root, directory } = await fixture(t);
   const { post } = await server(t, {
@@ -823,6 +861,25 @@ test('a checkpoint flow waits in the workbench and resumes when the page answers
   const after = await post('run/status', { session: session.id });
   assert.equal(after.running, false);
   assert.equal(after.checkpoint, undefined);
+});
+
+test('auto checkpoints refuse to start without a keychain credential', async t => {
+  const { root, directory, stub } = await checkpointFixture(t);
+  const { post } = await server(t, {
+    root, cliPath: stub, allowLive: true, autoCheckpoints: true,
+    sudoStore: {
+      async status() { return { account: 'tester', service: 'com.cuekeeper.sudo', configured: false }; },
+      async set() { throw new Error('not used'); },
+      async setWithPassword() { throw new Error('not used'); },
+      async readPassword() { throw new Error('not used'); },
+      async clear() { throw new Error('not used'); },
+    },
+  });
+  const session = await post('import', { directory });
+  await post('save', { session: session.id }, 201);
+  const body = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
+  assert.equal(body.error, 'AUTO_CREDENTIAL_REQUIRED');
+  assert.match(body.message, /cuekeeper sudo set/);
 });
 
 test('cancelling the checkpoint stops the run and skips later steps', async t => {

@@ -1,5 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -11,6 +13,8 @@ import { createDesktopWorkdir } from './workdir.js';
 export interface WindowInfo {
   id: string;
   title: string;
+  /** Quartz screen bounds, when the driver's inventory reports them. */
+  bounds?: { x: number; y: number; width: number; height: number };
   /** PID the driver reports for the window owner, when it exposes one. */
   processInstance?: number;
   /** Owner PID the driver reports for the window, when it exposes one. */
@@ -175,6 +179,14 @@ export interface Desktop {
   clickScreen(point: Point, options?: { button?: 'left' | 'right' }): Promise<Delivery | undefined>;
   /** Type into the keyboard focus, for controls that AX does not expose. */
   typeFocused(text: string, app?: string, options?: { selectAll?: boolean }): Promise<void>;
+  /**
+   * Type into the current secure-input prompt and submit it. The text travels
+   * over osascript's stdin, never argv; only the automatic checkpoint path
+   * calls this with a keychain credential.
+   */
+  typeSecureFocused(text: string): Promise<void>;
+  /** Set an element's accessibility value; used only by the auto-checkpoint field. */
+  setValue(ref: string, text: string): Promise<void>;
   /** Semantic AX press with no physical delivery, for transient menus. */
   clickSemantic(ref: string): Promise<Delivery | undefined>;
   focusWindow(windowId: string, timeoutMs?: number): Promise<void>;
@@ -200,7 +212,7 @@ const hoverApproachOffsetPx = 20;
  * the pointer already sits on the target, and apps that only open a tooltip
  * after a run of mouse-moved events never react to a teleport.
  */
-function hoverPath(point: Point, window: NonNullable<Snapshot['tree']['bounds']>): Point[] {
+export function hoverPath(point: Point, window: NonNullable<Snapshot['tree']['bounds']>): Point[] {
   const dx = window.x + window.width / 2 - point[0];
   const dy = window.y + window.height / 2 - point[1];
   const length = Math.hypot(dx, dy);
@@ -249,9 +261,16 @@ function windowList(data: unknown): WindowInfo[] {
     const raw = window.process_instance ?? window.processInstance;
     const processInstance = positiveInteger(raw);
     const pid = positiveInteger(window.pid);
+    const box = window.bounds === undefined ? undefined : object(window.bounds);
+    const bounds = box !== undefined &&
+      [box.x, box.y, box.width, box.height].every(value => typeof value === 'number' && Number.isFinite(value)) &&
+      (box.width as number) > 0 && (box.height as number) > 0
+      ? { x: box.x as number, y: box.y as number, width: box.width as number, height: box.height as number }
+      : undefined;
     return {
       id: window.id,
       title: typeof window.title === 'string' ? window.title : '',
+      ...(bounds === undefined ? {} : { bounds }),
       ...(processInstance === undefined ? {} : { processInstance }),
       ...(pid === undefined ? {} : { pid }),
       ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
@@ -357,6 +376,31 @@ function commandRunner(env: NodeJS.ProcessEnv, signal: AbortSignal) {
 }
 
 export async function withDesktop<T>(
+  options: { headed: boolean; signal: AbortSignal; workRoot?: string },
+  work: (desktop: Desktop) => Promise<T>,
+): Promise<T> {
+  // The product path is the bundled Swift driver. The legacy agent-desktop
+  // adapter remains only as an explicit test/debug fixture: tests set
+  // CUEKEEPER_AGENT_DESKTOP to a stub and must keep their call-shape coverage.
+  if (!process.env.CUEKEEPER_AGENT_DESKTOP?.trim()) {
+    const { openSwiftDesktop } = await import('./desktop-swift.js');
+    const binary = process.env.CUEKEEPER_DRIVER?.trim() ||
+      fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
+    if (!existsSync(binary)) {
+      throw new Fault('DESKTOP_DEPENDENCY',
+        'The CueKeeper Swift driver is missing; build the recorder or reinstall the app', true);
+    }
+    const opened = await openSwiftDesktop({ binary, args: ['--driver'], signal: options.signal, headed: options.headed });
+    try {
+      return await work(opened.desktop);
+    } finally {
+      opened.close();
+    }
+  }
+  return withAgentDesktop(options, work);
+}
+
+async function withAgentDesktop<T>(
   options: { headed: boolean; signal: AbortSignal; workRoot?: string },
   work: (desktop: Desktop) => Promise<T>,
 ): Promise<T> {
@@ -597,6 +641,43 @@ export async function withDesktop<T>(
         // the semantic AX press lands inside it.
         return act('click', [ref], undefined, false);
       },
+      async setValue(ref, text) {
+        // The value travels over stdin, never argv; secure fields reject the
+        // physical keyboard path but some expose AXValue to an authorized app.
+        await act('set-value', [ref, '--stdin'], text, false);
+      },
+
+      async typeSecureFocused(text) {
+        if (!options.headed) {
+          throw new Fault('HEADED_REQUIRED', 'Secure input requires a headed replay');
+        }
+        const escaped = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const script = [
+          'tell application "System Events"',
+          `keystroke "${escaped}"`,
+          'delay 0.08',
+          'key code 36',
+          'end tell',
+        ].join('\n');
+        await new Promise<void>((resolvePromise, rejectPromise) => {
+          const child = spawn('/usr/bin/osascript', ['-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+          let errorText = '';
+          child.stderr?.on('data', chunk => {
+            if (errorText.length < 4096) errorText += String(chunk);
+          });
+          child.once('error', () => rejectPromise(new Fault('SECURE_INPUT_FAILED',
+            'The System Events helper could not be started; grant CueKeeper Automation access', true)));
+          child.once('close', code => {
+            if (code === 0) resolvePromise();
+            else rejectPromise(new Fault('SECURE_INPUT_FAILED',
+              `The secure input prompt rejected the automatic input (osascript exited with ${code ?? 'a signal'})` +
+              (errorText.trim() ? `: ${errorText.trim()}` : '')));
+          });
+          // The password is in the stdin pipe, not argv or the environment.
+          child.stdin?.end(`${script}\n`);
+        });
+      },
+
       async typeFocused(text, app, { selectAll = false } = {}) {
         // Finder's rename editor is not in the accessibility tree, so the
         // driver cannot address it. System Events types into whatever holds
@@ -824,7 +905,7 @@ export async function withDesktop<T>(
   }
 }
 
-function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible') {
+export function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible') {
   if (property === 'visible') {
     if (node.states.includes('hidden') || node.states.includes('offscreen')) return false;
     return node.states.includes('visible') ? true : undefined;
@@ -885,6 +966,8 @@ export function offlineDesktop(data: unknown, expected: Target): Desktop {
     async snapshotSurface() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures do not include menus'); },
     async clickScreen() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot click screen points'); },
     async typeFocused() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot type into the desktop'); },
+    async typeSecureFocused() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot type into the desktop'); },
+    async setValue() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot set values'); },
     async clickSemantic() { throw new Fault('WINDOW_MISMATCH', 'Offline fixtures cannot click menus'); },
     async snapshotWindow(windowId, title) {
       if (windowId !== snap.windowId) {
