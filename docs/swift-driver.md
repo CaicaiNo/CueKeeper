@@ -8,7 +8,7 @@ macOS 端用 **Swift** 实现一个常驻的 `cuekeeper-driver` 子进程：
 - 一次运行只启动一个驱动，通过逐行 JSON 通信；
 - 直接使用 `AXUIElement`、`CGEvent`、`CGWindowList`、`NSWorkspace`、`NSPasteboard`、`ScreenCaptureKit`；
 - 保留现有 Node 引擎和 `Desktop` 语义，只替换驱动层；
-- `agent-desktop` 保留为回退，直到 Swift 驱动达到同等覆盖率。
+- 产品默认走 Swift 驱动；旧的 agent-desktop 适配器只保留为显式测试/调试 fixture（设置 `CUEKEEPER_AGENT_DESKTOP` 时才启用）。
 
 Rust 不作为首选：AX 是 C/Objective-C API，Swift 在这个域里开发、调试和签名成本更低；Rust 的优势主要是跨平台和嵌入 Node，本项目暂时不需要。
 
@@ -201,7 +201,8 @@ M1 代码在 `native/driver/Accessibility.swift`、`native/driver/Input.swift` �
 
 - [x] `point-click`/`point-move`/`point-wheel`/`scroll`/`drag`（协议已实现，待 live 验证）；
 - [x] `src/desktop-swift.ts` 的窗口/快照/点击/坐标证明通过 fake driver 测试；
-- [ ] `ensure/launch`、`typeFocused`、菜单 surface、截图（适配器暂返回 `UNSUPPORTED_DRIVER`）；
+- [x] `ensure/launch`、`typeFocused`；
+- [ ] 菜单 surface、截图（适配器暂返回 `UNSUPPORTED_DRIVER`）；
 - [ ] 双击/三击/右键；
 - [ ] hover 路径；
 - [ ] 剪贴板；
@@ -217,10 +218,11 @@ M1 代码在 `native/driver/Accessibility.swift`、`native/driver/Input.swift` �
 
 ### M4：默认切换
 
-- [ ] Swift 驱动默认；
-- [ ] 重新授权流程文档；
-- [ ] 性能/稳定性基准；
-- [ ] 移除 agent-desktop 依赖（或保留显式回退）。
+- [x] Swift 驱动默认（`withDesktop` 不再 spawn agent-desktop）；
+- [x] `doctor` 检查 `cuekeeper-capture --driver` 版本，不再检查外部 agent-desktop；
+- [ ] 重新打包 + 重新授权流程验证；
+- [ ] live installer flow 对照；
+- [x] 移除 agent-desktop 运行时依赖（旧适配器仅测试/调试）。
 
 ## 验收标准
 
