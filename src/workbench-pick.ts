@@ -47,17 +47,26 @@ export async function pickWindowCandidates(
     throw error;
   }
   const matches = windows.filter(window => window.title === scope.windowTitle);
-  if (!matches.length) {
+  // A window can be retitled by the app it belongs to: Installer calls the
+  // package window "安装aTrust" while the recording was made and "安装器"
+  // afterwards. The focused window is the one the operator is looking at, so a
+  // read-only pick may use it and show its real title. A sole background window
+  // is not proof of identity and stays an explicit error.
+  const focused = windows.filter(window => window.isFocused === true && window.minimized !== true);
+  let window;
+  if (matches.length === 1) {
+    window = matches[0];
+  } else if (matches.length === 0 && focused.length === 1) {
+    window = focused[0];
+  } else if (matches.length > 1) {
+    throw new Fault('AMBIGUOUS_TARGET',
+      `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
+  } else {
     const open = windows.map(window => window.title).filter(Boolean).slice(0, 5);
     throw new Fault('WINDOW_NOT_FOUND',
       `No window titled "${scope.windowTitle}" is open for ${scope.app}` +
       (open.length ? `; open windows: ${open.join(' / ')}` : ''));
   }
-  if (matches.length > 1) {
-    throw new Fault('AMBIGUOUS_TARGET',
-      `More than one window titled "${scope.windowTitle}" belongs to ${scope.app}`);
-  }
-  const window = matches[0];
   const snapshot = await desktop.snapshotWindow(window.id, undefined, timeoutMs);
   if (snapshot.windowId !== window.id) {
     throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the one the scope names');

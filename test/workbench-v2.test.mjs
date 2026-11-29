@@ -661,6 +661,24 @@ test('the v2 editor picks a target from the scoped window snapshot', async t => 
   assert.match(unknown.error, /No step missing-step/);
 });
 
+test('a pick reads the focused window when the recorded title was retitled', async t => {
+  const { root, directory } = await fixture(t);
+  const desktop = fakeDesktop([
+    { id: 'w-9', title: '安装器', isFocused: true },
+    { id: 'w-8', title: '安装器' },
+  ]);
+  const { post } = await server(t, {
+    root, pickWindow: (scope, signal) => pickWindowCandidates(desktop, scope),
+  });
+  const session = await post('import', { directory });
+  const picked = await post('v2/pick', { session: session.id, stepId: 'type-address' });
+  assert.equal(picked.windowId, 'w-9');
+  assert.equal(picked.windowTitle, '安装器');
+  assert.equal(picked.scope.windowTitle, 'Cuekeeper 测试页',
+    'the scope keeps its recorded title; only the read is redirected');
+  assert.deepEqual(picked.candidates.map(candidate => candidate.role), ['textfield', 'button']);
+});
+
 test('a closed window is an explicit pick error, never a silent old target', async t => {
   const { root, directory } = await fixture(t);
   const { post } = await server(t, {
