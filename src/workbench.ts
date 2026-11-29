@@ -624,7 +624,8 @@ export async function startWorkbench(options: {
     const asset = staticFiles.get(path);
     if (request.method === 'GET' && asset) {
       const data = await readFile(new URL(`../workbench/${asset[0]}`, import.meta.url));
-      response.writeHead(200, { 'Content-Type': asset[1] + '; charset=utf-8' }).end(data);
+      const type = asset[1].startsWith('image/') ? asset[1] : asset[1] + '; charset=utf-8';
+      response.writeHead(200, { 'Content-Type': type }).end(data);
       return;
     }
     if (request.method === 'GET' && path.startsWith('/app-icon/')) {

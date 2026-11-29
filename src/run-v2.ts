@@ -1730,8 +1730,8 @@ class StepRunner {
           ? 'focused'
           : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
         notes.push(
-          `window fallback: window "${binding.fallback.recordedTitle}" is gone; ` +
-          `moved the app's ${which} window "${binding.fallback.actualTitle}"`);
+          `window auto-located: recorded "${binding.fallback.recordedTitle}" → ` +
+          `current "${binding.fallback.actualTitle}" (${which})`);
       }
     }
     const result = usedFallback === undefined ? outcome : { ...outcome, windowFallback: usedFallback };
@@ -1959,9 +1959,8 @@ class StepRunner {
               ? 'focused'
               : binding.fallback.reason === 'target' ? 'target-proven' : 'only non-minimized';
             notes.push(
-              `window fallback: window "${binding.fallback.recordedTitle}" is gone; ` +
-              `continued in the app's ${which} window "${binding.fallback.actualTitle}" ` +
-              'after the step target resolved uniquely');
+              `window auto-located: recorded "${binding.fallback.recordedTitle}" → ` +
+              `current "${binding.fallback.actualTitle}" (${which})`);
           }
         }
         const result = usedFallback === undefined ? outcome : { ...outcome, windowFallback: usedFallback };

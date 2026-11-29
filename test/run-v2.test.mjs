@@ -1326,7 +1326,7 @@ test('a window move takes the activated window when the recorded title is gone',
   assert.deepEqual(entry(report, 'move').windowFallback, {
     reason: 'focused', recordedTitle: '应用程序', actualTitle: '访达', actualWindowId: 'w-97',
   });
-  assert.match(entry(report, 'move').message ?? '', /moved the app's focused window "访达"/);
+  assert.match(entry(report, 'move').message ?? '', /window auto-located: recorded "应用程序" → current "访达" \(focused\)/);
 });
 
 test('a window move settles same-titled windows by the activated one', async t => {
@@ -2017,7 +2017,7 @@ test('a missing recorded window continues in the app\'s single focused window af
   assert.deepEqual(passed.windowFallback, {
     reason: 'focused', recordedTitle: 'git', actualTitle: '桌面', actualWindowId: 'w-97',
   });
-  assert.match(passed.message ?? '', /window fallback: window "git" is gone/);
+  assert.match(passed.message ?? '', /window auto-located: recorded "git"/);
   // Input went only to the proven window, and it was already in front.
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
   assert.deepEqual(callsOf(world, 'focusWindow'), []);
@@ -2043,7 +2043,7 @@ test('a missing recorded window uses the target-proven default window when none 
   assert.deepEqual(passed.windowFallback, {
     reason: 'target', recordedTitle: 'git', actualTitle: '访达', actualWindowId: 'w-97',
   });
-  assert.match(passed.message ?? '', /window fallback: window "git" is gone/);
+  assert.match(passed.message ?? '', /window auto-located: recorded "git"/);
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
   assert.deepEqual(callsOf(world, 'snapshotWindow').map(call => call[1]), ['w-98', 'w-97'],
     'the first window without the target is rejected, the next one proves it');

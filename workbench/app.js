@@ -98,12 +98,14 @@ const statusBadge = status =>
 // A step that ran in a window the recorded title did not name stays a pass; the
 // yellow chip says why the window differs, without turning it into a failure.
 const windowFallbackTitle = fallback =>
-  `窗口回退 · 记录窗口「${fallback.recordedTitle}」 → 实际窗口「${fallback.actualTitle}」`;
+  `已自动定位 · 记录窗口「${fallback.recordedTitle}」 → 实际窗口「${fallback.actualTitle}」`;
+// This is a completed detail, not a warning: a neutral marker keeps the result
+// readable without asking the operator to investigate anything.
 const windowFallbackChip = entry => entry?.windowFallback
   ? el('span', {
-    className: 'badge badge-soft badge-sm badge-warning window-fallback',
+    className: 'badge badge-soft badge-sm badge-ghost window-fallback',
     title: windowFallbackTitle(entry.windowFallback),
-  }, '窗口回退')
+  }, '已自动定位')
   : undefined;
 const statusCell = (entry, detail) => {
   if (!entry) return el('span', { className: 'row-status' });
@@ -1405,7 +1407,7 @@ function v2DryRun() {
     status(`dry-run ${resultStatus[report.status] ?? report.status} · ${report.entries.length} 步` +
       (blocked.length ? ` · ${blocked.length} 步需确认` : failed.length ? ` · ${failed.length} 步异常` : '') +
       (fallbacks
-        ? ` · ${fallbacks} 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）`
+        ? ` · ${fallbacks} 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）`
         : ''),
     // Only a v2 dry run treats blocked as a confirmation step; every other run
     // keeps its original success / error tone.

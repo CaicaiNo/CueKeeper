@@ -119,9 +119,8 @@ button:disabled { cursor: default; }
 .topbar.navbar { min-height: 64px; padding-inline: 20px; }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; letter-spacing: -.02em; }
 .mark {
-  width: 24px; height: 24px; flex: none; border-radius: 9px;
-  background-image: linear-gradient(140deg, oklch(82% 0.13 183), oklch(52% 0.09 205));
-  box-shadow: 0 0 0 1px oklch(100% 0 0 / 0.08) inset;
+  width: 28px; height: 28px; flex: none;
+  background: url('/icon.png') center / contain no-repeat;
 }
 .topbar-divider { width: 1px; height: 20px; flex: none; background: var(--line); }
 .session-name {

@@ -500,7 +500,7 @@ test('a window fallback is counted for element input steps and announced by the 
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout,
-    /注意：3 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）。/);
+    /注意：3 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）。/);
   // A point step still fails the dry run and no fallback hint is claimed for it.
   const pointed = { ...flow, steps: [...flow.steps, {
     id: 'click-point', kind: 'click', scope, target: { kind: 'point', point: [5, 5] },

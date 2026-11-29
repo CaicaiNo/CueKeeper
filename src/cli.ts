@@ -507,7 +507,7 @@ async function main() {
         // steps could use one. It opens no window and changes no entry.
         const fallbacks = windowFallbackSteps(flow).length;
         const note = fallbacks
-          ? `\n注意：${fallbacks} 个窗口步骤在记录窗口不存在时会尝试退回该 App 的前台窗口（需目标唯一）。`
+          ? `\n注意：${fallbacks} 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）。`
           : '';
         // A blocked step is not a pass: the process still exits non-zero, so a
         // script never treats a flow with recorded coordinates as ready.

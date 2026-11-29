@@ -11,6 +11,7 @@ export interface WorkbenchAsset {
 export const workbenchAssets: readonly WorkbenchAsset[] = [
   { path: '/', file: 'index.html', type: 'text/html' },
   { path: '/style.css', file: 'style.css', type: 'text/css' },
+  { path: '/icon.png', file: 'icon.png', type: 'image/png' },
   { path: '/app.js', file: 'app.js', type: 'text/javascript' },
   { path: '/batch.js', file: 'batch.js', type: 'text/javascript' },
   { path: '/dom.js', file: 'dom.js', type: 'text/javascript' },
