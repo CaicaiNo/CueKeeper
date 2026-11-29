@@ -1536,8 +1536,7 @@ async function v2LiveDialog() {
       : '自动授权 · 尚未保存管理员密码；回放无法自动完成系统密码框。');
   const passwordBox = el('div', { className: 'stack-list' },
     field('管理员密码', password),
-    muted('只保存到登录钥匙串，不写入 flow、报告或本次回放参数。'));
-  passwordBox.hidden = credential?.configured === true;
+    muted('只保存到登录钥匙串，不写入 flow、报告或本次回放参数；已有密码时重新填写即可覆盖。'));
   const saveCredential = button('保存管理员密码', async () => {
     if (!password.value) {
       credentialStatus.textContent = '请先填写管理员密码';
@@ -1547,20 +1546,37 @@ async function v2LiveDialog() {
     try {
       const saved = await api('sudo/set', { password: password.value, confirm: true });
       password.value = '';
-      passwordBox.hidden = true;
       credential = { ...saved, configured: true };
       credentialStatus.textContent = `自动授权 · 已保存管理员密码（${saved.account}）`;
+      saveCredential.textContent = '更新管理员密码';
+      clearCredential.hidden = false;
     } catch (error) {
       credentialStatus.textContent = `保存失败：${error.message}`;
     } finally {
       saveCredential.disabled = false;
     }
   }, { style: 'small primary', icon: 'lock' });
+  const clearCredential = button('清除已保存密码', async () => {
+    clearCredential.disabled = true;
+    try {
+      await api('sudo/clear', { confirm: true });
+      credential = { ...(credential ?? {}), configured: false };
+      credentialStatus.textContent = '自动授权 · 尚未保存管理员密码；回放无法自动完成系统密码框。';
+      saveCredential.textContent = '保存管理员密码';
+      clearCredential.hidden = true;
+    } catch (error) {
+      credentialStatus.textContent = `清除失败：${error.message}`;
+    } finally {
+      clearCredential.disabled = false;
+    }
+  }, { style: 'small danger', icon: 'trash' });
+  clearCredential.hidden = credential?.configured !== true;
+  if (credential?.configured) saveCredential.textContent = '更新管理员密码';
   const autoCredential = secureCheckpoints.length ? el('div', { className: 'stack-list' },
     el('h3', {}, '自动授权'),
     credentialStatus,
     passwordBox,
-    passwordBox.hidden ? undefined : saveCredential) : undefined;
+    el('div', { className: 'actions' }, saveCredential, clearCredential)) : undefined;
   openDialog('实时回放全局录制流程', [
     muted(!live
       ? '当前有未保存的修改，请先保存工作流。'
