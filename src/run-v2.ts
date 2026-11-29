@@ -324,10 +324,10 @@ const readinessProofMaxTimeoutMs = 4000;
 const readinessSelectionTimeoutMs = 3000;
 /** A point fallback may wait for a sheet that the driver lists before it can read. */
 const pointSelectionTimeoutMs = 15_000;
-/** Oral: while the app answers ACTION_NOT_SUPPORTED, keep asking up to this cap. */
-const pointSelectionMaxTimeoutMs = 90_000;
+/** While the app answers ACTION_NOT_SUPPORTED, keep asking up to this cap. */
+const unreadableWindowMaxTimeoutMs = 90_000;
 /** Each unreadable answer buys this much more time, within the cap. */
-const pointSelectionRetryMs = 30_000;
+const unreadableWindowRetryMs = 30_000;
 
 /** Steps whose first event after a window switch waits for a ready target. */
 const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
@@ -970,8 +970,7 @@ class StepRunner {
     let selecting = true;
     const selectionStartedAt = performance.now();
     const selectionTimeoutMs = fallbackAll ? pointSelectionTimeoutMs : readinessSelectionTimeoutMs;
-    const selectionCapAt = selectionStartedAt +
-      (fallbackAll ? pointSelectionMaxTimeoutMs : selectionTimeoutMs);
+    const selectionCapAt = selectionStartedAt + unreadableWindowMaxTimeoutMs;
     let deadline = selectionStartedAt + selectionTimeoutMs;
     /** When the stability phase started, and the hard cap on all of it. */
     let proofStartedAt = 0;
@@ -1128,8 +1127,8 @@ class StepRunner {
           // answer "snapshot not supported" for several seconds after it is
           // listed. Give each unreadable round more time instead of turning the
           // first 15 seconds into a hard stop, but never wait past the cap.
-          if (selecting && fallbackAll && fault.reason === 'fallback_window_unreadable') {
-            const extended = Math.min(selectionCapAt, performance.now() + pointSelectionRetryMs);
+          if (selecting && fault.reason === 'fallback_window_unreadable') {
+            const extended = Math.min(selectionCapAt, performance.now() + unreadableWindowRetryMs);
             if (extended > deadline) {
               deadline = extended;
               arm(deadline);
