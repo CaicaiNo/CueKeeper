@@ -126,6 +126,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 - **触发**：`window` scope 的首次绑定找不到记录标题，且步骤属于 `click` / `scroll` / `type` / `paste` / `drag` 并带可寻址元素目标。坐标点击走单独的 point 分支；`key` / `wait` / `assert` / `hover` / `focusAfter` / `manual_checkpoint` 不触发。
 - **三层候选**：① App 只剩一扇窗口（`only_window`）；② 非最小化且前台 `isFocused` 的窗口恰好一扇（`focused`）；③ 非最小化窗口恰好一扇（`sole_normal`）。三层都必须先证明该步目标；没有候选、多于一扇，或步骤没有可证明的元素目标（`key` 等）都停，不按标题相似度、不跨 App、不聚焦。坐标点击按焦点优先扫描同 App 可见窗口，要求点落在可点击控件上；多个命中且无焦点报 `AMBIGUOUS_TARGET`，全不命中报 `WINDOW_NOT_FOUND`。回退路径的准备只读，Finder 单窗口也不会先按侧栏。
 - **唯一性证明**：候选窗口只读一次树（`snapshotWindow`），按该步自己的规则证明目标唯一；`drag` 两端都唯一，右键证明实际会按下的目标（只接受属于录制容器、或属于本步目标的选中行/上一次点击）；就绪读取必须始终保持绑定前的目标，不能稳定到另一行；回退快照的实测读取耗时计入预算。`secure` → `UNSAFE_TARGET`；0 命中 → `WINDOW_NOT_FOUND` / `fallback_target_absent`；多命中 → `AMBIGUOUS_TARGET` / `fallback_target_ambiguous`；坐标 → `fallback_point_target`；无可证元素目标 → `fallback_unprovable_step`。`fallback_target_absent` 在就绪屏障内也立即停止，不重读成 `TARGET_NOT_READY`；已回退绑定消失保留 `WINDOW_CHANGED`。证明的树直接用于派发；`confirmForeground` 在证明之后，候选已是前台时不发 `focus-window`。
+- **稳定身份**：主按钮换标签时按 AX `identifier` 匹配，不按可见文字；工作台的拾取/编辑保留 `identifier`。
 - **页面切换**：目标连续两次从窗口树里消失时，放掉该 `windowKey` 的缓存绑定，重新读取窗口清单，并只在新窗口重新证明目标；缺目标最多等 10 秒。
 - **坐标点击**：`point` 目标在记录标题不存在时按焦点优先扫描同 App 可见窗口，选该点落在可点击控件上的窗口；多个命中且无焦点报 `AMBIGUOUS_TARGET`，文本区、容器、空白全部不命中报 `WINDOW_NOT_FOUND`，不按坐标硬点。窗口刚出现、快照暂时返回 `ACTION_NOT_SUPPORTED` 时每轮再等 30 秒，最多 90 秒。
 - **一次性**：同一 `windowKey` 只回退一次；回退绑定再消失时 `WINDOW_CHANGED`，不再换第二次。flow、hash、版本号都不改。

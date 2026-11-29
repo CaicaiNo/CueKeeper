@@ -661,6 +661,26 @@ test('the v2 editor picks a target from the scoped window snapshot', async t => 
   assert.match(unknown.error, /No step missing-step/);
 });
 
+test('an edit keeps a picked target\'s stable accessibility identifier', async t => {
+  const { root, directory } = await fixture(t);
+  const { post } = await server(t, { root, pickWindow: () => { throw new Error('not used'); } });
+  const session = await post('import', { directory });
+  const updated = await edit(post, session, {
+    kind: 'update', id: 'type-address',
+    patch: {
+      target: {
+        kind: 'element', role: 'textfield', name: '地址与搜索',
+        identifier: 'address-field',
+        path: ['window', 'textfield'],
+      },
+    },
+  });
+  assert.deepEqual(stepOf(updated.flow, 'type-address').target, {
+    kind: 'element', role: 'textfield', name: '地址与搜索',
+    identifier: 'address-field', path: ['window', 'textfield'],
+  });
+});
+
 test('a pick reads the focused window when the recorded title was retitled', async t => {
   const { root, directory } = await fixture(t);
   const desktop = fakeDesktop([
