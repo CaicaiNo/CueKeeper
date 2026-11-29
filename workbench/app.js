@@ -1276,11 +1276,11 @@ function renderV2() {
       style: 'small', icon: 'copy', iconOnly: true, title: '复制步骤',
       disabled: busy || !V2_COPYABLE_KINDS.has(step.kind),
     }),
-    button('删除', () => step.kind === 'gap' ? v2GapDialog(step) : v2Delete(step.id), {
+    button('删除', () => step.kind === 'gap' ? v2DeleteGapDialog(step) : v2Delete(step.id), {
       style: 'small danger', icon: 'trash', iconOnly: true, disabled: busy,
       // A gap is the one step whose deletion drops input evidence, so its row
-      // delete opens the same confirmation dialog instead of deleting silently.
-      title: step.kind === 'gap' ? '删除缺口需先确认' : '删除步骤',
+      // delete asks for one explicit confirmation instead of deleting silently.
+      title: step.kind === 'gap' ? '删除缺口' : '删除步骤',
     }));
 
   const rows = visible.map(step => {
@@ -2384,6 +2384,38 @@ function v2CheckpointDialog(step) {
     ], 'meta-grid'),
     muted('密码不进入 flow，也不由工作台读取；回放时由操作者在目标界面完成授权。'),
   ]);
+}
+
+/**
+ * The row's trash can on a gap asks only to remove it. The conversion dialog
+ * stays on the explicit "处理缺口" button; mixing both made Delete look like it
+ * had opened the wrong panel.
+ */
+function v2DeleteGapDialog(step) {
+  const onlyStep = v2Steps().length <= 1;
+  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  let gapDialog;
+  const remove = button('确认没有需要重放的操作并移除', () => void removeGap(), {
+    style: 'small danger', icon: 'trash', disabled: true,
+  });
+  const syncRemove = pending => {
+    remove.disabled = pending || onlyStep || !confirmed.checked;
+  };
+  confirmed.onchange = () => syncRemove(gapDialog?.busy() ?? false);
+  const removeGap = async () => {
+    if (!confirmed.checked || onlyStep) return;
+    if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
+    gapDialog.close();
+    status(`已移除缺口 ${step.id}；可用「撤销」恢复，差异里会记下这次删除。`, 'success');
+  };
+  gapDialog = openDialog(withStepId(`删除缺口 · ${step.code}`, step), [
+    muted(gapReason(step.code)),
+    muted('删除会丢弃这段缺口证据；只有确认期间没有需要重放的操作时才移除。'),
+    onlyStep
+      ? muted('这是流程里唯一的一步：先插入别的步骤，才能移除最后一个缺口。')
+      : el('label', { className: 'check-row' }, confirmed, '我确认这段缺口期间没有需要重放的操作'),
+    remove,
+  ], undefined, undefined, { onBusyChange: syncRemove });
 }
 
 function v2GapDialog(step) {

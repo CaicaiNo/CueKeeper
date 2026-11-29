@@ -128,7 +128,7 @@ test('a gap row names its real code and says what happened, and only a confirmed
   await t.test('the row delete opens the gap dialog instead of deleting silently', async () => {
     const s2 = await sessionId();
     const trash = rowFor(document, 's2').querySelectorAll('button')
-      .find(node => node.getAttribute('title') === '删除缺口需先确认');
+      .find(node => node.getAttribute('title') === '删除缺口');
     assert.ok(trash, 'a gap row keeps a delete entry');
     trash.click();
     assert.equal(dialog(document).open, true, 'the delete entry opens the confirmation dialog');
