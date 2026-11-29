@@ -1822,6 +1822,7 @@ function pickedTargetPatch(locator) {
   return {
     ...locator,
     ...(locator.name === undefined ? { name: null } : {}),
+    ...(locator.identifier === undefined ? { identifier: null } : {}),
     ...(locator.path === undefined ? { path: null } : {}),
     ...(locator.index === undefined ? { index: null } : {}),
   };
@@ -2726,7 +2727,15 @@ async function v2PickDialog(step, onPicked, { commit = true } = {}) {
     // `commit: false` hands the pick back to an editor that submits it with its
     // own fields (the hover dialog); every other editor writes it right away,
     // and its form mirrors the pick so applying it cannot restore the old target.
-    if (commit) await v2Edit({ kind: 'update', id: step.id, patch: { target: candidate.locator } });
+    if (commit) {
+      // A pick is a wholesale replacement. If the picked control has no stable
+      // identifier, clear any identifier the old target carried instead of
+      // silently merging it back in.
+      const target = candidate.locator.identifier === undefined
+        ? { ...candidate.locator, identifier: null }
+        : candidate.locator;
+      await v2Edit({ kind: 'update', id: step.id, patch: { target } });
+    }
     onPicked?.(candidate.locator, candidate);
   });
 }

@@ -14,5 +14,5 @@ swiftc -O -parse-as-library native/recorder.swift native/capture-output.swift \
   native/recording-hotkeys.swift native/recording-pointer.swift native/pointer-identity.swift \
   native/focus-evidence.swift \
   native/recording-clock.swift \
-  native/driver/Accessibility.swift native/driver/Input.swift native/driver/main.swift \
+  native/driver/Accessibility.swift native/driver/Input.swift native/driver/Driver.swift \
   -o dist/cuekeeper-capture

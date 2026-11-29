@@ -154,7 +154,7 @@ dist/cuekeeper-capture --driver（与录制器同一个二进制）
 
 ### M0：协议与只读清单
 
-- [x] `native/driver/main.swift`：持久 JSON 循环；
+- [x] `native/driver/Driver.swift`：持久 JSON 循环；
 - [x] `version` / `list-windows` / `list-apps` / `list-displays`；
 - [x] `scripts/build-driver.sh`；
 - [x] `src/driver-client.ts` 常驻客户端（version / 窗口 / 应用 / 显示器 / snapshot 包装）；
@@ -244,7 +244,7 @@ M1 代码在 `native/driver/Accessibility.swift`、`native/driver/Input.swift` �
 
 先做 M0，不改引擎默认路径：
 
-1. 落地 `native/driver/main.swift` 与 `scripts/build-driver.sh`；
+1. 落地 `native/driver/Driver.swift` 与 `scripts/build-driver.sh`；
 2. 用 `CUEKEEPER_DRIVER` 指向新二进制，只启用 `version` / `list-windows` / `list-apps` / `list-displays`；
 3. 对比现有驱动输出和耗时；
 4. 确认常驻进程和 AX 超时模型后，再进入 `snapshot`（M1）。

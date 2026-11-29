@@ -5,7 +5,7 @@
 ```mermaid
 flowchart LR
   Native["macOS 只读事件监听"] --> Record["录制编译"]
-  Desktop["agent-desktop 1.3.1"] --> Record
+  Desktop["cuekeeper-capture --driver (Swift)"] --> Record
   Record --> Flow["flow v1"]
   Manual["手写流程"] --> Flow
   Flow --> Run["定位、前置条件、回放"]
@@ -14,7 +14,7 @@ flowchart LR
   Report --> Zip["离线报告 ZIP"]
 ```
 
-- `native/recorder.swift` 用 CGEventTap 在显式时限内监听鼠标和键盘。它先检查输入监控权限，只在指定应用位于前台时读取事件。可访问性树全部由 agent-desktop 读取。
+- `native/recorder.swift` 用 CGEventTap 在显式时限内监听鼠标和键盘。它先检查输入监控权限，只在指定应用位于前台时读取事件。可访问性树全部由 `cuekeeper-capture --driver` 读取。
 - `native/recorder.swift` 只采集前台目标应用的键盘输入。鼠标点击按目标窗口命中判断，包含用来激活目标的首击。独立的键盘过滤器消费暂停和停止的组合键，普通按键原样传递。切换应用、暂停和点击 HUD 会结束当前文字段。两个 tap 预热且确认启用，窗口服务器确认主屏 HUD 后，录制才开始，停止时面板随之关闭。
 - `src/auto-target.ts` 实现一键录制：倒计时结束后从驱动 `list-windows` 取 `is_focused` 的前台窗口，用窗口属主 PID 在 `list-apps` 里匹配 `bundle_id`，得到与显式参数同形的 `{app, window}` 目标。没有前台窗口报 `WINDOW_NOT_FOUND`，无法确认窗口所属应用的 bundle ID 报 `APP_NOT_FOUND`；倒计时结束时仍停在 Terminal/iTerm 就录制它，不做特殊猜测。`--app`/`--window`/`--out` 显式给出时完全跳过探测与倒计时，仍按精确标题录制。未给 `--out` 时写入 `~/.cuekeeper/recordings/recording-<UTC 时间戳>.flow.json`，重名加 `-2` 后缀，不覆盖已有录制；工作台可直接打开该目录里最新的 `recording-*.flow.json`。
 - `src/record.ts` 在录制开始时按精确窗口标题解析目标窗口（同 `pick`），再从该窗口 ID 读取首帧快照；标题不存在时直接返回 `WINDOW_NOT_FOUND`，不会因为应用的前台窗口是另一扇窗口而报 `WINDOW_MISMATCH`。之后为点击及文字段首取快照。点击取包含事件坐标且层级最深的可操作节点，同层优先选面积更小的节点。文字根据焦点控件和时间间隙合并。受保护控件、无法及时观测的输入和不支持的操作会被跳过。权限丢失时停止采集。已捕获步骤按 v1 schema 写入，跳过与中断的原因由 CLI 返回。
@@ -29,7 +29,7 @@ flowchart LR
 - `src/workbench-record.ts` 负责网页工作台的全局录制：`POST /api/record/start` 用 `record --global --out` 起一个子进程，`GET /api/record/status` 汇报阶段（准备启动 / 倒计时 / 准备中 / 录制中）、计时和错误，`POST /api/record/stop` 发 SIGINT 等它写出 flow（超时 10 秒后 SIGKILL），再把该文件交给 `loadSession` 导入时间线。计时零点是录制器 `ready` 回报的 `readyAt`（`native/recorder.swift` 在开始采集那一刻取时间），不是子进程启动时刻；倒计时也只能以 CLI 报的真实结束时刻为准（CLI 的预检与输入源切换在它自己的倒计时之前），所以收到 CLI 的倒计时报告前显示「准备启动…」，倒计时结束到真正采集之间的空档计时区留空（不显示「准备中」、不显示「录制中 00:00」），两者都不计入录制时长；原生 HUD 也同样只在 `ready` 那一刻才出现（`native/recorder.swift` 的 `prepare` 不显示指示器，`begin` 才 `show()` 并当场校验可见性）。这些事实由 CLI 经继承的 3 号文件描述符（`--progress-fd`）转交，stdout 仍然只有一条结果 JSON；页面按阶段调整轮询间隔（准备中 200 ms、倒计时结束前后按剩余时间），避免 350 ms 的准备窗口落在两次整秒轮询之间。一个工作台同时只允许一个录制；子进程自行退出或崩溃时状态立即变为失败，不会假装仍在录制。停止超时被强杀时 CLI 还没有写出文件，结果会明确报告没有可导入的 flow。
 - `src/report.ts` 校对流程摘要与动作顺序，再打包 `index.html`、`report.json`、`flow.json`、`manifest.json` 和可选的 `assets/`。清单记录每个归档内容文件的长度、SHA-256 以及资产与步骤的对应关系。`src/viewer.ts` 生成预渲染的静态查看器，时间线、失败展开、断言、日志和断流预览都在本地完成，不依赖网络。
 - `src/mcp-tools.ts` 是外部 AI 的受限工具层：只读列出 App/窗口、读取窗口 AX 候选、读写 `~/.cuekeeper` 下的 flow、创建/校验/dry-run；不提供点击、输入、shell 或回放。`src/mcp-bridge.ts` 是外部客户端启动的 stdio 桥，只把工具调用转发给 App 的 `/mcp` 端点；端点用每次启动生成的 token 保护，桌面读取仍在 `CueKeeper.app` 进程内完成，TCC 归属不变。详见 [MCP 接入](mcp.md)。
-- `src/doctor.ts` 提供只读环境自检与录制前预检：Node 版本、`dist/` 与 `workbench/` 文件、agent-desktop 1.3.1、录制器可执行性和辅助功能/输入监控状态。权限状态由录制器的 `--permissions` 预检返回，不触发系统弹框；`record` 在启动 agent-desktop 前调用同一套检查。`src/version.ts` 从 `build-info.json`（发布包）或 `package.json`（源码）读取版本。
+- `src/doctor.ts` 提供只读环境自检与录制前预检：Node 版本、`dist/` 与 `workbench/` 文件、统一 helper 的驱动版本、录制器可执行性和辅助功能/输入监控状态。权限状态由录制器的 `--permissions` 预检返回，不触发系统弹框；`record` 在启动 helper 前调用同一套检查。`src/version.ts` 从 `build-info.json`（发布包）或 `package.json`（源码）读取版本。
 - 分发产物由 `scripts/package.mjs` 组装：内置 Node 运行时、`dist/`、`workbench/`、预编译录制器和运行时依赖闭包，并生成两级校验和。细节见 [打包与分发](packaging.md)。
 
 接口以 v1 契约为准。录制和回放绑定一个标题精确匹配的应用窗口；macOS 回放可在 setup 中按需启动应用或打开窗口。录制支持左键（单击/双击/三击）、右键、滚轮、拖拽、悬停、ASCII 与 IME 提交的 Unicode 连续输入、剪贴板粘贴（显式开启）和常用快捷键。滚轮以 CGEvent 行增量记录，正 `deltaY` 记为向上；这一符号约定与驱动 `mouse-wheel --dy` 一致，但真机顺滑度与惯性仍列入实机验证。拖拽只回放左键直线路径与总时长，不承诺复刻路径曲率、spring-loaded 文件夹、拖拽自动滚动或跨应用拖放。悬停只回放指针移动与停留，不保证 tooltip / 菜单瞬时出现。剪贴板只固化纯文本且默认关闭，IME 只保留提交结果、不重放组合过程。多窗口及系统对话框将在相应支持进入里程碑后验收。坐标以当前屏幕的逻辑点表示，回放会检查落点和窗口焦点，依然需要真实显示布局与无遮挡的测试窗口。保护字段判断依赖操作系统与控件提供的安全状态，测试流程请使用专用测试数据。
@@ -75,6 +75,6 @@ v2 flow 的 `window` scope 用 `windowKey + windowTitle` 绑定：第一次绑�
 | M2 · 录制与工作台 | 应用筛选、时间线、元素拾取、行为复用与前置条件编辑。用一条录制会话完成整理、撤销和回放 |
 | M3 · Windows 兼容与报告上传 | Windows 原生采集桥、同一 v1 流程格式、报告查看及可选幂等上传。本机保留上传失败的 ZIP |
 
-`design/` 保存六份既有原型，供 M2 复用。执行协议以 [agent-desktop v1.3.1](https://github.com/vercel-labs/agent-desktop/tree/v1.3.1) 为准。
+`design/` 保存六份既有原型，供 M2 复用。桌面协议由内建的 `cuekeeper-capture --driver` 实现；旧的 agent-desktop 适配器仅作为测试/调试的显式后备。
 
 M3 的 Windows 可行性、与 macOS 的差异、驱动接口改动清单和实机待确认项见 [Windows 适配](windows.md)；首版做到哪一步、文件级实施拆分与稳定标题编辑器验收清单见 [Windows 首版（W1）范围决策](windows-scope.md)。

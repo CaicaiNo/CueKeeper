@@ -69,8 +69,28 @@ class SwiftDesktop implements Desktop {
     return typeof data.value === 'string' ? data.value : undefined;
   }
 
-  async ensure(_action: Ensure, _timeoutMs: number, _windowId?: string): Promise<string | undefined> {
-    return unsupported('ensure/launch');
+  async ensure(action: Ensure, timeoutMs: number, _windowId?: string): Promise<string | undefined> {
+    const deadline = performance.now() + timeoutMs;
+    if (action.kind === 'app_running') {
+      const apps = await this.client.listApps();
+      if (apps.some(app => app.bundleId === action.app)) return;
+      await this.client.request('launch', { app: action.app, activate: false }, timeoutMs);
+      return;
+    }
+    await this.client.request('launch', { app: action.app, activate: true }, timeoutMs).catch(() => undefined);
+    while (performance.now() < deadline) {
+      const matches = (await this.client.listWindows(action.app))
+        .filter(window => window.title === action.window);
+      if (matches.length === 1) {
+        await this.client.request('focus-window', { windowId: matches[0].id });
+        return matches[0].id;
+      }
+      if (matches.length > 1) {
+        throw new Fault('AMBIGUOUS_TARGET', 'More than one window matches the repair target');
+      }
+      await sleep(100);
+    }
+    throw new Fault('WINDOW_NOT_FOUND', 'The requested window could not be confirmed before the repair deadline');
   }
 
   async click(ref: string, options: ClickOptions = {}): Promise<Delivery | undefined> {
@@ -226,8 +246,10 @@ class SwiftDesktop implements Desktop {
     }));
   }
 
-  async typeFocused(_text: string, _app?: string, _options?: { selectAll?: boolean }): Promise<void> {
-    return unsupported('typeFocused');
+  async typeFocused(text: string, app?: string, options: { selectAll?: boolean } = {}): Promise<void> {
+    if (app) await this.client.request('launch', { app, activate: true });
+    if (options.selectAll) await this.client.request('press', { combo: 'meta+a' });
+    await this.client.request('type-focused', { text });
   }
 
   async typeSecureFocused(_text: string): Promise<void> {

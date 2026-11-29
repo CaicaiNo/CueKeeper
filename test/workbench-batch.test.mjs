@@ -152,7 +152,7 @@ test('a batch lists saved items, runs them serially for every round and reports 
   assert.equal(summary.items.length, 2);
   assert.ok(summary.items.every(item => item.runs.length === 2));
   assert.equal(summary.firstFailure.item, '退款流程');
-  assert.match(summary.host.driver, /^agent-desktop /);
+  assert.match(summary.host.driver, /^cuekeeper-capture --driver /);
   assert.match(summary.items[0].reproduce, /^cuekeeper run /);
   const summaryRefund = summary.items.find(item => item.name === '退款流程');
   assert.equal(summaryRefund.runs[0].failure.category, 'assertion');

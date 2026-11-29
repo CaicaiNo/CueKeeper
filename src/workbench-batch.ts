@@ -11,7 +11,7 @@ import { object } from './locator.js';
 import { parseTestItem } from './test-item.js';
 import { plan } from './flow.js';
 import { effectiveRootMode, reachableShells, shellPrivilege } from './shell.js';
-import { agentDesktopVersion } from './desktop.js';
+import { swiftDriverVersion } from './driver-client.js';
 import { startReplayIndicator } from './indicator.js';
 import type { ReplayIndicator } from './indicator.js';
 import { buildInfo } from './version.js';
@@ -383,7 +383,7 @@ export class BatchRunner {
     release: release(),
     node: process.version,
     cuekeeper: buildInfo().version,
-    driver: `agent-desktop ${agentDesktopVersion}`,
+    driver: `cuekeeper-capture --driver ${swiftDriverVersion}`,
   };
 
   constructor(private options: {

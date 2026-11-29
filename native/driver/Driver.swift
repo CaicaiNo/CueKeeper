@@ -358,11 +358,42 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
         return try Input.drag(from: CGPoint(x: fromX, y: fromY), to: CGPoint(x: toX, y: toY),
                              durationMs: integer(args["durationMs"]) ?? 500,
                              button: string(args["button"]) ?? "left")
-    case "snapshot-surface", "clipboard-get", "clipboard-set", "screenshot", "launch":
+    case "launch":
+        guard let app = string(args["app"]), !app.isEmpty else {
+            throw DriverError("BAD_REQUEST", "launch needs an app bundle id")
+        }
+        return try launchApplication(app, activate: (args["activate"] as? Bool) ?? true)
+    case "type-focused":
+        guard let text = string(args["text"]) else {
+            throw DriverError("BAD_REQUEST", "type-focused needs text")
+        }
+        return try Input.type(text)
+    case "snapshot-surface", "clipboard-get", "clipboard-set", "screenshot":
         throw DriverError("UNSUPPORTED", "\(command) is not implemented in this driver slice")
     default:
         throw DriverError("UNKNOWN_COMMAND", "unknown driver command \(command)")
     }
+}
+
+func launchApplication(_ bundleId: String, activate: Bool) throws -> [String: Any] {
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+        throw DriverError("APP_NOT_FOUND", "no installed application has bundle id \(bundleId)")
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = activate
+    let semaphore = DispatchSemaphore(value: 0)
+    var launchError: Error?
+    NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+        launchError = error
+        semaphore.signal()
+    }
+    if semaphore.wait(timeout: .now() + 5) == .timedOut {
+        throw DriverError("LAUNCH_TIMEOUT", "launching \(bundleId) did not finish")
+    }
+    if let launchError {
+        throw DriverError("ACTION_FAILED", "launching \(bundleId) failed: \(launchError.localizedDescription)")
+    }
+    return ["launched": bundleId]
 }
 
 struct DriverError: Error {

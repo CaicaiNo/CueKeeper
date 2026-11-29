@@ -5,7 +5,7 @@ import { pickCandidates } from './pick.js';
 import type { PickCandidate } from './pick.js';
 
 // The workbench re-picks a v2 step's target from the live window that its scope
-// names. The read is the same `agent-desktop snapshot --window-id` the CLI pick
+// names. The read is the same live window snapshot the CLI pick
 // uses, but the scope is a v2 window key instead of a flow-level target. No
 // input is delivered and no window is focused or captured by this module.
 

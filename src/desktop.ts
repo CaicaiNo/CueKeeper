@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -374,6 +376,31 @@ function commandRunner(env: NodeJS.ProcessEnv, signal: AbortSignal) {
 }
 
 export async function withDesktop<T>(
+  options: { headed: boolean; signal: AbortSignal; workRoot?: string },
+  work: (desktop: Desktop) => Promise<T>,
+): Promise<T> {
+  // The product path is the bundled Swift driver. The legacy agent-desktop
+  // adapter remains only as an explicit test/debug fixture: tests set
+  // CUEKEEPER_AGENT_DESKTOP to a stub and must keep their call-shape coverage.
+  if (!process.env.CUEKEEPER_AGENT_DESKTOP?.trim()) {
+    const { openSwiftDesktop } = await import('./desktop-swift.js');
+    const binary = process.env.CUEKEEPER_DRIVER?.trim() ||
+      fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
+    if (!existsSync(binary)) {
+      throw new Fault('DESKTOP_DEPENDENCY',
+        'The CueKeeper Swift driver is missing; build the recorder or reinstall the app', true);
+    }
+    const opened = await openSwiftDesktop({ binary, args: ['--driver'], signal: options.signal, headed: options.headed });
+    try {
+      return await work(opened.desktop);
+    } finally {
+      opened.close();
+    }
+  }
+  return withAgentDesktop(options, work);
+}
+
+async function withAgentDesktop<T>(
   options: { headed: boolean; signal: AbortSignal; workRoot?: string },
   work: (desktop: Desktop) => Promise<T>,
 ): Promise<T> {

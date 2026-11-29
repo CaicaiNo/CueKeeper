@@ -45,13 +45,13 @@ npm run quickstart
 3. 运行 `doctor` 检查环境；
 4. 启动工作台并打开浏览器 `http://127.0.0.1:17899`。
 
-首次打开工作台会自动显示 4 步使用引导（授权录制器 → 录制 → 检查流程 → 回放报告）；之后可从顶部「使用引导」重新打开。引导里的“重新检查环境”会实时读取录制器、辅助功能、输入监控和 agent-desktop 状态。
+首次打开工作台会自动显示 4 步使用引导（授权录制器 → 录制 → 检查流程 → 回放报告）；之后可从顶部「使用引导」重新打开。引导里的“重新检查环境”会实时读取录制器、辅助功能、输入监控和内置 Swift 桌面驱动状态。
 
-`doctor` 会检查三件事，缺任何一项都会给出系统设置入口：
+`doctor` 会检查这些项，缺任何一项都会给出系统设置入口：
 
 - 辅助功能权限（录制/回放需要）；
 - 输入监控权限（全局键盘事件）；
-- `agent-desktop` 1.3.1（版本锁定）。
+- 内置 Swift 桌面驱动（随 `cuekeeper-capture --driver` 打包，无需另外安装）。
 
 授权后重新执行 `npm run quickstart` 即可。
 
@@ -88,11 +88,11 @@ mkdir -p ~/Applications
 tar -xzf cuekeeper-<version>-macos-<arch>.tar.gz -C ~/Applications
 export PATH="$HOME/Applications/cuekeeper-<version>-macos-<arch>/bin:$PATH"
 
-# 3. 自检：Node 运行时、文件完整性、agent-desktop、录制器与权限
+# 3. 自检：Node 运行时、文件完整性、统一录制/驱动 helper 与权限
 cuekeeper doctor
 ```
 
-`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。缺 `agent-desktop` 时按提示安装 1.3.1——Cuekeeper 锁定该版本，其他版本会拒绝执行。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
+`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。桌面驱动已经编进 `cuekeeper-capture`，不再需要安装 `agent-desktop`。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
 
 首次打开未签名产物时 macOS 会拦截。发布包没有 Developer ID 签名，也没有公证：右击产物 → 打开，或在「系统设置 → 隐私与安全性」中选择「仍要打开」；也可以在终端移除隔离属性后重试：
 
@@ -217,7 +217,7 @@ node dist/cli.js workbench /path/to/run-directory
 | `report.json` | 校验与 flow 配对，显示回放或离线运行时间 |
 | `actions.json` | 提供录制时间、应用、窗口和缩略图索引 |
 | `lifecycle.json` | 提供下载、安装、卸载事件，用于提出待确认的 `wait` 候选；`record --global` 会在有事件时自动写 |
-| `snapshot.json` | 提供同一目标窗口的 agent-desktop 2.6 快照，支持重新拾取和离线运行 |
+| `snapshot.json` | 提供同一目标窗口的 2.6 兼容快照，支持重新拾取和离线运行 |
 
 `actions.json` 使用 `{"version":1,"flowId":"…","durationMs":1800,"actions":[{"id":"step-1","atMs":240,"durationMs":35,"thumbnail":"images/step-1.png"}]}`。动作 ID 使用流程的展开 ID。可选的 `app` 和 `window` 默认取自 flow。旧录制缺少时间或图片时，工作台会显示现有的数据。v1 测试项仍绑定一个目标窗口，其他应用或窗口的动作可筛选和复盘。
 
@@ -327,7 +327,7 @@ flow 里写作 `{{url}}`。变量名以字母开头，只含字母、数字与�
 
 | 命令 | 用途 |
 | --- | --- |
-| `doctor [--json]` | 只读自检：Node 运行时、文件完整性、agent-desktop 版本、录制器与辅助功能/输入监控权限；末行为下一步 |
+| `doctor [--json]` | 只读自检：Node 运行时、文件完整性、统一录制/驱动 helper 与辅助功能/输入监控权限；末行为下一步 |
 | `--version` | 打印版本，发布包还带构建提交 |
 | `flow validate <flow.json\|test.json>` | 检查 v1 结构、ID、行为引用和参数绑定；v2 则校验每步 scope、windowKey 绑定、appPaths/inputs/intent 引用，含缺口时拒绝 |
 | `record [--app <bundle-id>] [--window <精确标题>] [--out <flow.json>] [--app-path <路径>] [--countdown 3]` | 默认倒计时后录制当前前台窗口，流程写入 `~/.cuekeeper/recordings`；显式参数优先。显示计时 HUD，支持 `--no-indicator`、`--sound` 与显式开启剪贴板文本的 `--clipboard` |

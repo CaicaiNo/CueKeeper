@@ -4,6 +4,9 @@ import { Fault, object, parseSnapshot } from './locator.js';
 import type { Snapshot } from './locator.js';
 import type { DisplayInfo, RunningApp, WindowInfo } from './desktop.js';
 
+export const swiftDriverVersion = '0.1.0';
+export const swiftDriverProtocol = 1;
+
 /**
  * A persistent connection to `cuekeeper-driver`. One process serves the whole
  * run; every call is one JSON line with its own deadline, so a slow AX read
@@ -51,8 +54,10 @@ export class SwiftDriverClient {
     if (this.signal?.aborted) abort();
     else this.signal?.addEventListener('abort', abort, { once: true });
     const version = object(await this.request('version', {}, timeoutMs));
-    if (version.version !== '0.1.0') {
-      throw new Fault('DESKTOP_VERSION', `Unexpected Swift driver version ${String(version.version)}`, true);
+    if (version.version !== swiftDriverVersion || version.protocol !== swiftDriverProtocol) {
+      throw new Fault('DESKTOP_VERSION',
+        `Expected Swift driver ${swiftDriverVersion} protocol ${swiftDriverProtocol}, ` +
+        `found ${String(version.version)} protocol ${String(version.protocol)}`, true);
     }
   }
 

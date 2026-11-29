@@ -1816,6 +1816,10 @@ struct RecorderCommand {
             runDriver()
             return
         }
+        if args.count == 2, args[1] == "--driver-version" {
+            print("{\"version\":\"\(driverVersion)\",\"protocol\":\(protocolVersion)}")
+            exit(0)
+        }
         // Ask macOS for both grants from inside the bundled recorder. The
         // app triggers this so the operator never has to find the helper in
         // Finder; the TCC prompt names the process that actually needs it.

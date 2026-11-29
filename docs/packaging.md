@@ -6,7 +6,7 @@ M2 的分发目标是：没装 Node、npm 的测试同学拿到一个目录包�
 
 - 只做 **未签名 / ad-hoc** 的 macOS 目录包。本机没有 Developer ID 签名身份，Gatekeeper 首次打开方式写在安装说明里。
 - 不做自动更新服务；升级是覆盖安装。
-- 不打包 `agent-desktop`，只检测版本并提示安装。它是外部二进制，Cuekeeper 锁定 **1.3.1**，版本不符会拒绝执行。
+- 不依赖外部 `agent-desktop`：桌面驱动编进 `lib/dist/cuekeeper-capture`，用 `--driver` 模式启动。
 - 不改业务逻辑与 schema；打包只改变产物的物理布局和入口。
 
 ## 产物形态
@@ -93,10 +93,10 @@ cuekeeper doctor
 | --- | --- | --- |
 | Node 运行时 | 随包：`runtime/node` | 目标用户没有 Node；固定运行时避免版本漂移 |
 | `@sinclair/typebox`、`fflate` | 随包：`lib/node_modules` | 运行时必需，按依赖闭包复制，不放入 devDependencies |
-| `agent-desktop` | 不随包，`doctor` 检测 1.3.1 | 外部二进制、独立分发；版本由 Cuekeeper 严格锁定，混入旧版会破坏回放契约 |
+| Swift 桌面驱动 | 编进 `lib/dist/cuekeeper-capture` | 和录制器共用签名/TCC，常驻 JSON 协议，不再需要外部 agent-desktop |
 | Swift 录制器 | 构建时编译并随包 | 目标用户没有 Xcode / `swiftc` |
 
-需要覆盖路径做排查时可用环境变量：`CUEKEEPER_AGENT_DESKTOP` 指向 agent-desktop 可执行文件，`CUEKEEPER_RECORDER` 指向录制器。两者都只影响本进程，不写配置。
+需要覆盖路径做排查时可用环境变量：`CUEKEEPER_RECORDER` 指向统一 helper。`CUEKEEPER_AGENT_DESKTOP` 只保留给测试/调试的旧适配器，不是正式路径。两者都只影响本进程，不写配置。
 
 ## 权限、签名与首次引导
 
@@ -118,7 +118,7 @@ cuekeeper doctor
 | `platform` | 必须 macOS；其他平台后续检查标为 skip |
 | `runtime` | Node 主版本 ≥ 22 |
 | `files` | `dist/cli.js` 与 6 个 workbench 文件存在且非空 |
-| `agent-desktop` | 能执行 `version`，版本等于 1.3.1 |
+| `driver` | `cuekeeper-capture --driver-version` 报 0.1.0 / protocol 1 |
 | `recorder` | 录制器存在且可执行 |
 | `accessibility` | 录制器预检辅助功能 |
 | `input monitoring` | 录制器预检输入监控 |
@@ -134,7 +134,7 @@ install root: /Applications/cuekeeper-0.1.0-macos-arm64/lib/
 [ok  ] platform         macOS 27.0.0 (darwin, arm64)
 [ok  ] runtime          node 25.2.1 (>= 22 required)
 [ok  ] files            dist/cli.js and 6 workbench files under /Applications/…/lib/
-[ok  ] agent-desktop    1.3.1 (agent-desktop)
+[ok  ] driver           cuekeeper-capture --driver 0.1.0
 [ok  ] recorder         /Applications/…/lib/dist/cuekeeper-capture
 [ok  ] accessibility    granted for the recorder
 [ok  ] input monitoring granted for the recorder
@@ -142,7 +142,7 @@ install root: /Applications/cuekeeper-0.1.0-macos-arm64/lib/
 Result: ready
 ```
 
-`record` 在调用 agent-desktop 之前跑同一套录制器预检。录制器缺失、不可执行或权限未授予时以退出码 `2` 结束，错误码分别是 `RECORDER_MISSING`、`RECORDER_UNUSABLE`、`PERMISSIONS_REQUIRED`，并附系统设置入口；不会出现“先启动录制、再弹出权限框”的中间态。预检无法判定权限（例如录制器输出异常）时继续录制，由录制器自身报错，保持原有错误路径。
+`record` 在启动统一 helper 之前跑同一套录制器预检。录制器缺失、不可执行或权限未授予时以退出码 `2` 结束，错误码分别是 `RECORDER_MISSING`、`RECORDER_UNUSABLE`、`PERMISSIONS_REQUIRED`，并附系统设置入口；不会出现“先启动录制、再弹出权限框”的中间态。预检无法判定权限（例如录制器输出异常）时继续录制，由录制器自身报错，保持原有错误路径。
 
 ## macOS App 外壳（CueKeeper.app）
 
@@ -164,7 +164,7 @@ npm run app:package
 - 日志：`~/Library/Logs/com.cuekeeper.app/workbench.log`；菜单「视图 → 打开日志目录」。
 - 权限请求只会在每次安装后的首次启动自动发起一次；之后用引导或菜单「请求录制权限」，不会每次启动都弹。
 - 引导同时列出 CueKeeper 和内置录制器；如果 macOS 只在辅助功能里列出录制器，用该行的「显示」直接定位 `cuekeeper-capture` 再添加。
-- App 启动 Node 前会把 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 和内置 Node 运行时加入 PATH，并设置 `CUEKEEPER_AGENT_DESKTOP`；因此 LaunchServices 的极简 PATH 不会再导致 agent-desktop 缺失。
+- App 启动 Node 前会把内置 Node 运行时加入 PATH；统一的 `cuekeeper-capture` 就在包内，不依赖 LaunchServices 的 PATH。
 - 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能/输入监控授权；不需要在 Finder 里找二进制。
 
 构建要求：Rust 1.77+（`cargo` 在 PATH 或在 `~/.cargo/bin`）、macOS、Node 22+。参数与目录包类似：`--skip-build`、`--skip-recorder`、`--skip-rust`、`--no-sign`、`--no-zip`、`--out`、`--version`。

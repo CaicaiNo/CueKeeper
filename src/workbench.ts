@@ -279,7 +279,7 @@ export async function startWorkbench(options: {
   cliPath?: string;
   /**
    * The read-only window snapshot the v2 editor picks elements from; tests
-   * replace the live agent-desktop call with a fake desktop.
+   * replace the live desktop call with a fake desktop.
    */
   pickWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<WindowPickResult>;
   /**
