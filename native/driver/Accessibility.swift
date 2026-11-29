@@ -212,6 +212,19 @@ func axWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
     return result
 }
 
+private var axWindowInfoCache: [pid_t: (Date, [Int: [String: Any]])] = [:]
+
+/// Enrichment is read on every inventory; a short cache keeps a busy replay
+/// from paying the AX walk repeatedly while still noticing a retitle.
+func cachedAXWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
+    if let entry = axWindowInfoCache[pid], Date().timeIntervalSince(entry.0) < 1.0 {
+        return entry.1
+    }
+    let info = axWindowInfo(pid: pid)
+    axWindowInfoCache[pid] = (Date(), info)
+    return info
+}
+
 final class AXSession {
     private var refs: [String: AXUIElement] = [:]
     private var nextRef = 0
@@ -432,6 +445,9 @@ final class AXSession {
         guard let window = findWindow(app: app, pid: pid, number: number, title: nil) else {
             throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
         }
+        // A minimized window has a readable tree but no usable frame; raise
+        // it only after clearing the minimized state.
+        _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         let title = axString(window, kAXTitleAttribute as String) ?? ""

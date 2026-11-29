@@ -134,7 +134,7 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
     for item in raw {
         guard let number = integer(item[kCGWindowNumber as String]), number > 0,
               let ownerPid = integer(item[kCGWindowOwnerPID as String]), ownerPid > 0,
-              let layer = integer(item[kCGWindowLayer as String]), layer == 0 else {
+              let layer = integer(item[kCGWindowLayer as String]), layer >= 0, layer <= 3 else {
             continue
         }
         guard let box = item[kCGWindowBounds as String] as? NSDictionary,
@@ -168,21 +168,29 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
             processInstance: processInstance(app)
         ))
     }
-    // CGWindowName is empty without Screen Recording. Enrich the app being
-    // listed, and the frontmost app for the focus bit, through the app's
-    // Accessibility grant. A global inventory only pays for the front app.
+    // CGWindowName is empty without Screen Recording. Enrich every visible
+    // app through AX so a background app's title is still addressable; a
+    // one-second cache keeps repeated inventories cheap. Focus is accepted
+    // only from the system-frontmost app: AX `focused` is the app's key window,
+    // which can be true in the background too.
     var pids = Set<pid_t>()
-    if let frontPid { pids.insert(frontPid) }
     if let appFilter {
         for record in records where record.bundleId == appFilter { pids.insert(record.pid) }
+    } else {
+        for record in records where record.visible { pids.insert(record.pid) }
     }
+    if let frontPid { pids.insert(frontPid) }
     for pid in pids {
-        let info = axWindowInfo(pid: pid)
+        let info = cachedAXWindowInfo(pid: pid)
         guard !info.isEmpty else { continue }
         records = records.map { record in
             guard record.pid == pid,
                   let number = Int(record.id.dropFirst(2)),
                   let enriched = info[number] else { return record }
+            let minimized = (enriched["minimized"] as? Bool) ?? record.minimized
+            let focused = record.pid == frontPid
+                ? ((enriched["focused"] as? Bool) ?? record.isFocused)
+                : false
             return WindowRecord(
                 id: record.id,
                 number: record.number,
@@ -191,9 +199,9 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
                 bundleId: record.bundleId,
                 pid: record.pid,
                 bounds: record.bounds,
-                isFocused: (enriched["focused"] as? Bool) ?? record.isFocused,
+                isFocused: focused,
                 visible: record.visible,
-                minimized: (enriched["minimized"] as? Bool) ?? record.minimized,
+                minimized: minimized,
                 processInstance: record.processInstance
             )
         }
