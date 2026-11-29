@@ -782,6 +782,12 @@ export class GlobalRecording {
     const app = event.owner?.app;
     if (app && this.exclude.has(app)) return;
     if (secureBoundary) {
+      // The click that opens a secure interval is not a secret: it is the
+      // Installer button that asks for authorization. Record that one control
+      // before the interval, so replay has the step that reaches the prompt.
+      // Everything inside the interval (the password, the confirm click) still
+      // belongs to the checkpoint and is never stored.
+      if (!this.secureOpen && event.kind === 'click') this.recordSecureTriggerClick(event);
       this.openSecure(event);
       return;
     }
@@ -1035,6 +1041,32 @@ export class GlobalRecording {
     const role = bareRole(nativeLabel(owner.role) ?? '');
     if (role === 'menuitem' || role === 'menubaritem' || role === 'menu' || role === 'menubar') return false;
     return true;
+  }
+
+  /**
+   * The click that opens a secure interval. Only a named button in a proved
+   * window is kept; a click on the password field itself is not an action the
+   * flow should replay, and the auth sheet's content is never read. This is
+   * what preserves the 安装 click that asks macOS for authorization, which
+   * used to disappear into the secure gap.
+   */
+  private recordSecureTriggerClick(event: Extract<CaptureEvent, { kind: 'click' }>): void {
+    if (event.owner?.securityAgent) return;
+    const role = bareRole(nativeLabel(event.owner?.role) ?? '');
+    const name = nativeLabel(event.owner?.name);
+    if (!role || !name || editableRole(role)) return;
+    if (!/^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role)) return;
+    const binding = this.bindingFor(event);
+    if (!binding) return;
+    const scope = this.windowScope(binding);
+    this.endBursts();
+    this.push({
+      kind: 'click',
+      scope,
+      target: { kind: 'element', role, name },
+      ...(event.button === undefined ? {} : { button: event.button }),
+      ...(event.count === undefined ? {} : { count: Math.max(1, Math.min(3, event.count)) }),
+    });
   }
 
   /**
