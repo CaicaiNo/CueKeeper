@@ -322,6 +322,8 @@ const readinessProofMaxTimeoutMs = 4000;
  * never read.
  */
 const readinessSelectionTimeoutMs = 3000;
+/** A point fallback may wait for a sheet that the driver lists before it can read. */
+const pointSelectionTimeoutMs = 15_000;
 
 /** Steps whose first event after a window switch waits for a ready target. */
 const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
@@ -962,7 +964,8 @@ class StepRunner {
     // cancellation, so a read that lands late can never start the focus command
     // it was waiting for.
     let selecting = true;
-    let deadline = performance.now() + readinessSelectionTimeoutMs;
+    const selectionTimeoutMs = fallbackAll ? pointSelectionTimeoutMs : readinessSelectionTimeoutMs;
+    let deadline = performance.now() + selectionTimeoutMs;
     /** When the stability phase started, and the hard cap on all of it. */
     let proofStartedAt = 0;
     let proofCapAt = 0;
@@ -972,7 +975,7 @@ class StepRunner {
     const unreadProblem = 'the window has not been read yet';
     const fail = (problem: string, reads: number): Fault => {
       const elapsed = selecting
-        ? `${readinessSelectionTimeoutMs} ms`
+        ? `${selectionTimeoutMs} ms`
         : `${Math.max(0, Math.round(performance.now() - proofStartedAt))} ms`;
       const saw = reads ? describeProofReads(proofReads) : '';
       return new Fault('TARGET_NOT_READY',
