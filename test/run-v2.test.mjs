@@ -2460,9 +2460,47 @@ test('an auto-located point over a text area is refused, not clicked', async t =
   });
   const report = await run(pointClickFlow([200, 200]));
   const failed = entry(report, 'open-pkg');
-  assert.equal(failed.code, 'POINT_TARGET_UNPROVEN');
-  assert.match(failed.message, /no longer names a clickable control/);
+  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
+  assert.match(failed.message, /has no clickable control at the recorded point 200,200/);
   assert.deepEqual(callsOf(world, 'clickPoint'), []);
+});
+
+function pointWindow(id, title, child) {
+  return {
+    id, app: finderApp, pid: 700, title,
+    data: {
+      complete: true,
+      window: { id, title },
+      tree: {
+        role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [child],
+      },
+    },
+  };
+}
+
+test('a point click finds the same-app window that holds a control under the point', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      pointWindow('w-98', '安装器', {
+        role: 'textfield', name: 'notes', states: [], children: [],
+        bounds: { x: 100, y: 100, width: 800, height: 600 },
+      }),
+      pointWindow('w-97', '安装器', {
+        role: 'button', name: '同意', ref: '@w97:e1', states: [], children: [],
+        bounds: { x: 180, y: 180, width: 120, height: 40 },
+      }),
+    ],
+    focused: 'w-98',
+  });
+  const report = await run(pointClickFlow([200, 200]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.reason, 'target');
+  assert.equal(passed.windowFallback?.actualWindowId, 'w-97');
+  assert.match(passed.message, /proven against button "同意"/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [200, 200], 2]]);
 });
 
 test('a recorded point does not guess when no window was activated', async t => {
@@ -2477,7 +2515,7 @@ test('a recorded point does not guess when no window was activated', async t => 
   const report = await run(pointClickFlow([200, 200]));
   const failed = entry(report, 'open-pkg');
   assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /none is the activated window/);
+  assert.match(failed.message, /has no clickable control at the recorded point 200,200/);
   assert.deepEqual(callsOf(world, 'clickPoint'), []);
 });
 

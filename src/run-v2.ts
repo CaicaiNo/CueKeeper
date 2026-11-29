@@ -882,6 +882,7 @@ class StepRunner {
     step: ReadinessGatedStep,
     fallback?: (candidate: WindowInfo) => Promise<Snapshot>,
     fallbackToActivated = false,
+    fallbackAll = false,
   ): Promise<{ binding: WindowBinding; snapshot: Snapshot }> {
     // The same same-title disambiguation the step itself will use: the gate must
     // not turn a window the flow can prove into an ambiguity, and a window that
@@ -1034,6 +1035,7 @@ class StepRunner {
                 repair: false,
                 ...(fallbackProof === undefined ? {} : { fallback: fallbackProof }),
                 ...(fallbackToActivated ? { fallbackToActivated: true } : {}),
+                ...(fallbackAll ? { fallbackAll: true } : {}),
               }),
               deadline, () => fail(problem, reads));
             if (binding.fallback) fallbackUsed = true;
@@ -1055,7 +1057,7 @@ class StepRunner {
               this.resolver.confirmForeground(binding, cancel.signal, () => live(problem)),
               deadline, () => fail(problem, reads));
             live(problem);
-            if (fallbackUsed && proved !== undefined && step.kind === 'click') {
+            if (fallbackUsed && proved !== undefined && step.kind === 'click' && step.target.kind === 'element') {
               // Pin the control the fallback proof accepted. Later reads may
               // settle, but they may not silently switch to another selected row.
               pinnedTarget ??= clickLocatorKey(this.clickTargetOf(step, proved).locator);
@@ -1978,16 +1980,30 @@ class StepRunner {
     // The proof reads the candidate once and the step dispatches from that tree.
     const proofBox: { tree?: Snapshot } = {};
     const takeProof = (): Snapshot | undefined => proofBox.tree;
-    // A point target cannot prove which window holds it. Once the recorded
-    // title is gone, use the window the preceding activation brought forward
-    // (or the sole visible window), then let the point gate check it is inside
-    // that window. An element target keeps the stricter proof below.
+    // A point target cannot name a control, but it can prove which same-app
+    // window the point belongs to: read each visible candidate and require the
+    // point to land on one clickable control there. This is what finds an
+    // Installer licence sheet that is not the focused window.
     const pointClick = step?.kind === 'click' && step.target.kind === 'point';
-    const fallback = step === undefined || pointClick ? undefined : async (candidate: WindowInfo) => {
-      const proof = await this.proveWindowFallback(candidate, step, scope.app);
-      proofBox.tree = proof;
-      return proof;
-    };
+    const point = pointClick && step?.kind === 'click' && step.target.kind === 'point'
+      ? step.target.point : undefined;
+    const fallback = step === undefined ? undefined : pointClick
+      ? async (candidate: WindowInfo) => {
+        const proof = await this.desktop.snapshotWindow(candidate.id);
+        const hit = hitTest(proof, point!);
+        if (!hit || !pointLandsOnControl(hit.node)) {
+          throw new Fault('WINDOW_NOT_FOUND',
+            `its window "${candidate.title}" has no clickable control at the recorded point ` +
+            `${point!.join(',')}`, false, 'fallback_point_target');
+        }
+        proofBox.tree = proof;
+        return proof;
+      }
+      : async (candidate: WindowInfo) => {
+        const proof = await this.proveWindowFallback(candidate, step, scope.app);
+        proofBox.tree = proof;
+        return proof;
+      };
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let binding: WindowBinding;
       let snapshot: Snapshot;
@@ -1996,13 +2012,13 @@ class StepRunner {
         // The proof hands back the very snapshot the step dispatches from, so
         // the target it accepted is the target that is pressed.
         ({ binding, snapshot } = await this.awaitReadyWindow(
-          step as ReadinessGatedStep, fallback, pointClick));
+          step as ReadinessGatedStep, fallback, false, pointClick));
         await this.recheckInputGates();
       } else {
         binding = await this.resolver.resolveWindow(
           scope,
           step ? candidates => this.pickSameTitled(candidates, step) : undefined,
-          fallback !== undefined ? { fallback } : pointClick ? { fallbackToActivated: true } : undefined,
+          fallback === undefined ? undefined : { fallback, ...(pointClick ? { fallbackAll: true } : {}) },
         );
         await this.resolver.confirmForeground(binding);
         const provenTree = takeProof();

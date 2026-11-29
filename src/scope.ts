@@ -159,6 +159,7 @@ export class ScopeResolver {
       repair = true,
       fallback,
       fallbackToActivated = false,
+      fallbackAll = false,
     }: {
       repair?: boolean;
       /**
@@ -176,6 +177,12 @@ export class ScopeResolver {
        * passes this, because every other input still needs its own target.
        */
       fallbackToActivated?: boolean;
+      /**
+       * Read every candidate and require a unique proof (or one focused
+       * winner). Used by point clicks where the same coordinate can name a
+       * control in more than one overlapping window.
+       */
+      fallbackAll?: boolean;
     } = {},
   ): Promise<WindowBinding> {
     this.signal.throwIfAborted();
@@ -276,15 +283,12 @@ export class ScopeResolver {
         } else {
           const ordered = [...focused, ...visible.filter(window => window.isFocused !== true)];
           let proofError: unknown;
+          const proofed: WindowInfo[] = [];
           for (const candidate of ordered) {
             try {
               await fallback(candidate);
-              chosen = candidate;
-              fallbackProved = true;
-              fallbackReason = visible.length === 1
-                ? 'sole_normal'
-                : candidate.isFocused === true ? 'focused' : 'target';
-              break;
+              proofed.push(candidate);
+              if (!fallbackAll) break;
             } catch (error) {
               if (error instanceof Fault &&
                   ['WINDOW_NOT_FOUND', 'ACTION_NOT_SUPPORTED', 'PERM_DENIED'].includes(error.code)) {
@@ -296,7 +300,22 @@ export class ScopeResolver {
               throw error;
             }
           }
-          if (!chosen && proofError instanceof Fault) {
+          if (proofed.length === 1 || (proofed.length > 1 && !fallbackAll)) {
+            chosen = proofed[0];
+            fallbackProved = true;
+            fallbackReason = visible.length === 1
+              ? 'sole_normal'
+              : chosen.isFocused === true ? 'focused' : 'target';
+          } else if (proofed.length > 1) {
+            const focusedProofed = proofed.filter(window => window.isFocused === true);
+            if (focusedProofed.length !== 1) {
+              throw new Fault('AMBIGUOUS_TARGET',
+                `${missing()}; ${proofed.length} non-minimized windows hold a clickable control at the recorded point`);
+            }
+            chosen = focusedProofed[0];
+            fallbackProved = true;
+            fallbackReason = 'focused';
+          } else if (proofError instanceof Fault) {
             throw new Fault(proofError.code, `${missing()}; ${proofError.message}`,
               proofError.dependency, proofError.reason);
           }
