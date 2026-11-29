@@ -9,7 +9,7 @@
 [![CI](https://github.com/CaicaiNo/CueKeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/CaicaiNo/CueKeeper/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/CaicaiNo/CueKeeper?style=flat)](LICENSE)
 
-[快速开始](#快速开始第一次接入) · [工作台](#本地工作台) · [支持矩阵](docs/support-matrix.md) · [架构](docs/architecture.md)
+[快速开始](#快速开始第一次接入) · [工作台](#本地工作台) · [MCP](docs/mcp.md) · [支持矩阵](docs/support-matrix.md) · [架构](docs/architecture.md)
 
 </div>
 
@@ -242,6 +242,10 @@ node dist/cli.js run /path/to/test.flow.json --dry-run --snapshot /path/to/snaps
 
 工作台在本机监听。离线模式只读快照。实时回放需要 macOS、`--allow-live-replay` 启动选项和界面中的目标窗口确认。含坐标点击的测试项由 CLI 使用 `--headed` 回放。
 
+### MCP（外部 AI 客户端）
+
+打包的 App 会启用本机 MCP。Claude Desktop、Cursor 等客户端把命令指向 `CueKeeper.app/Contents/Resources/cuekeeper/bin/cuekeeper`，参数 `mcp`。AI 可以只读列出 App/窗口、读取窗口元素、从零创建和校验 workflow，但 MCP 不提供点击、输入或实时回放。配置、工具与安全边界见 [MCP 接入](docs/mcp.md)。
+
 ### 批量运行
 
 工作台默认打开「批量运行」；要改步骤时切到「编辑流程」，也可以用 `#edit` 直接打开编辑视图。
@@ -376,6 +380,7 @@ node dist/cli.js report pack out/demo/batch.json.rows/row-000001/report.json \
 ## 文档
 
 - [架构与里程碑](docs/architecture.md) — schema、适配接口、录制限制
+- [MCP 接入](docs/mcp.md) — 外部 AI 客户端、工具边界与从零创建工作流
 - [输入操作支持矩阵](docs/support-matrix.md) — 每种操作的录制/回放/错误码
 - [离线报告包](docs/report.md) — 报告 ZIP 的目录结构与查看器
 - [输入法守卫](docs/ime.md) — 录制与回放的输入源规则

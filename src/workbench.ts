@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -36,6 +36,7 @@ import {
 } from './shell.js';
 import { keepConfirmedSetup } from './setup.js';
 import { parseLibraryItem, parseTestItem, resolveSecrets } from './test-item.js';
+import { callMcpTool } from './mcp-tools.js';
 import { workbenchAssets } from './workbench-assets.js';
 import { BatchError, BatchRunner, listBatchCandidates } from './workbench-batch.js';
 import { createRecordController } from './workbench-record.js';
@@ -281,6 +282,12 @@ export async function startWorkbench(options: {
    * replace the live agent-desktop call with a fake desktop.
    */
   pickWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<WindowPickResult>;
+  /**
+   * The authenticated local MCP endpoint used by the stdio bridge. Disabled by
+   * default; the app shell enables it because it owns the TCC grant. A token
+   * and config path are generated when omitted.
+   */
+  mcp?: boolean | { token?: string; configPath?: string; stateRoot?: string };
   record?: { cli?: string; recordings?: string; stopTimeoutMs?: number };
   /** Tests replace the read-only probe that gates the record button. */
   recordHealth?: () => Promise<RecordHealth>;
@@ -414,6 +421,15 @@ export async function startWorkbench(options: {
     ...(options.startIndicator ? { startIndicator: options.startIndicator } : {}),
   });
   let origin: string;
+  const mcpOption = options.mcp;
+  const mcpEnabled = mcpOption === true || (typeof mcpOption === 'object' && mcpOption !== null);
+  const mcpToken = mcpEnabled
+    ? (typeof mcpOption === 'object' && mcpOption.token ? mcpOption.token : randomBytes(32).toString('hex'))
+    : undefined;
+  const mcpConfigPath = typeof mcpOption === 'object' && mcpOption.configPath
+    ? mcpOption.configPath
+    : join(homedir(), '.cuekeeper', 'mcp.json');
+  const mcpStateRoot = typeof mcpOption === 'object' ? mcpOption.stateRoot : undefined;
   const recorder = createRecordController({
     cli: options.record?.cli ?? fileURLToPath(new URL('./cli.js', import.meta.url)),
     recordings: options.record?.recordings,
@@ -658,6 +674,36 @@ export async function startWorkbench(options: {
         return send(response, 403, { error: 'Use the local CueKeeper workbench' });
       }
       return send(response, 200, await (options.recordHealth ?? (() => captureHealth()))());
+    }
+    // The stdio bridge authenticates with a per-run token, not the browser's
+    // workbench header. This endpoint only discovers and authors flows; it
+    // never runs one, so a model cannot deliver input through it.
+    if (path === '/mcp') {
+      if (!mcpToken) return send(response, 404, { error: 'MCP is disabled for this workbench' });
+      if (request.method !== 'POST') return send(response, 405, { error: 'Use POST for MCP' });
+      if (request.headers['x-cuekeeper-mcp'] !== mcpToken) {
+        return send(response, 403, { error: 'Invalid CueKeeper MCP token' });
+      }
+      if (request.headers['content-type'] !== 'application/json') {
+        return send(response, 415, { error: 'MCP needs application/json' });
+      }
+      const input = await readBody(request);
+      if (typeof input.tool !== 'string' || !input.tool) {
+        return send(response, 400, { ok: false, error: { code: 'MCP_INVALID_ARGUMENT', message: 'tool is required' } });
+      }
+      try {
+        const result = await callMcpTool(input.tool, input.args ?? {}, {
+          signal: AbortSignal.timeout(120_000),
+          ...(mcpStateRoot === undefined ? {} : { stateRoot: mcpStateRoot }),
+        });
+        return send(response, 200, { ok: true, result });
+      } catch (error) {
+        const code = error instanceof Fault ? error.code : 'MCP_TOOL_FAILED';
+        return send(response, 400, {
+          ok: false,
+          error: { code, message: error instanceof Error ? error.message : String(error) },
+        });
+      }
     }
     if (request.method !== 'POST' || request.headers.origin !== origin ||
         request.headers['x-cuekeeper-workbench'] !== '1' || request.headers['content-type'] !== 'application/json') {
@@ -1459,6 +1505,18 @@ export async function startWorkbench(options: {
       resolve();
     });
   });
+  if (mcpToken) {
+    const config = {
+      version: 1,
+      url: `${origin!}/mcp`,
+      token: mcpToken,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    };
+    await mkdir(dirname(mcpConfigPath), { recursive: true, mode: 0o700 });
+    await writeFile(mcpConfigPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    await chmod(mcpConfigPath, 0o600);
+  }
   const stop = () => {
     // A recording or a batch outlives no server: stop it before the port closes.
     recorder.cancel();

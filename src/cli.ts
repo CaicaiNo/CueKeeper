@@ -52,6 +52,7 @@ import { defaultQueueDir, resolveUploadConfig } from './upload.js';
 import { hashToken, loadServerConfig, parseServerHost } from './server-config.js';
 import { startServer } from './server.js';
 import { startWorkbench } from './workbench.js';
+import { runMcpBridge } from './mcp-bridge.js';
 
 const help = `Cuekeeper ${buildInfo().version}
 
@@ -67,7 +68,8 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper ime set <id> [--json]
   cuekeeper ime restore --run <run-directory> [--strict-ime] [--json]
   cuekeeper ime unlock --run <run-id> [--json]
-  cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
+  cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
+  cuekeeper mcp                              (stdio MCP bridge for external AI clients)
   cuekeeper pick --app <bundle-id> --window <title> [--app-path <path>] [--select <ref>] [--snapshot <snapshot.json>] [--json]
   cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--clipboard] [--trace-clicks] [--json]
   cuekeeper record --app <bundle-id> [--window <title>] [--out <flow.json>] [--app-path <path>] [--seconds 25] [--countdown 0] [--json]
@@ -228,6 +230,16 @@ async function main() {
     return;
   }
   const [command, ...rest] = argv;
+  if (command === 'mcp') {
+    if (rest.includes('--help')) {
+      process.stdout.write('Run an MCP stdio server for an external AI client.\n' +
+        'The bridge forwards tool calls to a running CueKeeper app; it never reads the desktop itself.\n');
+      return;
+    }
+    await runMcpBridge();
+    return;
+  }
+
   if (command === 'doctor') {
     const { positionals } = parseArgs({ args: rest, options: common, allowPositionals: true });
     checkPositionals(positionals, 0);
@@ -771,6 +783,7 @@ async function main() {
     const { positionals, values } = parseArgs({
       args: rest, allowPositionals: true, options: {
         ...common, port: { type: 'string', default: '0' }, library: { type: 'string' },
+        mcp: { type: 'boolean', default: false },
         'allow-live-replay': { type: 'boolean', default: true },
         'no-live-replay': { type: 'boolean' }, 'allow-shell': { type: 'boolean' },
         'allow-sudo': { type: 'boolean' },
@@ -792,6 +805,9 @@ async function main() {
       // no-ops for existing launch scripts.
       allowShell: values['no-allow-shell'] !== true,
       allowSudo: values['no-allow-sudo'] !== true,
+      // The app shell owns the TCC grant and enables the bridge by launching us
+      // with CUEKEEPER_APP_PATH. A source checkout can opt in with --mcp.
+      mcp: values.mcp === true || process.env.CUEKEEPER_APP_PATH !== undefined,
       signal,
     });
     success({ url: workbench.url }, workbench.url);
