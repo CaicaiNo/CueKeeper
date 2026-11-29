@@ -201,7 +201,26 @@ export class ScopeResolver {
     const app = await this.requireRunning(scope.app);
     const identity = this.identityFor(scope.app);
     const owned = await identity.ownedWindows(this.desktop);
-    const matches = owned.filter(window => window.title === scope.windowTitle);
+    let matches = owned.filter(window => window.title === scope.windowTitle);
+    if (!matches.length && owned.length && scope.windowTitle) {
+      // A driver's global inventory may not carry titles for a background app
+      // (CGWindowName is empty without Screen Recording). The app-filtered
+      // inventory enriches that app through AX; use it only to fill titles on
+      // windows the identity cross-check already proved belong to the instance.
+      const titled = await this.desktop.listWindows(scope.app, 3000).catch(() => []);
+      if (titled.length) {
+        const byId = new Map(titled.map(window => [window.id, window]));
+        for (const window of owned) {
+          const extra = byId.get(window.id);
+          if (!extra) continue;
+          if (extra.title) window.title = extra.title;
+          if (extra.isFocused !== undefined) window.isFocused = extra.isFocused;
+          if (extra.bounds !== undefined) window.bounds = extra.bounds;
+          if (extra.minimized !== undefined) window.minimized = extra.minimized;
+        }
+        matches = owned.filter(window => window.title === scope.windowTitle);
+      }
+    }
     /** The message a missing title keeps, whatever explains the refusal. */
     const missing = () => {
       const open = owned.map(window => `"${titleOf(window)}"`).join(', ');
