@@ -332,7 +332,7 @@ function renderSummary() {
   }
   $('session-name').textContent = session?.name ?? '';
   if (!session) {
-    $('summary').replaceChildren(muted('尚未导入运行目录'));
+    $('summary').replaceChildren(muted('尚未导入运行目录（也可拖入工作流文件或目录）'));
     $('app-picker').disabled = true;
     $('app-picker-label').textContent = '全部应用';
     $('app-picker-icon').replaceChildren(icon('appWindow', 15));
@@ -498,7 +498,7 @@ function renderTimeline() {
       button('清除', () => { state.selected.clear(); render(); }, { style: 'small', icon: 'x' })),
   ] : []));
   if (!rows.length) {
-    $('timeline').replaceChildren(empty(state.session ? '当前筛选下没有动作。' : '导入运行目录后查看录制动作。'));
+    $('timeline').replaceChildren(empty(state.session ? '当前筛选下没有动作。' : '导入运行目录，或把工作流文件/目录拖入窗口后查看动作。'));
     return;
   }
   const groupSteps = new Map((state.session?.scopeGroups ?? []).map(group => [group.key, group.stepIds.length]));
