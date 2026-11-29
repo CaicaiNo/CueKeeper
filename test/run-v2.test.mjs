@@ -1738,6 +1738,18 @@ test('a control with no action reference is pressed through its actionable conta
   assert.equal(entry(report, 'click-control').message, undefined);
 });
 
+test('a scrollable control taller than its window is clicked in its visible part', async t => {
+  const { world, run } = electronWorld(t, [{
+    role: 'group', name: '协议正文',
+    bounds: { x: 600, y: 200, width: 400, height: 2000 }, states: [],
+  }], { headed: true });
+  const report = await run(identifierClickFlow({ kind: 'element', role: 'group', name: '协议正文' }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [750, 450], 1]],
+    'the visible intersection is 200..700, not the content centre at y=1200');
+  assert.match(entry(report, 'click-control').message ?? '', /clicked its centre instead/);
+});
+
 test('a control with no reference anywhere is clicked at its own centre, headed only', async t => {
   const children = [{
     role: 'group', name: '接入地址', bounds: { x: 600, y: 200, width: 400, height: 200 }, states: [],

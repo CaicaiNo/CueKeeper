@@ -227,11 +227,26 @@ function centreOf(node: Node, snapshot: Snapshot): Point {
       `${describeControl(node)} has no action reference and no bounds to click; ` +
       'edit the step and pick the target from the window again');
   }
-  const point: Point = [
+  const window = snapshot.tree.bounds;
+  const centre: Point = [
     Math.round(bounds.x + bounds.width / 2),
     Math.round(bounds.y + bounds.height / 2),
   ];
-  if (!contains(snapshot.tree.bounds, point)) {
+  if (contains(window, centre)) return centre;
+  // A scrollable text view can report content bounds far taller than the
+  // window. Its geometric centre then sits below the window and is not a place
+  // the operator could have clicked. Use the centre of the visible part; it is
+  // still the same control and it stays inside the window the driver proves.
+  const left = window === undefined ? bounds.x : Math.max(bounds.x, window.x);
+  const top = window === undefined ? bounds.y : Math.max(bounds.y, window.y);
+  const right = window === undefined ? bounds.x + bounds.width : Math.min(bounds.x + bounds.width, window.x + window.width);
+  const bottom = window === undefined ? bounds.y + bounds.height : Math.min(bounds.y + bounds.height, window.y + window.height);
+  if (right <= left || bottom <= top) {
+    throw new Fault('UNSAFE_POINT',
+      `${describeControl(node)} sits outside the bound window; edit the step and pick the target again`);
+  }
+  const point: Point = [Math.round((left + right) / 2), Math.round((top + bottom) / 2)];
+  if (!contains(window, point)) {
     throw new Fault('UNSAFE_POINT',
       `${describeControl(node)} sits outside the bound window; edit the step and pick the target again`);
   }
