@@ -156,6 +156,62 @@ func windowNumber(for axWindow: AXUIElement, pid: pid_t) -> Int? {
     return nil
 }
 
+/// Window titles and window state read through AX. CGWindowName can be empty
+/// without Screen Recording, while the app's Accessibility grant already lets
+/// the driver read the same title from its AX window. Only the app being listed
+/// (and the frontmost app for focus) is enriched so a global inventory stays
+/// cheap.
+func axWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    let windows = axElements(app, kAXWindowsAttribute as String, timeout: 1.0)
+    guard !windows.isEmpty else { return [:] }
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                kCGNullWindowID) as? [[String: Any]] else {
+        return [:]
+    }
+    let owned = list.filter {
+        ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
+        ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+    }
+    var result: [Int: [String: Any]] = [:]
+    for window in windows {
+        var number: Int?
+        if let position = axPoint(window, kAXPositionAttribute as String),
+           let size = axSize(window, kAXSizeAttribute as String) {
+            for entry in owned {
+                guard let box = entry[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: box),
+                      abs(rect.minX - position.x) <= 4,
+                      abs(rect.minY - position.y) <= 4,
+                      abs(rect.width - size.width) <= 8,
+                      abs(rect.height - size.height) <= 8,
+                      let candidate = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else {
+                    continue
+                }
+                number = candidate
+                break
+            }
+        }
+        if number == nil, owned.count == 1 {
+            number = (owned[0][kCGWindowNumber as String] as? NSNumber)?.intValue
+        }
+        guard let number else { continue }
+        var info: [String: Any] = [:]
+        if let title = axString(window, kAXTitleAttribute as String), !title.isEmpty {
+            info["title"] = title
+        }
+        if let minimized = axBool(window, kAXMinimizedAttribute as String) {
+            info["minimized"] = minimized
+        }
+        if let focused = axBool(window, kAXFocusedAttribute as String) {
+            info["focused"] = focused
+        }
+        result[number] = info
+    }
+    return result
+}
+
 final class AXSession {
     private var refs: [String: AXUIElement] = [:]
     private var nextRef = 0

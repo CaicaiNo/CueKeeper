@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { openSwiftDesktop } from '../dist/desktop-swift.js';
+
+const fixture = fileURLToPath(new URL('./fixtures/fake-swift-driver.mjs', import.meta.url));
+
+async function boot(t) {
+  const controller = new AbortController();
+  const opened = await openSwiftDesktop({
+    binary: process.execPath,
+    args: [fixture],
+    headed: true,
+    signal: controller.signal,
+  });
+  t.after(() => {
+    opened.close();
+    controller.abort();
+  });
+  return opened.desktop;
+}
+
+test('the Swift adapter maps windows, snapshots and element actions', async t => {
+  const desktop = await boot(t);
+  const windows = await desktop.listWindows('com.test');
+  assert.deepEqual(windows.map(window => window.id), ['w-1']);
+  assert.equal(windows[0].isFocused, true);
+
+  const snapshot = await desktop.snapshot({ app: 'com.test', window: 'Test' });
+  assert.equal(snapshot.windowId, 'w-1');
+  assert.equal(snapshot.tree.children[0].name, 'OK');
+  assert.equal(await desktop.click('@w1:e1'), 'delivered_verified');
+  assert.equal(await desktop.press('return', snapshot), 'delivered_verified');
+  assert.equal(await desktop.property(snapshot.tree.children[0], 'value'), 'hello');
+  assert.equal(await desktop.property(snapshot.tree.children[0], 'visible'), true);
+});
+
+test('the Swift adapter proves a coordinate inside its window before clicking', async t => {
+  const desktop = await boot(t);
+  const snapshot = await desktop.snapshot({ app: 'com.test', window: 'Test' });
+  const delivery = await desktop.clickPoint(snapshot, { app: 'com.test', window: 'Test' }, [200, 200]);
+  assert.equal(delivery, 'delivered_unverified');
+  await assert.rejects(
+    desktop.clickPoint(snapshot, { app: 'com.test', window: 'Test' }, [500, 500]),
+    error => error.code === 'UNSAFE_POINT',
+  );
+});

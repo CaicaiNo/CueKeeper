@@ -1,0 +1,282 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { SwiftDriverClient } from './driver-client.js';
+import { Fault, contains, flatten, object } from './locator.js';
+import type { Node, Point, Snapshot } from './locator.js';
+import type { Delivery, Ensure, Target } from './contracts.js';
+import {
+  hoverPath, snapshotProperty,
+  type ClickOptions, type ClipboardRead, type Desktop, type DisplayInfo, type DragEndpoint,
+  type DragOptions, type HoverBounds, type HoverOptions, type RunningApp, type ScrollOptions,
+  type WheelOptions, type WindowInfo,
+} from './desktop.js';
+
+const hoverStepMs = 40;
+const execFileAsync = promisify(execFile);
+
+export interface SwiftDesktopOptions {
+  binary: string;
+  args?: string[];
+  signal: AbortSignal;
+  headed: boolean;
+}
+
+/** A Desktop backed by the persistent Swift driver. */
+export async function openSwiftDesktop(options: SwiftDesktopOptions): Promise<{
+  desktop: Desktop;
+  close: () => void;
+}> {
+  const client = new SwiftDriverClient(options.binary, options.signal, options.args ?? ['--driver']);
+  await client.start();
+  return { desktop: new SwiftDesktop(client), close: () => client.close() };
+}
+
+function deliveryOf(data: unknown): Delivery | undefined {
+  try {
+    const value = object(data).delivery;
+    return typeof value === 'string' ? value as Delivery : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function unsupported(command: string): never {
+  throw new Fault('UNSUPPORTED_DRIVER', `The Swift driver does not implement ${command} yet`, true);
+}
+
+class SwiftDesktop implements Desktop {
+  constructor(private readonly client: SwiftDriverClient) {}
+
+  async snapshot(target: Target, timeoutMs = 3000, windowId?: string): Promise<Snapshot> {
+    let id = windowId;
+    if (!id) {
+      const matches = (await this.client.listWindows(target.app, timeoutMs))
+        .filter(window => window.title === target.window);
+      if (!matches.length) throw new Fault('WINDOW_NOT_FOUND', 'The requested window title was not found');
+      if (matches.length > 1) throw new Fault('AMBIGUOUS_TARGET', 'More than one window matches the flow title');
+      id = matches[0].id;
+    }
+    return this.client.snapshotWindow(id, target.window, timeoutMs);
+  }
+
+  async property(node: Node, property: 'text' | 'value' | 'visible', timeoutMs = 3000): Promise<string | boolean | undefined> {
+    if (!node.ref) return snapshotProperty(node, property);
+    const data = object(await this.client.request('get', { ref: node.ref, property }, timeoutMs));
+    if (property === 'visible') {
+      return data.applicable === true && typeof data.result === 'boolean' ? data.result : undefined;
+    }
+    return typeof data.value === 'string' ? data.value : undefined;
+  }
+
+  async ensure(_action: Ensure, _timeoutMs: number, _windowId?: string): Promise<string | undefined> {
+    return unsupported('ensure/launch');
+  }
+
+  async click(ref: string, options: ClickOptions = {}): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('click', {
+      ref,
+      count: options.count ?? 1,
+      button: options.button ?? 'left',
+    }));
+  }
+
+  async clickPoint(snapshot: Snapshot, target: Target, point: Point, options: ClickOptions = {}): Promise<Delivery | undefined> {
+    await this.requirePoint(snapshot, target, point);
+    return deliveryOf(await this.client.request('point-click', {
+      x: point[0], y: point[1],
+      count: options.count ?? 1,
+      button: options.button ?? 'left',
+    }));
+  }
+
+  async scroll(ref: string, options: ScrollOptions): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('scroll', {
+      ref, direction: options.direction, amount: options.amount,
+    }));
+  }
+
+  async scrollPoint(snapshot: Snapshot, target: Target, point: Point, options: WheelOptions): Promise<Delivery | undefined> {
+    await this.requirePoint(snapshot, target, point);
+    return deliveryOf(await this.client.request('point-wheel', {
+      x: point[0], y: point[1], deltaX: options.deltaX, deltaY: options.deltaY,
+    }));
+  }
+
+  async hoverAt(snapshot: Snapshot, target: Target, point: Point, options: HoverOptions = {}): Promise<Delivery | undefined> {
+    if (!options.readOnly) {
+      await this.requirePoint(snapshot, target, point);
+      return deliveryOf(await this.client.request('point-move', { x: point[0], y: point[1] }));
+    }
+    const bounds = options.verifiedBounds ?? await this.hoverWindowBounds(snapshot, target);
+    const path = options.travel ? hoverPath(point, bounds) : [point];
+    for (const step of path) {
+      if (!contains(bounds, step)) {
+        throw new Fault('UNSAFE_POINT', `The hover move to ${step.join(',')} leaves the bound window`);
+      }
+    }
+    let delivery: Delivery | undefined;
+    for (const [index, step] of path.entries()) {
+      delivery = deliveryOf(await this.client.request('point-move', { x: step[0], y: step[1] }));
+      if (index < path.length - 1) await sleep(hoverStepMs);
+    }
+    return delivery;
+  }
+
+  async hoverWindowBounds(snapshot: Snapshot, _target: Target): Promise<HoverBounds> {
+    const observed = await this.client.snapshotWindow(snapshot.windowId);
+    if (observed.windowId !== snapshot.windowId) {
+      throw new Fault('WINDOW_CHANGED', 'The hover read answered a different window');
+    }
+    const focused = await this.client.focusedWindow();
+    if (focused?.id !== snapshot.windowId) {
+      throw new Fault('HOVER_NOT_FOREGROUND', focused === undefined
+        ? 'The driver did not report which window is in front'
+        : `The hover window is not in front (${focused.id} is)`);
+    }
+    const bounds = observed.tree.bounds;
+    if (!bounds) throw new Fault('UNSAFE_POINT', 'The hover window has no bounds');
+    return bounds;
+  }
+
+  async hoverScreen(point: Point, options: { travel?: boolean } = {}): Promise<Delivery | undefined> {
+    const displays = await this.client.listDisplays();
+    const display = displays.find(candidate => contains(candidate.bounds, point));
+    if (!display) throw new Fault('UNSAFE_POINT', `The recorded screen point ${point.join(',')} is not inside one display`);
+    const path = options.travel ? hoverPath(point, display.bounds) : [point];
+    let delivery: Delivery | undefined;
+    for (const [index, step] of path.entries()) {
+      if (!contains(display.bounds, step)) throw new Fault('UNSAFE_POINT', 'The hover leaves its display');
+      delivery = deliveryOf(await this.client.request('point-move', { x: step[0], y: step[1] }));
+      if (index < path.length - 1) await sleep(hoverStepMs);
+    }
+    return delivery;
+  }
+
+  async drag(snapshot: Snapshot, target: Target, from: DragEndpoint, to: DragEndpoint, options: DragOptions): Promise<Delivery | undefined> {
+    const start = this.endpointPoint(snapshot, from, 'start');
+    const end = this.endpointPoint(snapshot, to, 'destination');
+    if (from.point) await this.requirePoint(snapshot, target, start);
+    return deliveryOf(await this.client.request('drag', {
+      from: { x: start[0], y: start[1] },
+      to: { x: end[0], y: end[1] },
+      durationMs: options.durationMs,
+      button: options.button ?? 'left',
+    }));
+  }
+
+  async type(ref: string, text: string): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('type', { ref, text }));
+  }
+
+  async press(combo: string, snapshot: Snapshot): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('press', { combo, windowId: snapshot.windowId }));
+  }
+
+  async focus(ref: string): Promise<void> {
+    await this.client.request('focus', { ref });
+  }
+
+  async readClipboard(): Promise<ClipboardRead> {
+    try {
+      const { stdout } = await execFileAsync('/usr/bin/pbpaste', [], { encoding: 'utf8' });
+      return stdout ? { type: 'text', text: stdout } : { type: 'empty' };
+    } catch {
+      return { type: 'empty' };
+    }
+  }
+
+  async writeClipboard(text: string): Promise<Delivery | undefined> {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'pipe'] });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error(`pbcopy exited ${code}`)));
+      child.stdin.end(text);
+    });
+    return 'delivered_verified';
+  }
+
+  listWindows(app: string, timeoutMs = 3000): Promise<WindowInfo[]> {
+    return this.client.listWindows(app, timeoutMs);
+  }
+
+  listAllWindows(timeoutMs = 3000): Promise<WindowInfo[]> {
+    return this.client.listAllWindows(timeoutMs);
+  }
+
+  focusedWindow(timeoutMs = 3000): Promise<WindowInfo | undefined> {
+    return this.client.focusedWindow(timeoutMs);
+  }
+
+  listApps(timeoutMs = 3000): Promise<RunningApp[]> {
+    return this.client.listApps(timeoutMs);
+  }
+
+  snapshotWindow(windowId: string, title?: string, timeoutMs = 3000): Promise<Snapshot> {
+    return this.client.snapshotWindow(windowId, title, timeoutMs);
+  }
+
+  async snapshotSurface(_surface: 'menu' | 'menubar', _timeoutMs?: number): Promise<Snapshot> {
+    return unsupported('menu/menubar surfaces');
+  }
+
+  async clickScreen(point: Point, options: { button?: 'left' | 'right' } = {}): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('point-click', {
+      x: point[0], y: point[1], button: options.button ?? 'left', count: 1,
+    }));
+  }
+
+  async typeFocused(_text: string, _app?: string, _options?: { selectAll?: boolean }): Promise<void> {
+    return unsupported('typeFocused');
+  }
+
+  async typeSecureFocused(_text: string): Promise<void> {
+    return unsupported('typeSecureFocused');
+  }
+
+  async setValue(ref: string, text: string): Promise<void> {
+    await this.client.request('set-value', { ref, value: text });
+  }
+
+  async clickSemantic(ref: string): Promise<Delivery | undefined> {
+    return deliveryOf(await this.client.request('semantic-click', { ref }));
+  }
+
+  async focusWindow(windowId: string, _timeoutMs?: number): Promise<void> {
+    await this.client.request('focus-window', { windowId });
+  }
+
+  async moveWindow(windowId: string, x: number, y: number, _timeoutMs?: number): Promise<void> {
+    await this.client.request('move-window', { windowId, x: Math.round(x), y: Math.round(y) });
+  }
+
+  async screenshotWindow(_windowId: string, _timeoutMs?: number): Promise<Uint8Array> {
+    return unsupported('screenshot');
+  }
+
+  async screenshot(_app: string, _windowId: string, _timeoutMs?: number): Promise<Uint8Array> {
+    return unsupported('screenshot');
+  }
+
+  async listDisplays(timeoutMs = 5000): Promise<DisplayInfo[]> {
+    return this.client.listDisplays(timeoutMs);
+  }
+
+  private endpointPoint(snapshot: Snapshot, endpoint: DragEndpoint, label: string): Point {
+    if (endpoint.point) return endpoint.point;
+    if (!endpoint.ref) throw new Fault('UNSUPPORTED_DRAG', `A drag needs a ${label} element or point`);
+    const found = flatten(snapshot.tree).find(entry => entry.node.ref === endpoint.ref);
+    const bounds = found?.node.bounds;
+    if (!bounds) throw new Fault('UNSAFE_TARGET', `The ${label} control has no bounds`);
+    return [Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2)];
+  }
+
+  private async requirePoint(snapshot: Snapshot, target: Target, point: Point): Promise<void> {
+    await this.client.request('focus-window', { windowId: snapshot.windowId });
+    const observed = await this.client.snapshotWindow(snapshot.windowId, target.window);
+    if (observed.windowId !== snapshot.windowId || !observed.tree.bounds ||
+        !contains(observed.tree.bounds, point)) {
+      throw new Fault('UNSAFE_POINT', 'The coordinate is outside the selected window');
+    }
+  }
+}

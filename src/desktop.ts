@@ -210,7 +210,7 @@ const hoverApproachOffsetPx = 20;
  * the pointer already sits on the target, and apps that only open a tooltip
  * after a run of mouse-moved events never react to a teleport.
  */
-function hoverPath(point: Point, window: NonNullable<Snapshot['tree']['bounds']>): Point[] {
+export function hoverPath(point: Point, window: NonNullable<Snapshot['tree']['bounds']>): Point[] {
   const dx = window.x + window.width / 2 - point[0];
   const dy = window.y + window.height / 2 - point[1];
   const length = Math.hypot(dx, dy);
@@ -878,7 +878,7 @@ export async function withDesktop<T>(
   }
 }
 
-function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible') {
+export function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible') {
   if (property === 'visible') {
     if (node.states.includes('hidden') || node.states.includes('offscreen')) return false;
     return node.states.includes('visible') ? true : undefined;

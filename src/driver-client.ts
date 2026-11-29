@@ -191,10 +191,7 @@ export class SwiftDriverClient {
         `The accessibility read answered ${observedId} instead of the bound window ${windowId}`);
     }
     const observedTitle = typeof window.title === 'string' ? window.title : title ?? '';
-    return parseSnapshot(
-      { version: '2.6', command: 'snapshot', ok: true, data },
-      { app: '', window: observedTitle },
-    );
+    return parseSnapshot(data, { app: '', window: observedTitle });
   }
 
   close(): void {

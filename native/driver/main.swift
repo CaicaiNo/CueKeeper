@@ -115,13 +115,13 @@ struct WindowRecord {
 }
 
 func processInstance(_ app: AppRecord?) -> Int? {
-    guard let launchDate = app?.launchDate else { return nil }
-    let seconds = Int(launchDate.timeIntervalSince1970.rounded())
-    // The engine's parser accepts positive integers only.
-    return seconds > 0 ? seconds : nil
+    // The identity session compares this marker to the bound instance's PID;
+    // the launch timestamp would make every window look foreign.
+    guard let pid = app?.pid, pid > 0 else { return nil }
+    return Int(pid)
 }
 
-func windowRecords() -> [WindowRecord] {
+func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
     let apps = runningApps()
     let byPid = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, $0) })
     let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -167,6 +167,36 @@ func windowRecords() -> [WindowRecord] {
             minimized: false,
             processInstance: processInstance(app)
         ))
+    }
+    // CGWindowName is empty without Screen Recording. Enrich the app being
+    // listed, and the frontmost app for the focus bit, through the app's
+    // Accessibility grant. A global inventory only pays for the front app.
+    var pids = Set<pid_t>()
+    if let frontPid { pids.insert(frontPid) }
+    if let appFilter {
+        for record in records where record.bundleId == appFilter { pids.insert(record.pid) }
+    }
+    for pid in pids {
+        let info = axWindowInfo(pid: pid)
+        guard !info.isEmpty else { continue }
+        records = records.map { record in
+            guard record.pid == pid,
+                  let number = Int(record.id.dropFirst(2)),
+                  let enriched = info[number] else { return record }
+            return WindowRecord(
+                id: record.id,
+                number: record.number,
+                title: (enriched["title"] as? String) ?? record.title,
+                appName: record.appName,
+                bundleId: record.bundleId,
+                pid: record.pid,
+                bounds: record.bounds,
+                isFocused: (enriched["focused"] as? Bool) ?? record.isFocused,
+                visible: record.visible,
+                minimized: (enriched["minimized"] as? Bool) ?? record.minimized,
+                processInstance: record.processInstance
+            )
+        }
     }
     return records
 }
@@ -228,11 +258,10 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
     case "list-apps":
         return appInventory(runningApps())
     case "list-windows":
-        var records = windowRecords()
-        if let app = string(args["app"]), !app.isEmpty {
-            records = records.filter { $0.bundleId == app }
-        }
-        return ["windows": windowInventory(records), "complete": true]
+        let app = string(args["app"]).flatMap { $0.isEmpty ? nil : $0 }
+        let records = windowRecords(appFilter: app)
+        let filtered = app == nil ? records : records.filter { $0.bundleId == app }
+        return ["windows": windowInventory(filtered), "complete": true]
     case "list-displays":
         return ["displays": displayInventory()]
     case "shutdown":

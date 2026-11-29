@@ -188,6 +188,7 @@ printf '%s\n' '{"id":1,"command":"version"}' '{"id":2,"command":"shutdown"}' | .
 - [x] `snapshot`（普通窗口，输出兼容节点）；
 - [x] ref 映射、`get`/`is`/`property`；
 - [x] `click`/`focus`/`set-value`/`press`/`type`；
+- [x] `src/desktop-swift.ts` 适配 `Desktop` 接口（fake driver 测试通过）；
 - [ ] TextEdit / Finder / Safari 的 live smoke（需要 App 宿主/TCC，见下）；
 - [ ] `npm test` 全绿（fake 驱动不变）。
 
@@ -199,6 +200,8 @@ M1 代码在 `native/driver/Accessibility.swift`、`native/driver/Input.swift` �
 ### M2：坐标与物理输入
 
 - [x] `point-click`/`point-move`/`point-wheel`/`scroll`/`drag`（协议已实现，待 live 验证）；
+- [x] `src/desktop-swift.ts` 的窗口/快照/点击/坐标证明通过 fake driver 测试；
+- [ ] `ensure/launch`、`typeFocused`、菜单 surface、截图（适配器暂返回 `UNSUPPORTED_DRIVER`）；
 - [ ] 双击/三击/右键；
 - [ ] hover 路径；
 - [ ] 剪贴板；
