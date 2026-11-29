@@ -1226,7 +1226,7 @@ export async function startWorkbench(options: {
             return send(response, 400, {
               error: 'AUTO_CREDENTIAL_REQUIRED',
               message: 'This flow needs automatic secure input, but no administrator password is stored in the login keychain. ' +
-                'Run cuekeeper sudo set once, then start the replay again.',
+                'Open the live replay dialog and save it once under 自动授权, or run cuekeeper sudo set, then start again.',
             });
           }
         }
