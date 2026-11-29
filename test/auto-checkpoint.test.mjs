@@ -50,7 +50,9 @@ test('the stored password is written only into a trusted secure dialog', async (
     ['snapshotWindow', 'w-security'],
     ['setValue', '@s:e1', 'admin-password'],
     ['press', 'return', 'w-security'],
-  ]);
+    ['snapshotWindow', 'w-security'],
+    ['setValue', '@s:e1', 'admin-password'],
+  ], 'the password is re-asserted before the explicit confirm click');
 });
 
 test('an Installer authorization sheet is detected without the global secure flag', async () => {

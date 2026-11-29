@@ -524,23 +524,14 @@ export class ScopeResolver {
     // command it was waiting for issued by a read that landed afterwards.
     signal?.throwIfAborted();
     live?.();
-    if (focused?.id === binding.windowId) {
-      this.expectedForeground = binding.windowId;
-      return;
-    }
-    // The run itself just raised this binding, but a driver can report another
-    // window (a Space transition, a sheet, or a helper-owned window whose PID
-    // differs from NSWorkspace.frontmostApplication). Re-raise the binding it
-    // owns once instead of refusing on a stale flag; the step's target proof
-    // still runs before any input.
-    if (this.expectedForeground === binding.windowId) {
-      await this.focus(binding, signal, live);
-      return;
-    }
     if (this.expectedForeground !== undefined && focused !== undefined &&
         focused.id !== this.expectedForeground && focused.id !== binding.windowId) {
       throw new Fault('FOCUS_INTERRUPTED',
         `Another window (${focused.id}) took the foreground; the run does not take focus back`);
+    }
+    if (focused?.id === binding.windowId) {
+      this.expectedForeground = binding.windowId;
+      return;
     }
     await this.focus(binding, signal, live);
   }
@@ -639,29 +630,28 @@ export class ScopeResolver {
     const identity = this.identityFor(app);
     const instance = await identity.prepare(this.desktop, { launch: false, timeoutMs: 0 });
     await identity.activate(this.desktop);
-    // LaunchServices can answer success for an already-running app without
-    // bringing any of its windows forward (the workbench or a System Settings
-    // pane may still own the foreground). Raise one of the app's own windows
-    // through the driver before judging the foreground.
     const binding: AppBinding = { app, pid: instance.pid, processInstance: instance.startedAt };
     this.processes.set(app, binding);
-    // Raising one of the app's own windows is the actual activation. Trust
-    // that command instead of re-deriving the foreground from a driver flag
-    // that can lag a Space switch; a later input still proves its target and
-    // brings its bound window forward.
+    const deadline = performance.now() + timeoutMs;
+    // LaunchServices usually brings the app's own front window forward. Give
+    // that a short chance first so an app-scope hand-off stays a single
+    // activation command, as the recorded step meant.
+    const settle = Math.min(deadline, performance.now() + 700);
+    while (performance.now() < settle) {
+      if (await this.foregroundBelongsTo(app)) return binding;
+      await this.wait(100);
+    }
+    // An already-running app can answer success without raising a window (the
+    // workbench or a System Settings pane may still own the foreground). Raise
+    // one of the app's own windows through the driver, then keep the bounded
+    // foreground check.
     try {
       const windows = await identity.ownedWindows(this.desktop);
       const target = windows.find(window => window.isFocused === true) ?? windows[0];
-      if (target) {
-        await this.desktop.focusWindow(target.id);
-        this.expectedForeground = target.id;
-        return binding;
-      }
+      if (target) await this.desktop.focusWindow(target.id);
     } catch {
-      // No window (or an unreadable inventory): fall back to the bounded
-      // app-level foreground check below.
+      // No window (or an unreadable inventory): the loop below decides.
     }
-    const deadline = performance.now() + timeoutMs;
     for (;;) {
       if (await this.foregroundBelongsTo(app)) return binding;
       if (performance.now() >= deadline) {

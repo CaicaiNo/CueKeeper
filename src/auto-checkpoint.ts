@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Desktop } from './desktop.js';
 import { Fault, flatten } from './locator.js';
 
@@ -121,23 +122,84 @@ export async function revealPasswordPrompt(desktop: Desktop): Promise<boolean> {
  * 同意 the default; after the password is set, an explicit click is the
  * recorded operator action. The password itself never enters this path.
  */
-export async function confirmSecureDialog(desktop: Desktop): Promise<boolean> {
-  const dialog = await findSecureDialog(desktop);
-  if (!dialog) return false;
-  const button = flatten(dialog.snapshot.tree).find(entry => entry.node.ref &&
+const confirmLabels = /^(同意|好|继续|安装|ok|authorize|allow|允许)$/i;
+
+function confirmButton(tree: Awaited<ReturnType<Desktop['snapshotWindow']>>['tree']) {
+  return flatten(tree).find(entry =>
     entry.node.role.toLowerCase() === 'button' &&
-    /^(同意|好|继续|安装|ok|authorize|allow|允许)$/i.test((entry.node.name ?? '').trim()));
-  if (!button?.node.ref) return false;
-  await desktop.click(button.node.ref);
+    confirmLabels.test((entry.node.name ?? '').trim()));
+}
+
+async function clickConfirm(desktop: Desktop, button: NonNullable<ReturnType<typeof confirmButton>>): Promise<boolean> {
+  if (button.node.ref) {
+    try {
+      await desktop.click(button.node.ref);
+      return true;
+    } catch {
+      // Fall through to the visible centre.
+    }
+  }
+  if (!button.node.bounds) return false;
+  const point: [number, number] = [
+    Math.round(button.node.bounds.x + button.node.bounds.width / 2),
+    Math.round(button.node.bounds.y + button.node.bounds.height / 2),
+  ];
+  await desktop.clickScreen(point).catch(() => undefined);
   return true;
 }
 
-export async function submitSecurePassword(desktop: Desktop, password: string): Promise<void> {
+export async function confirmSecureDialog(desktop: Desktop): Promise<boolean> {
   const dialog = await findSecureDialog(desktop);
+  if (dialog) {
+    const button = confirmButton(dialog.snapshot.tree);
+    return button ? clickConfirm(desktop, button) : false;
+  }
+  // After the password field disappears, the secure-field scan no longer
+  // names a dialog. The confirmation button itself is still a trusted/focused
+  // window control; click it directly rather than relying on Return.
+  const [apps, windows] = await Promise.all([desktop.listApps(), desktop.listAllWindows()]);
+  const byPid = new Map(apps.filter(app => app.bundleId).map(app => [app.pid, app]));
+  const trusted = /security|authoriz|coreservices|installer|安装|授权|认证/i;
+  const context = /安装|授权|认证|installer|authoriz/i;
+  const ordered = [
+    ...windows.filter(window => window.isFocused === true),
+    ...windows.filter(window => window.isFocused !== true),
+  ];
+  for (const window of ordered) {
+    const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
+    const label = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.title}`;
+    const trustedLabel = trusted.test(label);
+    if (!trustedLabel && window.isFocused !== true) continue;
+    let snapshot;
+    try {
+      snapshot = await desktop.snapshotWindow(window.id);
+    } catch {
+      continue;
+    }
+    const contextual = window.isFocused === true &&
+      flatten(snapshot.tree).some(entry => context.test(entry.node.name ?? ''));
+    if (!trustedLabel && !contextual) continue;
+    const button = confirmButton(snapshot.tree);
+    if (button) return clickConfirm(desktop, button);
+  }
+  return false;
+}
+
+export async function submitSecurePassword(desktop: Desktop, password: string): Promise<void> {
+  let dialog = await findSecureDialog(desktop);
   if (!dialog) {
     throw new Fault('SECURE_INPUT_FAILED',
       'No supported authorization dialog exposed a secure field; the password was not typed', true);
   }
   await desktop.setValue(dialog.ref, password);
   await desktop.press('return', dialog.snapshot);
+  // Return may not be the sheet's default, and manual keys can race the AX
+  // value. Re-read, overwrite the field once more, then click the explicit
+  // confirm button (好/同意/继续). The password itself never goes to argv.
+  await sleep(150);
+  dialog = await findSecureDialog(desktop);
+  if (!dialog) return;
+  await desktop.setValue(dialog.ref, password);
+  const button = confirmButton(dialog.snapshot.tree);
+  if (button) await clickConfirm(desktop, button);
 }
