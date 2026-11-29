@@ -43,13 +43,6 @@ fn prepare_environment(command: &mut Command, app_paths: &paths::Paths) {
     if let Ok(path) = std::env::join_paths(&directories) {
         command.env("PATH", path);
     }
-    for directory in &directories {
-        let candidate = directory.join("agent-desktop");
-        if candidate.is_file() {
-            command.env("CUEKEEPER_AGENT_DESKTOP", candidate);
-            break;
-        }
-    }
 }
 
 /// The per-user log directory. Tauri gives the platform convention; the
