@@ -1613,6 +1613,8 @@ test('a named statictext hover stays an element step', async () => {
   assert.equal(step.scope.kind, 'window');
   assert.deepEqual(step.target, { kind: 'element', role: 'statictext', name: '下载', path: [ 'window', 'group', 'statictext' ] });
   assert.deepEqual(step.point, [700, 520]);
+  assert.deepEqual(step.offset, [300, 320],
+    'the point is also stored relative to the control bounds so a moved window cannot stale it');
   assert.equal(step.hint, undefined);
 });
 

@@ -2469,6 +2469,20 @@
                 "additionalItems": false,
                 "minItems": 2,
                 "maxItems": 2
+              },
+              "offset": {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "additionalItems": false,
+                "minItems": 2,
+                "maxItems": 2
               }
             },
             "required": [

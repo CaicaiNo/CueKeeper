@@ -2063,8 +2063,15 @@ export class GlobalRecording {
         // The element's own bounds often belong to an anonymous container whose
         // centre is not the row the pointer stopped on, so the screen point the
         // helper resolved is kept with the step. It is inside the window because
-        // `hit` found the element there.
+        // `hit` found the element there. The offset makes that point follow the
+        // control (and its window) when replay runs elsewhere.
         point,
+        ...(node?.bounds ? {
+          offset: [
+            Math.round(point[0] - node.bounds.x),
+            Math.round(point[1] - node.bounds.y),
+          ],
+        } : {}),
       });
       return;
     }

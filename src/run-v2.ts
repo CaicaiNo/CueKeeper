@@ -515,20 +515,24 @@ function hoverKeepsPoint(node: Node, recorded: Point | undefined) {
 }
 
 /**
- * The screen point a hover rests on. For a container, the recorded point is the
- * sub-control the operator aimed at; keep it inside the proved window. For a
- * leaf control that moved away from the point, the centre is the safe resting
- * place. A point outside the window is refused, because moving the pointer to
- * another window would be a different action.
+ * The screen point a hover rests on. A recorded control-relative offset is the
+ * strongest evidence: it follows the control and its window. Without one the
+ * absolute point is kept while it is still inside the window; a point outside
+ * the moved window falls back to the resolved control's centre, so a window
+ * drag cannot turn every later hover into an unsafe coordinate.
  */
-function hoverPoint(node: Node, recorded: Point | undefined, snapshot: Snapshot): Point {
-  if (recorded) {
-    if (!contains(snapshot.tree.bounds, recorded)) {
-      throw new Fault('UNSAFE_POINT',
-        `The recorded hover point ${recorded.join(',')} is outside the bound window; ` +
-        'the window moved or resized since the recording — edit the step and pick the target again');
-    }
-    if (hoverKeepsPoint(node, recorded)) return recorded;
+function hoverPoint(
+  node: Node, recorded: Point | undefined, snapshot: Snapshot, offset?: Point,
+): Point {
+  if (offset && node.bounds) {
+    const point: Point = [
+      Math.round(node.bounds.x + offset[0]),
+      Math.round(node.bounds.y + offset[1]),
+    ];
+    if (contains(snapshot.tree.bounds, point)) return point;
+  }
+  if (recorded && contains(snapshot.tree.bounds, recorded) && hoverKeepsPoint(node, recorded)) {
+    return recorded;
   }
   if (!node.bounds) {
     throw new Fault('HOVER_UNRESOLVED', `${describeControl(node)} has no bounds to move to`);
@@ -2042,20 +2046,30 @@ class StepRunner {
         );
         await this.resolver.requireForeground(binding);
         const snapshot = await this.resolver.snapshot(binding);
-        // The recorded point belongs to this window. Check it before the element
-        // is resolved: when the window moved or shrank, a missing element must
-        // not turn a stale point into a "successful" screen hover. Outside the
-        // proved window is UNSAFE_POINT, exactly as it is after resolution.
-        if (recordedPoint !== undefined && !contains(snapshot.tree.bounds, recordedPoint)) {
-          throw new Fault('UNSAFE_POINT',
-            `The recorded hover point ${recordedPoint.join(',')} is outside the bound window; ` +
-            'the window moved or resized since the recording — edit the step and pick the target again');
+        const recordedOutside = recordedPoint !== undefined &&
+          !contains(snapshot.tree.bounds, recordedPoint);
+        let node: Node;
+        try {
+          ({ node } = resolve(snapshot, target));
+        } catch (error) {
+          // A stale outside point with no resolvable control still fails as an
+          // unsafe coordinate instead of silently succeeding.
+          if (recordedOutside && error instanceof Fault &&
+              (error.code === 'NOT_FOUND' || error.code === 'AMBIGUOUS')) {
+            throw new Fault('UNSAFE_POINT',
+              `The recorded hover point ${recordedPoint!.join(',')} is outside the bound window; ` +
+              'the window moved or resized since the recording, and the target is not in this window — ' +
+              'edit the step and pick the target again');
+          }
+          throw error;
         }
-        const { node } = resolve(snapshot, target);
         if (node.secure) throw new Fault('UNSAFE_TARGET', 'Hover target is secure');
-        const point = hoverPoint(node, recordedPoint, snapshot);
+        const offset = (step as { offset?: Point }).offset;
+        const point = hoverPoint(node, recordedPoint, snapshot, offset);
         const notes: string[] = [];
-        if (recordedPoint !== undefined && node.bounds && !contains(node.bounds, recordedPoint) &&
+        if (recordedOutside) {
+          notes.push('the window moved since the recording; the hover followed the resolved control');
+        } else if (recordedPoint !== undefined && node.bounds && !contains(node.bounds, recordedPoint) &&
             hoverKeepsPoint(node, recordedPoint)) {
           // The point is the operator's real position; the container moved or
           // reflowed around it. Keep the point but say so in the report.

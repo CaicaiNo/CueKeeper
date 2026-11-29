@@ -1303,12 +1303,12 @@ test('a window move is relative when the window starts elsewhere', async t => {
     'the current origin 300,200 is used, not the recorded start');
 });
 
-test('a recorded hover point outside the bound window stops before any move', async t => {
+test('a recorded hover point outside the moved window follows the resolved control', async t => {
   const { world, run } = harness(t, { headed: true });
   const report = await run(hoverFlow([notesHover('hover-notes', { point: [2000, 2000] })]));
-  assert.equal(entry(report, 'hover-notes').code, 'UNSAFE_POINT');
-  assert.match(entry(report, 'hover-notes').message, /recorded hover point 2000,2000 is outside the bound window/);
-  assert.deepEqual(callsOf(world, 'hoverAt'), []);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [420, 170]);
+  assert.match(entry(report, 'hover-notes').message, /window moved since the recording/);
 });
 
 test('a recorded point outside the control falls back to its centre, still inside the window', async t => {
@@ -1318,6 +1318,16 @@ test('a recorded point outside the control falls back to its centre, still insid
   const report = await run(hoverFlow([notesHover('hover-notes', { point: [150, 500] })]));
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [420, 170]);
+});
+
+test('a control-relative hover offset follows the control after a window move', async t => {
+  const { world, run } = harness(t, { headed: true });
+  const report = await run(hoverFlow([
+    notesHover('hover-notes', { point: [2000, 2000], offset: [30, 10] }),
+  ]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'hoverAt')[0][1], [150, 160],
+    'the offset is applied to the resolved control, not the stale absolute point');
 });
 
 test('a hover dwells at least 400 ms, and a longer recorded dwell is kept', async t => {
@@ -1432,11 +1442,12 @@ test('a secure hover target refuses instead of falling back', async t => {
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
 });
 
-test('a point outside the bound window and a lost foreground never fall back', async t => {
-  const outside = await harness(t, { headed: true }).run(
+test('a point outside the bound window follows the control, while a lost foreground still stops', async t => {
+  const outsideHarness = harness(t, { headed: true });
+  const outside = await outsideHarness.run(
     hoverFlow([notesHover('hover-notes', { point: [2000, 2000] })]));
-  assert.equal(entry(outside, 'hover-notes').code, 'UNSAFE_POINT');
-  assert.equal(entry(outside, 'hover-notes').deliveredVia, undefined);
+  assert.equal(outside.status, 'passed');
+  assert.deepEqual(callsOf(outsideHarness.world, 'hoverAt')[0][1], [420, 170]);
 
   const background = harness(t, { headed: true, focused: 'w-22' });
   const report = await background.run(hoverFlow([notesHover('hover-notes', { point: [360, 170] })]));

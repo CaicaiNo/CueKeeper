@@ -301,6 +301,10 @@ const windowHoverStep = object({
   ...stepBase, kind: T.Literal('hover'), scope: windowScope, focusAfter,
   target: element, durationMs: T.Integer({ minimum: 0, maximum: 60_000 }),
   point: T.Optional(clickPoint),
+  // The resting point relative to the resolved control's bounds origin. A
+  // window move or reflow moves the control, so the offset follows it; the
+  // absolute point stays as the older fallback.
+  offset: T.Optional(dragPoint),
 });
 // No `target` and no `focusAfter`: the point is the address, and a hover never
 // takes focus anyway.
