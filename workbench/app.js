@@ -11,6 +11,7 @@ import {
 import { createAppPicker } from './picker.js';
 import { createBatchView } from './batch.js';
 import { createGuide } from './guide.js';
+import { startRecording } from './record.js';
 
 const $ = name => document.getElementById(name);
 const dialog = $('dialog');
@@ -3538,7 +3539,7 @@ for (const tab of ['actions', 'library']) $(`${tab}-tab`).onclick = () => { stat
 
 const guide = createGuide({
   dialog: $('guide-dialog'), dom,
-  onStart: () => $('record-start')?.click(),
+  onStart: () => { void startRecording({ recheck: true }); },
 });
 $('guide-button').onclick = () => guide.open();
 

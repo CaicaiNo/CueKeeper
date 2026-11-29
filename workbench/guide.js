@@ -230,6 +230,12 @@ export function createGuide({ dialog, dom, onStart }) {
     }
   });
 
+  // Returning from System Settings must refresh the rows and the start button:
+  // the operator should not have to guess that "重新检查环境" is required.
+  window.addEventListener?.('focus', () => {
+    if (dialog.open) void check();
+  });
+
   return {
     open() {
       render();
