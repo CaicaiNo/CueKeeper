@@ -311,6 +311,8 @@ const readinessProofTimeoutMs = 1500;
  * it, and nothing is dispatched on a read that landed after this.
  */
 const readinessProofMaxTimeoutMs = 4000;
+/** A control that is not there yet may be a page still loading (Installer). */
+const readinessAbsentMaxTimeoutMs = 10_000;
 
 /**
  * Choosing between same-titled windows is not a stability judgment: the proof
@@ -986,7 +988,7 @@ class StepRunner {
       const saw = reads ? describeProofReads(proofReads) : '';
       return new Fault('TARGET_NOT_READY',
         `${describeTarget(step)} was not ready ${elapsed} ` +
-        `${selecting ? 'while its window was being chosen' : 'after the window was brought forward'}: ` +
+        `${selecting ? 'while its window was being chosen' : 'after the window was brought forward'}${binding === undefined ? '' : ` in window ${binding.windowId} "${binding.observedTitle}"`}: ` +
         `${problem === unreadProblem && candidates.length ? 'the window choice did not settle before its deadline' : problem} ` +
         `(${reads} read${reads === 1 ? '' : 's'} of the bound window` +
         `${saw ? `; ${saw}` : ''}` +
@@ -1150,6 +1152,12 @@ class StepRunner {
         }
         if (read !== undefined) {
           proofReads.push(read);
+          // A control that is absent (or disabled) while a page rebuilds gets a
+          // longer ceiling than a control that keeps moving: Installer swaps a
+          // licence sheet for the next pane and briefly reports no 继续 at all.
+          if (!selecting && read.signature === undefined) {
+            proofCapAt = Math.max(proofCapAt, proofStartedAt + readinessAbsentMaxTimeoutMs);
+          }
           // The timeout wording follows what the adopted reads actually saw. A
           // target has changed only when two reads name a different place or
           // state; a single observation keeps that read's own reason (missing,
