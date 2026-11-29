@@ -155,6 +155,22 @@ test('a step time is optional, never negative, and leaves older flows valid', ()
   assert.equal(flowV2Check.Check(fraction), false);
 });
 
+test('a window move stores a relative delta, not an absolute origin', () => {
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move', name: 'Window move',
+    steps: [{
+      id: 'move', kind: 'move_window',
+      scope: { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'notes', windowTitle: 'QA Notes' },
+      delta: [120, -35], durationMs: 320,
+    }],
+  });
+  assert.deepEqual(flow.steps[0].delta, [120, -35]);
+  assert.equal(flowV2Check.Check(flow), true);
+  const short = structuredClone(flow);
+  short.steps[0].delta = [120];
+  assert.equal(flowV2Check.Check(short), false);
+});
+
 test('a hover point is optional, bounded and leaves older flows valid', () => {
   const hoverFlow = point => ({
     version: 2, id: 'hover-point', name: 'Hover point',

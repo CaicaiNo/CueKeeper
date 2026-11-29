@@ -2093,6 +2093,10 @@ export class GlobalRecording {
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
+    // A title-bar drag moves the window itself. Detect it before the
+    // content-drag gates: it has no element endpoints, and its window moves
+    // under the pointer, so endpoint hits and centering cannot describe it.
+    if (await this.detectWindowMove(binding, event)) return;
     if (event.fromWindowNumber && event.toWindowNumber && event.fromWindowNumber !== event.toWindowNumber) {
       this.pushGap('CROSS_SCOPE_GESTURE');
       return;
@@ -2146,6 +2150,71 @@ export class GlobalRecording {
       ...(event.path.length ? { path: event.path.slice(0, dragPathLimit) } : {}),
       ...(event.button === 'right' ? { button: 'right' } : {}),
     });
+  }
+
+  /**
+   * The tree most recently read before an event, or undefined when it is too
+   * old to describe the same screen.
+   */
+  private treeBefore(binding: WindowBinding, seen: number): Snapshot | undefined {
+    const entries = [binding.settled, binding.cache]
+      .filter((entry): entry is { snapshot: Snapshot; at: number } => !!entry &&
+        entry.at <= seen && seen - entry.at <= this.snapshotTtlMs)
+      .sort((a, b) => b.at - a.at);
+    return entries[0]?.snapshot;
+  }
+
+  /**
+   * Whether a drag moved the bound window, and if so records the relative
+   * vector. The pointer delta is the gesture; the window origin before/after it
+   * is the proof. No absolute start or end point enters the flow, so replay can
+   * apply the same vector from wherever the window is then.
+   */
+  private async detectWindowMove(
+    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'drag' }>,
+  ): Promise<boolean> {
+    if (event.button === 'right') return false;
+    const pointer: [number, number] = [
+      Math.round(event.to[0] - event.from[0]),
+      Math.round(event.to[1] - event.from[1]),
+    ];
+    if (Math.abs(pointer[0]) < 3 && Math.abs(pointer[1]) < 3) return false;
+    const before = this.treeBefore(binding, event.seen);
+    let post: Snapshot | undefined;
+    try {
+      post = (await this.readWindow(binding)).snapshot;
+    } catch {
+      return false;
+    }
+    const after = post?.tree.bounds;
+    if (!after) return false;
+    const pre = before?.tree.bounds ?? {
+      x: after.x - pointer[0], y: after.y - pointer[1], width: after.width, height: after.height,
+    };
+    // A window move keeps the size; a resize is a different gesture.
+    if (Math.abs(pre.width - after.width) > 2 || Math.abs(pre.height - after.height) > 2) return false;
+    const delta: [number, number] = [after.x - pre.x, after.y - pre.y];
+    if (Math.abs(delta[0]) < 3 && Math.abs(delta[1]) < 3) return false;
+    // With a real pre-drag tree, the window's own origin change is the truth;
+    // a screen edge can make it shorter than the pointer delta. Without one,
+    // the pre-drag origin is derived from the pointer, so require agreement.
+    if (!before && (Math.abs(delta[0] - pointer[0]) > 2 || Math.abs(delta[1] - pointer[1]) > 2)) {
+      return false;
+    }
+    // The press must be in the title bar/chrome band, not in the content. The
+    // 64-point band covers standard and custom Electron title bars.
+    if (event.from[0] < pre.x - 2 || event.from[0] > pre.x + pre.width + 2 ||
+        event.from[1] < pre.y - 2 || event.from[1] > pre.y + 64) return false;
+    if (!this.claim(event, binding)) return true;
+    this.ensureScope(binding);
+    this.push({
+      kind: 'move_window',
+      scope: this.windowScope(binding),
+      delta: [Math.round(delta[0]), Math.round(delta[1])],
+      durationMs: Math.max(0, Math.min(60_000, Math.round(event.durationMs))),
+    });
+    this.cacheTree(binding, post!, this.now());
+    return true;
   }
 
   private async onText(event: Extract<CaptureEvent, { kind: 'text' }>) {

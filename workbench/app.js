@@ -52,7 +52,7 @@ const batchView = createBatchView({
 
 const KIND_ICONS = {
   click: 'pointer', doubleClick: 'pointerDouble', tripleClick: 'pointerDouble', rightClick: 'pointerRight',
-  scroll: 'wheel', drag: 'drag', hover: 'pointer', paste: 'clipboard', type: 'text', key: 'keyboard', wait: 'clock', assert: 'checkCircle',
+  scroll: 'wheel', drag: 'drag', move_window: 'appWindow', hover: 'pointer', paste: 'clipboard', type: 'text', key: 'keyboard', wait: 'clock', assert: 'checkCircle',
   behavior: 'layers', shell: 'terminal',
   launch_app: 'play', activate_app: 'appWindow', focus_window: 'crosshair',
   open_system_surface: 'layers', surface_press: 'pointer', manual_checkpoint: 'checkCircle', gap: 'list',
@@ -61,7 +61,7 @@ const KIND_ICONS = {
 /** The color a kind is read as: primary action, secondary text, accent key. */
 const KIND_TONES = {
   click: 'primary', doubleClick: 'primary', tripleClick: 'primary', rightClick: 'primary', hover: 'primary',
-  surface_press: 'primary', scroll: 'info', drag: 'info', paste: 'secondary', type: 'secondary',
+  surface_press: 'primary', scroll: 'info', drag: 'info', move_window: 'info', paste: 'secondary', type: 'secondary',
   key: 'accent', wait: 'info', assert: 'success', behavior: 'secondary', shell: 'neutral',
   launch_app: 'ghost', activate_app: 'ghost', focus_window: 'ghost', open_system_surface: 'ghost',
   manual_checkpoint: 'warning', gap: 'warning',

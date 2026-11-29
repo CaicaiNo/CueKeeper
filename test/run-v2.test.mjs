@@ -118,6 +118,15 @@ function fakeWorld(options = {}) {
       state.focused = windowId;
       state.hooks.afterFocus?.(state, windowId);
     },
+    async moveWindow(windowId, x, y) {
+      state.calls.push(['moveWindow', windowId, x, y]);
+      const window = byId(windowId);
+      if (!window) throw new Fault('WINDOW_NOT_FOUND', 'no such window');
+      const bounds = window.data.tree.bounds;
+      if (!bounds) throw new Fault('WINDOW_POSITION', 'no window bounds');
+      window.data.tree.bounds = { ...bounds, x, y };
+      return delivered('moveWindow');
+    },
     async focusedWindow() {
       const window = byId(state.focused);
       return window ? { id: window.id, title: window.title } : undefined;
@@ -1257,6 +1266,41 @@ test('a hover target with no bounds and no recorded point is unresolved', async 
   assert.equal(entry(report, 'hover-canvas').code, 'HOVER_UNRESOLVED');
   assert.match(entry(report, 'hover-canvas').message, /group "canvas" has no bounds to move to/);
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
+});
+
+test('a window move applies its relative delta from the current origin', async t => {
+  const { world, run } = harness(t);
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move', name: 'Window move',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'move', kind: 'move_window', scope: notesScope,
+      delta: [120, -35], durationMs: 320,
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-21', 220, 65]]);
+  assert.equal(entry(report, 'move').delivery, 'delivered_verified');
+});
+
+test('a window move is relative when the window starts elsewhere', async t => {
+  const windows = initialWindows();
+  windows.find(window => window.id === 'w-21').data.tree.bounds = {
+    x: 300, y: 200, width: 800, height: 600,
+  };
+  const { world, run } = harness(t, { windows });
+  const flow = parseFlowV2({
+    version: 2, id: 'window-move-relative', name: 'Window move relative',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'move', kind: 'move_window', scope: notesScope, delta: [120, -35],
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'moveWindow'), [['moveWindow', 'w-21', 420, 165]],
+    'the current origin 300,200 is used, not the recorded start');
 });
 
 test('a recorded hover point outside the bound window stops before any move', async t => {

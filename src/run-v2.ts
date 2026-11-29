@@ -1504,6 +1504,8 @@ class StepRunner {
       case 'activate_app':
         await this.resolver.requireRunning(step.scope.app);
         return {};
+      case 'move_window':
+        return this.moveWindowStep(step);
       case 'focus_window':
         try {
           await this.resolver.focusAfter(step.scope);
@@ -1662,6 +1664,43 @@ class StepRunner {
    * A control that can no longer be proved in the window is not clicked at its
    * old bounds: stale coordinates may belong to a different control by now.
    */
+  /**
+   * Move the bound window by the recorded delta. The flow stores no absolute
+   * origin: the current window position is the base, so a window that starts
+   * elsewhere still receives the same gesture. The driver's move is verified
+   * against a fresh read; a screen-edge clamp is reported, not hidden.
+   */
+  private async moveWindowStep(
+    step: Extract<StepV2, { kind: 'move_window' }>,
+  ): Promise<StepOutcome> {
+    const binding = await this.resolver.resolveWindow(step.scope);
+    const before = await this.resolver.snapshot(binding);
+    const origin = before.tree.bounds;
+    if (!origin) {
+      throw new Fault('UNSAFE_POINT', 'The bound window has no bounds to move from');
+    }
+    const target: Point = [
+      Math.round(origin.x + step.delta[0]),
+      Math.round(origin.y + step.delta[1]),
+    ];
+    await this.desktop.moveWindow(binding.windowId, target[0], target[1]);
+    const after = await this.resolver.snapshot(binding);
+    const next = after.tree.bounds;
+    if (!next) {
+      throw new Fault('UNSAFE_POINT', 'The bound window has no bounds after the move');
+    }
+    const moved: Point = [Math.round(next.x - origin.x), Math.round(next.y - origin.y)];
+    const exact = Math.abs(moved[0] - step.delta[0]) <= 2 &&
+      Math.abs(moved[1] - step.delta[1]) <= 2;
+    return {
+      delivery: exact ? 'delivered_verified' : 'delivered_unverified',
+      message: exact
+        ? `moved the window by ${moved[0]},${moved[1]}`
+        : `WINDOW_MOVE_CLAMPED: requested ${step.delta[0]},${step.delta[1]}, ` +
+          `observed ${moved[0]},${moved[1]} (the window edge or display bounds constrained it)`,
+    };
+  }
+
   private async clickWithRecovery(
     binding: WindowBinding,
     resolved: Actionable,

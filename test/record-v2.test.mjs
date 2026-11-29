@@ -5740,6 +5740,58 @@ test('an anonymous Electron container with an identifier becomes that control', 
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a title-bar drag records a relative window move', async () => {
+  const post = plainWindow(44, 'aTrust', { x: 520, y: 65, width: 900, height: 600 });
+  const recording = new GlobalRecording(async () => structuredClone(post), { now: () => NOW });
+
+  // No cached pre-drag tree: the window read and the pointer delta are enough
+  // to prove the move, so a cold title-bar drag still becomes a step.
+  await recording.add(parseCaptureEvent({
+    kind: 'drag', t: 100, seen: NOW, from: [500, 120], to: [620, 85],
+    durationMs: 320, focusGeneration: 1, secure: false, decision: 'record',
+    button: 'left', modifiers: [], path: [],
+    fromWindowNumber: 44, toWindowNumber: 44,
+    owner: { ...ATRUST_OWNER, role: 'AXGroup' },
+  }));
+  const flow = recording.finish();
+  const move = flow.steps.find(step => step.kind === 'move_window');
+  assert.ok(move, JSON.stringify(flow.steps));
+  assert.deepEqual(move.delta, [120, -35]);
+  assert.equal(move.durationMs, 320);
+  assert.equal(move.scope.windowTitle, 'aTrust');
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+});
+
+test('a title-bar drag uses the cached pre-drag window bounds', async () => {
+  const pre = plainWindow(44, 'aTrust', { x: 400, y: 100, width: 900, height: 600 }, [{
+    role: 'statictext', name: '工作台', ref: '@trust:e2',
+    bounds: { x: 420, y: 200, width: 100, height: 30 }, states: [], secure: false, children: [],
+  }]);
+  const post = plainWindow(44, 'aTrust', { x: 520, y: 65, width: 900, height: 600 });
+  let reads = 0;
+  const recording = new GlobalRecording(async () => {
+    reads += 1;
+    return structuredClone(reads === 1 ? pre : post);
+  }, { now: () => NOW });
+
+  await recording.add(parseCaptureEvent({
+    kind: 'hover', t: 100, seen: NOW, point: [450, 215], dwellMs: 300,
+    focusGeneration: 1, secure: false, decision: 'record',
+    owner: { ...ATRUST_OWNER, role: 'AXGroup' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'drag', t: 500, seen: NOW, from: [500, 120], to: [620, 85],
+    durationMs: 320, focusGeneration: 1, secure: false, decision: 'record',
+    button: 'left', modifiers: [], path: [],
+    fromWindowNumber: 44, toWindowNumber: 44,
+    owner: { ...ATRUST_OWNER, role: 'AXGroup' },
+  }));
+  const flow = recording.finish();
+  const move = flow.steps.find(step => step.kind === 'move_window');
+  assert.deepEqual(move.delta, [120, -35]);
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+});
+
 test('a named Electron container names the child under the click point', async () => {
   // aTrust names the whole left-nav group "设置"; the click actually landed on
   // the "工作台" label inside it. A named group therefore also reads the tree.

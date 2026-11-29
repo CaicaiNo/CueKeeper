@@ -141,6 +141,10 @@
                 "type": "string"
               },
               {
+                "const": "move_window",
+                "type": "string"
+              },
+              {
                 "const": "hover",
                 "type": "string"
               },
