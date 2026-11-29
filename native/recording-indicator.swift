@@ -196,8 +196,8 @@ private final class IndicatorPanel: NSPanel {
         let frame = screen.frame
         let size = frame.size
         let hudWidth = min(240, size.width - 20)
-        hud = NSRect(x: (size.width - hudWidth) / 2, y: screen.visibleFrame.maxY - frame.minY - 50,
-                     width: hudWidth, height: 38)
+        hud = NSRect(x: (size.width - hudWidth) / 2, y: screen.visibleFrame.maxY - frame.minY - 56,
+                     width: hudWidth, height: 44)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isOpaque = false
@@ -252,7 +252,7 @@ private final class IndicatorPanel: NSPanel {
         // child window over the plate accepts clicks. That keeps the rest of the
         // desktop clickable while the pause/stop icons remain real buttons.
         let controlsWidth: CGFloat = mode == .replay ? 24 : 54
-        let controlsHeight: CGFloat = 26
+        let controlsHeight: CGFloat = 34
         let controlsFrame = NSRect(
             x: frame.minX + hud.maxX - controlsWidth - 8,
             y: frame.minY + hud.minY + (hud.height - controlsHeight) / 2,
@@ -374,20 +374,33 @@ private final class IndicatorControlPanel: NSPanel {
         view.layer?.backgroundColor = NSColor.clear.cgColor
         contentView = view
 
+        let buttonY: CGFloat = 10
         if mode == .recording {
             let pause = makeButton(symbol: "pause.fill", tint: .white,
                                    tooltip: "暂停（⌃⌥P）", action: #selector(pausePressed))
-            pause.frame = NSRect(x: 0, y: (frame.height - 26) / 2, width: 24, height: 26)
+            pause.frame = NSRect(x: 0, y: buttonY, width: 24, height: 24)
             view.addSubview(pause)
+            view.addSubview(shortcutLabel("⌃⌥P", x: 0, width: 24))
             pauseButton = pause
         }
         let stop = makeButton(symbol: "stop.fill", tint: accent,
                               tooltip: mode == .replay ? "结束回放（⌃⌥X）" : "停止录制（⌃⌥X）",
                               action: #selector(stopPressed))
         let stopX: CGFloat = mode == .recording ? 30 : 0
-        stop.frame = NSRect(x: stopX, y: (frame.height - 26) / 2, width: 24, height: 26)
+        stop.frame = NSRect(x: stopX, y: buttonY, width: 24, height: 24)
         view.addSubview(stop)
+        view.addSubview(shortcutLabel("⌃⌥X", x: stopX, width: 24))
         stopButton = stop
+    }
+
+    private func shortcutLabel(_ text: String, x: CGFloat, width: CGFloat) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
+        label.textColor = NSColor.white.withAlphaComponent(0.62)
+        label.alignment = .center
+        label.lineBreakMode = .byClipping
+        label.frame = NSRect(x: x, y: 0, width: width, height: 9)
+        return label
     }
 
     private func makeButton(symbol: String, tint: NSColor, tooltip: String,
