@@ -1018,6 +1018,10 @@ class StepRunner {
     let previous: string | undefined;
     let problem = unreadProblem;
     let reads = 0;
+    /** Consecutive reads that could not find the target at all. */
+    let absentReads = 0;
+    /** A page that moved to another window is looked for once. */
+    let rescans = 0;
     /**
      * Evidence that landed at or past its phase's deadline, or after the proof
      * was cancelled, is not evidence. Checked before a result is adopted, before
@@ -1109,7 +1113,10 @@ class StepRunner {
           }
           reads += 1;
           read = this.readinessOf(snapshot, binding!, step);
-          if (pinnedTarget !== undefined && step.kind === 'click') {
+          // The pin keeps a fallback from silently switching to a different
+          // row. A target that is simply absent is a page in transition, not a
+          // switched target: the rescan below may find it in another window.
+          if (pinnedTarget !== undefined && step.kind === 'click' && read.signature !== undefined) {
             let current: string;
             try {
               current = clickLocatorKey(this.clickTargetOf(step, snapshot).locator);
@@ -1125,6 +1132,7 @@ class StepRunner {
           // turns it into TARGET_NOT_READY. That includes a fallback candidate
           // whose tree simply does not hold the target: the step already chose
           // a window it could not prove, so a second read is another guess.
+          //
           // The app is still building the window we need: a licence sheet can
           // answer "snapshot not supported" for several seconds after it is
           // listed. Give each unreadable round more time instead of turning the
@@ -1155,8 +1163,18 @@ class StepRunner {
           // A control that is absent (or disabled) while a page rebuilds gets a
           // longer ceiling than a control that keeps moving: Installer swaps a
           // licence sheet for the next pane and briefly reports no 继续 at all.
-          if (!selecting && read.signature === undefined) {
+          const missing = read.signature === undefined &&
+            read.observed === 'no such control in the tree';
+          if (!selecting && missing) {
+            absentReads += 1;
             proofCapAt = Math.max(proofCapAt, proofStartedAt + readinessAbsentMaxTimeoutMs);
+            // A control that is not there yet is a page still loading, not a
+            // slow read: spend the absence ceiling waiting for it rather than
+            // letting the short stability budget end the step.
+            deadline = Math.max(deadline, proofCapAt);
+            arm(deadline);
+          } else {
+            absentReads = 0;
           }
           // The timeout wording follows what the adopted reads actually saw. A
           // target has changed only when two reads name a different place or
@@ -1180,6 +1198,56 @@ class StepRunner {
         // A read that outlived the deadline is not evidence.
         live(problem);
         if (read?.refuse) return { binding: binding!, snapshot: snapshot! };
+        // Installer can replace its pane with a new window while the old one
+        // stays alive and readable but empty. After two misses, ask the same
+        // fallback proof whether another window now holds the target. Only a
+        // proven window is adopted, nothing is dispatched yet, and this happens
+        // at most once so a flapping app cannot make the proof chase windows.
+        if (!selecting && read !== undefined && read.signature === undefined &&
+            read.observed === 'no such control in the tree' &&
+            absentReads >= 2 && rescans === 0 && fallback !== undefined && binding !== undefined) {
+          rescans += 1;
+          absentReads = 0;
+          const current = binding.windowId;
+          try {
+            // The resolver caches the key's window; a pane that moved to a new
+            // window needs a fresh inventory, and nothing has been dispatched.
+            this.resolver.forgetWindow(step.scope.windowKey);
+            const next = await this.withinDeadline(
+              this.resolver.resolveWindow(step.scope, pick, {
+                repair: false,
+                fallback: fallbackProof,
+                ...(fallbackAll ? { fallbackAll: true } : {}),
+              }),
+              deadline, () => fail(problem, reads));
+            if (next.windowId !== current) {
+              binding = next;
+              if (next.fallback) fallbackUsed = true;
+              await this.withinDeadline(
+                this.resolver.confirmForeground(next, cancel.signal, () => live(problem)),
+                deadline, () => fail(problem, reads));
+              previous = undefined;
+              proofReads.length = 0;
+              reads = 0;
+              selectionRead = undefined;
+              proved = undefined;
+              proofStartedAt = performance.now();
+              deadline = proofStartedAt + readinessProofTimeoutMs;
+              proofCapAt = proofStartedAt + readinessAbsentMaxTimeoutMs;
+              arm(deadline);
+              problem = 'the target moved to another window';
+              live(problem);
+              continue;
+            }
+          } catch (error) {
+            const fault = toFault(error);
+            // No readable window holds the target yet. Stay on the current
+            // binding; the absence ceiling decides whether this was a page
+            // rebuild or a target that is really gone.
+            if (!['WINDOW_NOT_FOUND', 'AMBIGUOUS_TARGET', 'ACTION_NOT_SUPPORTED',
+                  'PERM_DENIED', 'TARGET_NOT_READY'].includes(fault.code)) throw error;
+          }
+        }
         if (read?.signature !== undefined && read.signature === previous) {
           // The windows were read over a moment in which the operator can take
           // the foreground away. Dispatch only happens while the run still

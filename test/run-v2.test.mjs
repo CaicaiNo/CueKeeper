@@ -4252,6 +4252,48 @@ test('HAOC-227: two slow reads of a stable target agree and press once', async t
     'the proof compared the target across two reads instead of timing out after the first');
 });
 
+test('a target that moves to a newly appeared window is re-bound before input', async t => {
+  const first = windowRecord({
+    id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']],
+  });
+  const { world, run } = harness(t, { windows: [first], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2,
+    id: 'rebind-after-page',
+    name: 'Rebind after page',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [
+      { id: 'activate', kind: 'activate_app', scope: { kind: 'app', app: textedit } },
+      {
+        id: 'press', kind: 'click',
+        scope: { kind: 'window', app: textedit, windowKey: 'notes', windowTitle: 'Gone Notes' },
+        target: { kind: 'element', role: 'button', name: 'Continue' },
+      },
+    ],
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  let reads = 0;
+  world.desktop.snapshotWindow = async id => {
+    if (id === 'w-21') {
+      reads += 1;
+      if (reads === 2) {
+        // The licence pane closes: the old window stays readable but empty,
+        // and the next pane is a new window that holds 继续.
+        withoutContinue(first);
+        world.state.windows.push(windowRecord({
+          id: 'w-22', app: textedit, pid: 601, title: 'QA Notes', fields: [['draft', '@w22:e1']],
+        }));
+      }
+    }
+    return real(id);
+  };
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w22:e9']],
+    'the press followed the page to the window that now holds the control');
+  assert.equal(entry(report, 'press').windowFallback?.actualWindowId, 'w-22');
+});
+
 test('HAOC-227: slow reads of a target that keeps moving still time out with zero input', async t => {
   const { world, run } = harness(t);
   const button = continueButtonOf(world);

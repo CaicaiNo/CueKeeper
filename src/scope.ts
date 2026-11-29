@@ -106,6 +106,16 @@ export class ScopeResolver {
     return this.windows.get(windowKey)?.fallback !== undefined;
   }
 
+  /**
+   * Drop the cached binding for one key. A page can move to a window that did
+   * not exist when the step first bound its key (Installer replaces its pane);
+   * the next resolve must be allowed to see it. Only called before any input,
+   * when a target has been absent across repeated reads.
+   */
+  forgetWindow(windowKey: string): void {
+    this.windows.delete(windowKey);
+  }
+
   identity(app: string): AppIdentitySession {
     return this.identityFor(app);
   }
