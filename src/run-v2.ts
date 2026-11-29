@@ -16,7 +16,7 @@ import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, WindowInfo } fro
 import { parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
-import { Fault, contains, flatten, resolve, toLocator } from './locator.js';
+import { Fault, contains, flatten, hitTest, resolve, toLocator } from './locator.js';
 import type { Located, Node, Point, Snapshot } from './locator.js';
 import { CheckpointFault, runHandOff } from './manual-checkpoint.js';
 import type { CheckpointChannel, CheckpointMetadata } from './manual-checkpoint.js';
@@ -78,7 +78,7 @@ const blockingCodes = new Set([
   'IDENTITY_DEPENDENCY', 'RUN_BUSY', 'RUN_LEASE_FAILED', 'INPUT_MISSING',
   'SURFACE_UNSUPPORTED', 'MANUAL_CHECKPOINT_REQUIRED', 'MANUAL_CHECKPOINT_CANCELLED',
   'MANUAL_CHECKPOINT_TIMEOUT', 'SECURE_INPUT', 'SYSTEM_DIALOG_VISIBLE', 'WAIT_UNSUPPORTED',
-  'UNSAFE_POINT', 'UNSAFE_TARGET', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
+  'UNSAFE_POINT', 'UNSAFE_TARGET', 'POINT_TARGET_UNPROVEN', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
   'COMMAND_TIMEOUT', 'TIMEOUT', 'DESKTOP_DEPENDENCY', 'UNSUPPORTED_PLATFORM',
   'DOWNLOAD_PATH_INVALID', 'DOWNLOAD_NOT_FOUND', 'DOWNLOAD_INCOMPLETE',
   'DOWNLOAD_AMBIGUOUS', 'PROCESS_MISMATCH',
@@ -95,6 +95,29 @@ const transientWaitCodes = new Set(['NOT_FOUND', 'WINDOW_NOT_FOUND', 'APP_NOT_FO
 // Paste needs a control that accepts typed text; a non-editable first responder
 // would swallow Cmd+V without an error.
 const pasteEditable = new Set(['textfield', 'textbox', 'textarea', 'searchfield', 'combobox']);
+
+/** Controls a recorded point may stand in for after a window auto-location. */
+const pointControlRoles = new Set([
+  'button', 'checkbox', 'radio', 'radiobutton', 'switch', 'toggle', 'tab', 'link',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'row', 'cell',
+  'listitem', 'outlineitem', 'outlinerow', 'pop up button', 'popupbutton',
+  'segmented control', 'slider', 'stepper', 'disclosure triangle', 'menu button',
+]);
+
+/** Containers whose hit is not proof that the point names a clickable control. */
+const pointContainerRoles = new Set([
+  'window', 'application', 'group', 'scrollarea', 'webarea', 'layoutarea',
+  'splitgroup', 'panel', 'toolbar', 'outline', 'list', 'table', 'grid', 'text',
+  'statictext', 'image', 'unknown',
+]);
+
+function pointLandsOnControl(node: Node) {
+  const role = node.role.toLowerCase();
+  if (node.secure || node.states.includes('hidden') || pasteEditable.has(role)) return false;
+  if (pointContainerRoles.has(role)) return false;
+  if (pointControlRoles.has(role)) return true;
+  return (node.actions ?? []).some(action => /^(click|press|axpress)$/i.test(action));
+}
 
 function toFault(error: unknown): Fault {
   if (error instanceof Fault) return error;
@@ -836,6 +859,7 @@ class StepRunner {
   private async awaitReadyWindow(
     step: ReadinessGatedStep,
     fallback?: (candidate: WindowInfo) => Promise<Snapshot>,
+    fallbackToActivated = false,
   ): Promise<{ binding: WindowBinding; snapshot: Snapshot }> {
     // The same same-title disambiguation the step itself will use: the gate must
     // not turn a window the flow can prove into an ambiguity, and a window that
@@ -987,6 +1011,7 @@ class StepRunner {
               this.resolver.resolveWindow(step.scope, pick, {
                 repair: false,
                 ...(fallbackProof === undefined ? {} : { fallback: fallbackProof }),
+                ...(fallbackToActivated ? { fallbackToActivated: true } : {}),
               }),
               deadline, () => fail(problem, reads));
             if (binding.fallback) fallbackUsed = true;
@@ -1541,11 +1566,37 @@ class StepRunner {
               throw new Fault('UNSAFE_POINT',
                 'A recorded click point is outside the bound window; edit the step to an element target');
             }
+            // A point click can only use an auto-located window when the point
+            // still lands on a clickable control. The tree is the proof; a
+            // text area or blank container is not, so it is refused instead of
+            // pressing whatever happens to sit there.
+            let proof: Located | undefined;
+            if (binding.fallback !== undefined) {
+              try {
+                proof = hitTest(snapshot!, point);
+              } catch (error) {
+                if (error instanceof Fault && error.code === 'AMBIGUOUS_HIT') {
+                  throw new Fault('POINT_TARGET_UNPROVEN',
+                    `The recorded point ${point.join(',')} overlaps more than one control in the auto-located window; edit the step and pick the target again`);
+                }
+                throw error;
+              }
+              if (!proof || !pointLandsOnControl(proof.node)) {
+                throw new Fault('POINT_TARGET_UNPROVEN',
+                  `The recorded point ${point.join(',')} no longer names a clickable control in the auto-located window ` +
+                  `"${binding.observedTitle}"; edit the step and pick the target again`);
+              }
+            }
             const delivery = await this.desktop.clickPoint(snapshot!, this.targetOf(binding), point, {
               ...(step.count === undefined ? {} : { count: step.count as 1 | 2 | 3 }),
               ...(step.button === undefined ? {} : { button: step.button }),
             });
-            return delivery === undefined ? {} : { delivery };
+            return {
+              ...(delivery === undefined ? {} : { delivery }),
+              ...(proof === undefined ? {} : {
+                message: `the recorded point was proven against ${describeControl(proof.node)}`,
+              }),
+            };
           }
           // A right click on a list container means "the item selected inside
           // it". Finder records a context-menu click on the outline, but the
@@ -1905,7 +1956,12 @@ class StepRunner {
     // The proof reads the candidate once and the step dispatches from that tree.
     const proofBox: { tree?: Snapshot } = {};
     const takeProof = (): Snapshot | undefined => proofBox.tree;
-    const fallback = step === undefined ? undefined : async (candidate: WindowInfo) => {
+    // A point target cannot prove which window holds it. Once the recorded
+    // title is gone, use the window the preceding activation brought forward
+    // (or the sole visible window), then let the point gate check it is inside
+    // that window. An element target keeps the stricter proof below.
+    const pointClick = step?.kind === 'click' && step.target.kind === 'point';
+    const fallback = step === undefined || pointClick ? undefined : async (candidate: WindowInfo) => {
       const proof = await this.proveWindowFallback(candidate, step, scope.app);
       proofBox.tree = proof;
       return proof;
@@ -1917,13 +1973,14 @@ class StepRunner {
       if (gate && attempt === 0) {
         // The proof hands back the very snapshot the step dispatches from, so
         // the target it accepted is the target that is pressed.
-        ({ binding, snapshot } = await this.awaitReadyWindow(step as ReadinessGatedStep, fallback));
+        ({ binding, snapshot } = await this.awaitReadyWindow(
+          step as ReadinessGatedStep, fallback, pointClick));
         await this.recheckInputGates();
       } else {
         binding = await this.resolver.resolveWindow(
           scope,
           step ? candidates => this.pickSameTitled(candidates, step) : undefined,
-          fallback === undefined ? undefined : { fallback },
+          fallback !== undefined ? { fallback } : pointClick ? { fallbackToActivated: true } : undefined,
         );
         await this.resolver.confirmForeground(binding);
         const provenTree = takeProof();

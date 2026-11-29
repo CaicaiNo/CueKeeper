@@ -2077,7 +2077,7 @@ test('a single-window fallback proves the step target before binding', async t =
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w97:e1']]);
 });
 
-test('a single-window fallback cannot bind a coordinate click', async t => {
+test('a single-window fallback proves a coordinate click before binding', async t => {
   const { world, run } = finderWorld(t, {
     headed: true,
     windows: [retitledWindow('w-97', '桌面', 'README.md')],
@@ -2086,13 +2086,13 @@ test('a single-window fallback cannot bind a coordinate click', async t => {
   const report = await run(gatedFallbackFlow({
     id: 'open-pkg', kind: 'click', count: 2,
     scope: { kind: 'window', app: finderApp, windowKey: 'git', windowTitle: 'git' },
-    target: { kind: 'point', point: [200, 200] },
+    target: { kind: 'point', point: [120, 150] },
   }));
-  const failed = entry(report, 'open-pkg');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /a point cannot prove/);
-  assert.deepEqual(callsOf(world, 'clickPoint'), []);
-  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.equal(passed.windowFallback?.reason, 'only_window');
+  assert.match(passed.message ?? '', /recorded point was proven against row/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [120, 150], 2]]);
 });
 
 test('a single-window fallback cannot bind a key step', async t => {
@@ -2379,7 +2379,26 @@ test('a focused fallback window without the target uses another window that prov
     'the focused window is tried first, then the target-proven one');
 });
 
-test('a recorded point never falls back to another window', async t => {
+test('a recorded point uses the activated window when the recorded title is gone', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: 'w-97',
+  });
+  const report = await run(pointClickFlow([120, 150]));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.deepEqual(passed.windowFallback, {
+    reason: 'focused', recordedTitle: 'Finder', actualTitle: '桌面', actualWindowId: 'w-97',
+  });
+  assert.match(passed.message, /recorded point was proven against row/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [120, 150], 2]]);
+});
+
+test('an auto-located point over a text area is refused, not clicked', async t => {
   const { world, run } = finderWorld(t, {
     headed: true,
     windows: [
@@ -2390,10 +2409,25 @@ test('a recorded point never falls back to another window', async t => {
   });
   const report = await run(pointClickFlow([200, 200]));
   const failed = entry(report, 'open-pkg');
-  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
-  assert.match(failed.message, /a point cannot prove it still names the same control in another window/);
+  assert.equal(failed.code, 'POINT_TARGET_UNPROVEN');
+  assert.match(failed.message, /no longer names a clickable control/);
   assert.deepEqual(callsOf(world, 'clickPoint'), []);
-  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+});
+
+test('a recorded point does not guess when no window was activated', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [
+      retitledWindow('w-98', '下载', 'notes.txt'),
+      retitledWindow('w-97', '桌面', 'README.md'),
+    ],
+    focused: undefined,
+  });
+  const report = await run(pointClickFlow([200, 200]));
+  const failed = entry(report, 'open-pkg');
+  assert.equal(failed.code, 'WINDOW_NOT_FOUND');
+  assert.match(failed.message, /none is the activated window/);
+  assert.deepEqual(callsOf(world, 'clickPoint'), []);
 });
 
 test('without a focused window the only non-minimized window stands in and is focused once', async t => {
