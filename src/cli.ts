@@ -44,7 +44,7 @@ import { blockedShellReport, runFlow } from './run.js';
 import { startReplayIndicator } from './indicator.js';
 import type { ShellRunOptions } from './run.js';
 import { runFlowV2 } from './run-v2.js';
-import { confirmSecureDialog, secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
+import { confirmSecureDialog, revealPasswordPrompt, secureDialogVisible, submitSecurePassword } from './auto-checkpoint.js';
 import { createRootPrivilegeRunner } from './shell-privilege.js';
 import { createSudoKeychainStore, runSudoCommand } from './sudo-credential.js';
 import { flowHasShellDefinitions, reachableShells, shellGate } from './shell.js';
@@ -592,6 +592,12 @@ async function main() {
                   // field without turning on the global secure-input flag. The
                   // dialog itself is the evidence the prompt has appeared.
                   if (await secureDialogVisible(desktop)) break;
+                  // Touch ID sheets hide the password field behind 使用密码.
+                  // Reveal it and let the next poll find the secure field.
+                  if (await revealPasswordPrompt(desktop)) {
+                    await sleep(250, undefined, { signal });
+                    continue;
+                  }
                   if (Date.now() >= deadline) {
                     throw new Fault('SECURE_INPUT_FAILED',
                       'The system password prompt did not appear before the automatic input deadline');

@@ -50,6 +50,38 @@ export async function secureDialogVisible(desktop: Desktop): Promise<boolean> {
 }
 
 /**
+ * macOS shows Touch ID first and hides the password field behind a
+ * "使用密码" button. Clicking it is not secret input; it only reveals the
+ * secure field the automatic checkpoint then fills. Only trusted
+ * authorization windows are eligible.
+ */
+export async function revealPasswordPrompt(desktop: Desktop): Promise<boolean> {
+  const windows = await desktop.listAllWindows();
+  const apps = await desktop.listApps();
+  const byPid = new Map(apps.filter(app => app.bundleId).map(app => [app.pid, app]));
+  const trusted = /security|authoriz|coreservices|installer|安装|授权|认证/i;
+  const labels = /^(使用密码|输入密码|使用密码…|use password|enter password|password)(…|\.\.\.)?$/i;
+  for (const window of windows) {
+    const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
+    const label = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.title}`;
+    if (!trusted.test(label)) continue;
+    let snapshot;
+    try {
+      snapshot = await desktop.snapshotWindow(window.id);
+    } catch {
+      continue;
+    }
+    const button = flatten(snapshot.tree).find(entry => entry.node.ref &&
+      entry.node.role.toLowerCase() === 'button' &&
+      labels.test((entry.node.name ?? '').trim()));
+    if (!button?.node.ref) continue;
+    await desktop.click(button.node.ref);
+    return true;
+  }
+  return false;
+}
+
+/**
  * Press the authorization sheet's own confirm button. Return submits the
  * default button on most sheets, but Installer's sheet does not always make
  * 同意 the default; after the password is set, an explicit click is the

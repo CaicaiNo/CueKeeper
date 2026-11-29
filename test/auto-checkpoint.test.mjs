@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { confirmSecureDialog, secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
+import { confirmSecureDialog, revealPasswordPrompt, secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
 
 function snapshot(windowId, title, nodes) {
   return {
@@ -113,6 +113,37 @@ test('a dialog with only a cancel button is not confirmed', async () => {
   });
   assert.equal(await confirmSecureDialog(desktop), false);
   assert.deepEqual(desktop.calls, [['snapshotWindow', 'w-installer']]);
+});
+
+test('the Touch ID sheet is advanced to its password field', async () => {
+  const sheet = snapshot('w-installer', '安装器', [{
+    role: 'button', name: '使用密码', ref: '@i:pw', states: [], children: [],
+    bounds: { x: 300, y: 200, width: 100, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 44, bundleId: 'com.apple.installer', name: '安装器' }],
+    windows: [{ id: 'w-installer', title: '安装器', pid: 44, isFocused: true }],
+    snapshots: { 'w-installer': sheet },
+  });
+  assert.equal(await revealPasswordPrompt(desktop), true);
+  assert.deepEqual(desktop.calls, [
+    ['snapshotWindow', 'w-installer'],
+    ['click', '@i:pw'],
+  ]);
+});
+
+test('a password-manager window is not advanced by the reveal button', async () => {
+  const sheet = snapshot('w-manager', '密码管理器', [{
+    role: 'button', name: '使用密码', ref: '@m:pw', states: [], children: [],
+    bounds: { x: 300, y: 200, width: 100, height: 24 },
+  }]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 45, bundleId: 'com.example.passwordmanager', name: 'Password Manager' }],
+    windows: [{ id: 'w-manager', title: '密码管理器', pid: 45, isFocused: true }],
+    snapshots: { 'w-manager': sheet },
+  });
+  assert.equal(await revealPasswordPrompt(desktop), false);
+  assert.deepEqual(desktop.calls, [], 'the untrusted window was not even read');
 });
 
 test('an unrelated focused password field is never written', async () => {
