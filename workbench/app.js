@@ -1465,7 +1465,9 @@ async function v2LiveDialog() {
       storedWarning = error instanceof Error ? error.message : String(error);
     }
   }
-  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const confirmed = el('input', {
+    type: 'checkbox', className: 'checkbox checkbox-sm', checked: true,
+  });
   const remember = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
   const controls = new Map((flow.inputs ?? []).map(name => {
     const entry = stored.values?.[name];
