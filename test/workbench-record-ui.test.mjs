@@ -153,7 +153,7 @@ test('the record controls start the recorder, surface errors, and reload after t
   const stopButton = document.getElementById('record-stop');
   const timer = document.getElementById('record-timer');
   const message = document.getElementById('record-message');
-  assert.equal(startButton.textContent, '开始录制');
+  assert.equal(startButton.title, '开始录制');
   assert.equal(stopButton.hidden, true);
   assert.equal(timer.textContent, '未录制');
   assert.equal(calls[0].url, '/api/record/status');
@@ -168,7 +168,7 @@ test('the record controls start the recorder, surface errors, and reload after t
   recheckButton.click();
   await tick();
   assert.equal(startButton.disabled, false);
-  assert.equal(startButton.textContent, '查看录制引导');
+  assert.equal(startButton.attributes.get('aria-label'), '查看录制引导');
   assert.equal(recheckButton.hidden, false);
   assert.match(message.textContent, /录制环境未就绪：recorder/);
   assert.match(startButton.title, /build:recorder/);
@@ -176,7 +176,7 @@ test('the record controls start the recorder, surface errors, and reload after t
   recheckButton.click();
   await tick();
   assert.equal(startButton.disabled, false);
-  assert.equal(startButton.textContent, '开始录制');
+  assert.equal(startButton.title, '开始录制');
   assert.equal(recheckButton.hidden, true);
 
   // A refused start is shown in the page, never as a dialog.

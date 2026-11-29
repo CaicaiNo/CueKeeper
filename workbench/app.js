@@ -120,8 +120,8 @@ const statusCell = (entry, detail) => {
 };
 
 const STATE_TONES = { inferred: 'warning', confirmed: 'success', invalid: 'ghost', deleted: 'ghost' };
-const stateChip = (state, text) => el('span', {
-  className: `state-chip badge badge-soft badge-sm badge-${STATE_TONES[state] ?? 'ghost'} ${state}`,
+const stateChip = (state, text, extra = '') => el('span', {
+  className: `state-chip badge badge-soft badge-sm badge-${STATE_TONES[state] ?? 'ghost'} ${state} ${extra}`.trim(),
 }, text);
 
 function kindChip(action) {
@@ -817,10 +817,12 @@ function renderDraft() {
   $('shell-button').disabled = saving || state.running || state.session?.version === 2;
   $('privilege-button').disabled = saving || state.running || state.session?.version === 2;
   $('run-button').disabled = (!draft.length && !state.running) || saving || state.session?.version === 2;
-  const runLabel = state.running ? '停止' : '运行测试项';
+  const runLabel = state.running ? '结束运行' : '运行测试项';
   const runButton = $('run-button');
-  if (runButton.lastChild?.nodeType === 3) runButton.lastChild.textContent = runLabel;
-  else runButton.append(document.createTextNode(runLabel));
+  runButton.className = `btn btn-sm btn-square ${state.running ? 'btn-soft btn-error' : 'btn-primary'}`;
+  runButton.title = runLabel;
+  runButton.setAttribute('aria-label', runLabel);
+  runButton.replaceChildren(icon(state.running ? 'stop' : 'play'));
   const items = draft.map((entry, index) => {
     const move = offset => {
       [draft[index], draft[index + offset]] = [draft[index + offset], draft[index]];
@@ -1336,7 +1338,7 @@ function renderV2() {
         dirty ? '未保存修改' : diff.changed ? '已保存工作流' : '与录制一致'),
       state.v2Running
         ? stateChip(state.v2Checkpoint ? 'inferred' : 'confirmed',
-          state.v2Checkpoint ? '等待人工授权' : '回放中')
+          state.v2Checkpoint ? '等待人工授权' : '回放中', 'compact')
         : undefined,
       state.templateMode
         ? stateChip('inferred',
@@ -1363,9 +1365,12 @@ function renderV2() {
         ? button('取消标记', () => v2CancelTemplate(), { style: 'small', icon: 'x', disabled: busy })
         : undefined,
       button('dry-run', () => void v2DryRun(), { style: 'small', icon: 'checkCircle', disabled: busy }),
-      button(state.v2Running ? '回放中' : '实时回放', () => state.v2Running ? void v2StopRun() : void v2LiveDialog(), {
-        style: 'small primary', icon: 'play', loading: state.v2Running,
-        title: state.v2Running ? '点击停止回放' : undefined,
+      button(state.v2Running ? '结束回放' : '实时回放', () => state.v2Running ? void v2StopRun() : void v2LiveDialog(), {
+        key: 'v2-replay',
+        style: state.v2Running ? 'small danger' : 'small primary',
+        icon: state.v2Running ? 'stop' : 'play',
+        iconOnly: true,
+        title: state.v2Running ? '结束回放' : '实时回放',
         disabled: !state.v2Running && (busy || !state.allowLive),
       })),
     checkpointPanel() ?? '',
@@ -1520,7 +1525,7 @@ async function v2LiveDialog() {
       : live.revision
         ? `将回放已保存的工作流：${live.path}`
         : `将直接回放导入的录制文件：${live.path}`),
-    muted('会占用前台并可能触发 macOS 权限提示；运行期间点「停止回放」会中断 CLI。'),
+    muted('会占用前台并可能触发 macOS 权限提示；运行期间点红色的结束图标会中断 CLI。'),
     ...(storedWarning ? [muted(`已存参数值读取失败，本次请手动填写：${storedWarning}`)] : []),
     ...(checkpoints.length ? [muted(
       `含 ${checkpoints.length} 个人工检查点：回放会暂停在检查点，由你在真实界面完成授权，` +
@@ -3519,7 +3524,7 @@ function runDialog() {
   void refresh();
 }
 
-for (const [id, name] of [['import-button', 'folder'], ['save-button', 'save'], ['run-button', 'play'],
+for (const [id, name] of [['import-button', 'folder'], ['save-button', 'save'],
   ['shell-button', 'terminal'], ['privilege-button', 'lock'], ['actions-tab', 'list'], ['library-tab', 'layers']]) {
   const node = $(id);
   if (node && !node.querySelector('svg')) node.prepend(icon(name));

@@ -173,7 +173,7 @@ test('a blocked record button opens the guide instead of starting a recording', 
   await import(`../workbench/record.js?guide-blocked=${Date.now()}`);
   await sleep(80);
   const start = document.getElementById('record-start');
-  assert.equal(start.textContent, '查看录制引导');
+  assert.equal(start.attributes.get('aria-label'), '查看录制引导');
   start.click();
   await sleep(50);
   assert.equal(document.getElementById('guide-dialog').open, true);

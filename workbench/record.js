@@ -37,25 +37,39 @@ for (const seconds of COUNTDOWN_CHOICES) {
   countdown.append(option);
 }
 
+/**
+ * Icon-only controls keep the label in title/aria. The glyph itself is CSS
+ * (::before), so record.js stays a plain DOM module with no SVG dependency.
+ */
+function setControl(button, base, label, stateClass, title = label) {
+  button.title = title;
+  button.setAttribute('aria-label', label);
+  button.className = `record-icon ${base}${stateClass ? ` ${stateClass}` : ''}`;
+  button.textContent = '';
+}
+
+const START_BASE = 'btn btn-primary btn-sm btn-square record-start';
+const STOP_BASE = 'btn btn-error btn-sm btn-square record-stop';
+const RECHECK_BASE = 'btn btn-sm btn-square record-recheck';
+
 const startButton = document.createElement('button');
 startButton.type = 'button';
 startButton.id = 'record-start';
-startButton.className = 'btn btn-primary btn-sm';
-startButton.textContent = '开始录制';
+startButton.className = START_BASE;
+setControl(startButton, START_BASE, '开始录制');
 
 const stopButton = document.createElement('button');
 stopButton.type = 'button';
 stopButton.id = 'record-stop';
-stopButton.className = 'btn btn-error btn-sm';
-stopButton.textContent = '停止录制';
+stopButton.className = STOP_BASE;
+setControl(stopButton, STOP_BASE, '停止录制');
 stopButton.hidden = true;
 
 const recheckButton = document.createElement('button');
 recheckButton.type = 'button';
 recheckButton.id = 'record-recheck';
-recheckButton.className = 'btn btn-sm';
-recheckButton.textContent = '重新检查';
-recheckButton.title = '重新检查录制器、权限与 agent-desktop';
+recheckButton.className = RECHECK_BASE;
+setControl(recheckButton, RECHECK_BASE, '重新检查');
 recheckButton.hidden = true;
 
 const timer = document.createElement('span');
@@ -98,6 +112,10 @@ function clock(ms) {
 }
 
 function renderTimer() {
+  // A red dot replaces the words "录制中": the clock itself says the recording
+  // is live, and the status text no longer competes with the timeline.
+  const clockOnly = state.recording && (state.phase === 'recording' || state.phase === undefined);
+  timer.className = clockOnly ? 'record-timer recording' : 'record-timer';
   if (!state.recording) {
     timer.textContent = state.steps === undefined ? '未录制' : `已保存 ${state.steps} 步`;
     return;
@@ -126,7 +144,7 @@ function renderTimer() {
     return;
   }
   if (state.phase === 'recording') {
-    timer.textContent = `录制中 ${clock(state.elapsedMs)}`;
+    timer.textContent = clock(state.elapsedMs);
     return;
   }
   // A server that predates the phase report still counts down from the start.
@@ -135,7 +153,7 @@ function renderTimer() {
     timer.textContent = `${left} 秒后开始录制`;
     return;
   }
-  timer.textContent = `录制中 ${clock(state.elapsedMs - state.countdownMs)}`;
+  timer.textContent = clock(state.elapsedMs - state.countdownMs);
 }
 
 function render() {
@@ -144,14 +162,23 @@ function render() {
   // explains the missing permission instead of silently doing nothing.
   startButton.disabled = state.recording || state.busy;
   // Until the recorder reports that capture began, pressing start again would
-  // only be refused; say that it is still starting rather than "开始录制".
-  startButton.textContent = blocked
-    ? '查看录制引导'
-    : state.phase === 'preparing' || (state.busy && !state.recording)
-      ? '正在开始…' : '开始录制';
+  // only be refused; the spinner says it is still starting. A blocked recorder
+  // keeps the button as the entry point to the permission guide.
+  if (blocked) {
+    const checks = Array.isArray(state.health?.blocking) ? state.health.blocking : [];
+    const steps = Array.isArray(state.health?.nextSteps) ? state.health.nextSteps : [];
+    const detail = checks.map(check => `${check.label}：${check.detail}`).concat(steps).join('\n');
+    setControl(startButton, START_BASE, '查看录制引导', 'is-blocked', detail || '查看录制引导');
+  }
+  else if (state.phase === 'preparing' || (state.busy && !state.recording)) {
+    setControl(startButton, START_BASE, '正在开始…', 'is-starting');
+  } else setControl(startButton, START_BASE, '开始录制');
   stopButton.hidden = !state.recording;
   stopButton.disabled = state.busy;
-  stopButton.textContent = state.busy && state.recording ? '正在保存…' : '停止录制';
+  setControl(stopButton, STOP_BASE,
+    state.busy && state.recording ? '正在保存…' : '停止录制',
+    state.busy && state.recording ? 'is-saving' : undefined);
+  setControl(recheckButton, RECHECK_BASE, '重新检查');
   countdown.disabled = state.recording || state.busy;
   recheckButton.hidden = !blocked;
   recheckButton.disabled = state.busy || state.recording;

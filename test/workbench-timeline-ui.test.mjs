@@ -94,8 +94,7 @@ const waitFor = async (predicate, message, timeoutMs = 4000) => {
 };
 
 const v2Header = document => document.getElementById('v2-editor').querySelector('.v2-header');
-const liveButton = document => v2Header(document).children
-  .find(node => node.textContent === '实时回放' || node.textContent === '回放中');
+const liveButton = document => document.getElementById('v2-replay');
 
 const actionRows = document =>
   document.getElementById('timeline').children.filter(node => node.classList.contains('row'));

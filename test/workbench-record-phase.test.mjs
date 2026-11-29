@@ -214,15 +214,16 @@ test('the record bar follows its real poll schedule through every stage', async 
   assertStoppable();
   // The start control says why it cannot be used yet; stop stays live.
   const startButton = document.getElementById('record-start');
-  assert.equal(startButton.textContent, '正在开始…');
+  assert.equal(startButton.title, '正在开始…');
   assert.equal(startButton.disabled, true);
 
   // The clock starts from the ready moment and appears promptly: a one-second
   // poll would still be blank 300 ms after capture began.
   await advance(350);
-  assert.equal(timer.textContent, '录制中 00:00');
-  assert.equal(startButton.textContent, '开始录制');
+  assert.equal(timer.textContent, '00:00');
+  assert.match(timer.className, /recording/, 'the clock carries the recording dot');
+  assert.equal(startButton.title, '开始录制');
   assertStoppable();
   await advance(2600);
-  assert.equal(timer.textContent, '录制中 00:02');
+  assert.equal(timer.textContent, '00:02');
 });
