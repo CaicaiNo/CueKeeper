@@ -325,7 +325,7 @@ const readinessAbsentMaxTimeoutMs = 10_000;
  */
 const readinessSelectionTimeoutMs = 3000;
 /** A point fallback may wait for a sheet that the driver lists before it can read. */
-const pointSelectionTimeoutMs = 15_000;
+const pointSelectionTimeoutMs = 5_000;
 /** While the app answers ACTION_NOT_SUPPORTED, keep asking up to this cap. */
 const unreadableWindowMaxTimeoutMs = 90_000;
 /** Each unreadable answer buys this much more time, within the cap. */
@@ -1137,7 +1137,7 @@ class StepRunner {
           // answer "snapshot not supported" for several seconds after it is
           // listed. Give each unreadable round more time instead of turning the
           // first 15 seconds into a hard stop, but never wait past the cap.
-          if (selecting && fault.reason === 'fallback_window_unreadable') {
+          if (selecting && !fallbackAll && fault.reason === 'fallback_window_unreadable') {
             const extended = Math.min(selectionCapAt, performance.now() + unreadableWindowRetryMs);
             if (extended > deadline) {
               deadline = extended;
@@ -1986,6 +1986,44 @@ class StepRunner {
    * target refuses instead of guessing. Identity is checked before and after the
    * read, exactly as the bound-window snapshot path does.
    */
+  /**
+   * A point click whose app windows cannot be read at all: the license sheet
+   * can block its own accessibility tree while it waits for 同意. Once the
+   * point is known to be inside a visible window of the recorded app, click
+   * the recorded point as physical input instead of waiting forever for a
+   * tree that may never answer. The report keeps the window and the point.
+   */
+  private async clickUnreadablePoint(
+    step: StepV2 | undefined, scope: WindowScope, error: unknown,
+  ): Promise<StepOutcome | undefined> {
+    if (step?.kind !== 'click' || step.target.kind !== 'point') return undefined;
+    const fault = toFault(error);
+    if (fault.code !== 'TARGET_NOT_READY' ||
+        !/could not be read yet|ACTION_NOT_SUPPORTED/.test(fault.message)) return undefined;
+    const point = step.target.point;
+    let windows: WindowInfo[];
+    try {
+      windows = await this.desktop.listWindows(scope.app);
+    } catch {
+      return undefined;
+    }
+    const inside = windows.filter(window => window.minimized !== true &&
+      window.bounds !== undefined && contains(window.bounds, point));
+    if (!inside.length) return undefined;
+    const chosen = inside.find(window => window.isFocused === true) ?? inside[0];
+    try {
+      const delivery = await this.desktop.clickScreen(point,
+        step.button === 'right' ? { button: 'right' } : undefined);
+      return {
+        ...(delivery === undefined ? {} : { delivery }),
+        message: `the app's windows could not be read; clicked the recorded point ${point.join(',')} ` +
+          `inside ${chosen.id} "${chosen.title}" as physical input`,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   private async proveWindowFallback(candidate: WindowInfo, step: StepV2, app: string): Promise<Snapshot> {
     if (step.kind === 'click' && step.target.kind === 'point') {
       throw new Fault('WINDOW_NOT_FOUND',
@@ -2100,6 +2138,7 @@ class StepRunner {
         proofBox.tree = proof;
         return proof;
       };
+    let unreadablePointFallback = false;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let binding: WindowBinding;
       let snapshot: Snapshot;
@@ -2159,6 +2198,11 @@ class StepRunner {
         const note = notes.join('; ');
         return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
       } catch (error) {
+        if (!unreadablePointFallback) {
+          unreadablePointFallback = true;
+          const clicked = await this.clickUnreadablePoint(step, scope, error);
+          if (clicked !== undefined) return clicked;
+        }
         const retryable = error instanceof Fault && ['NOT_FOUND', 'WINDOW_NOT_FOUND'].includes(error.code);
         if (!retryable || attempt === 3) throw error;
         lastError = error;

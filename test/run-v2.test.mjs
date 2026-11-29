@@ -90,7 +90,10 @@ function fakeWorld(options = {}) {
   const instanceOf = pid => [...state.apps.values()].flat().find(instance => instance.pid === pid);
   const inventoryOf = app => state.windows
     .filter(window => window.app === app)
-    .map(window => ({ id: window.id, title: window.title, processInstance: window.pid }));
+    .map(window => ({
+      id: window.id, title: window.title, processInstance: window.pid,
+      ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
+    }));
 
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -2478,6 +2481,27 @@ function pointWindow(id, title, child) {
     },
   };
 }
+
+test('a point click inside an unreadable app window is delivered physically', async t => {
+  const { world, run } = finderWorld(t, {
+    headed: true,
+    windows: [retitledWindow('w-97', '桌面', 'README.md')],
+    focused: 'w-97',
+  });
+  world.desktop.snapshotWindow = async () => {
+    throw new Fault('ACTION_NOT_SUPPORTED', 'the accessibility tree is unavailable');
+  };
+  const report = await run(gatedFallbackFlow({
+    id: 'open-pkg', kind: 'click', count: 1,
+    scope: { kind: 'window', app: finderApp, windowKey: 'git', windowTitle: 'Finder' },
+    target: { kind: 'point', point: [200, 200] },
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'open-pkg');
+  assert.match(passed.message ?? '', /could not be read; clicked the recorded point 200,200/);
+  assert.deepEqual(callsOf(world, 'clickScreen'), [['clickScreen', [200, 200], 'left']]);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [], 'the unproven coordinate path did not run');
+});
 
 test('a point click finds the same-app window that holds a control under the point', async t => {
   const { world, run } = finderWorld(t, {

@@ -61,6 +61,7 @@ v2 flow 的 `window` scope 用 `windowKey + windowTitle` 绑定：第一次绑�
 - **自动授权检测**：安全输入检查点不只等全局 `IsSecureEventInputEnabled`；Installer 的授权 sheet 可能只暴露安全 AX 输入框而不打开全局标志。自动路径会扫描 trusted 窗口里的 secure 字段，找到即提交密码；Return 未关闭授权 sheet 时显式点击「同意/好」，并验证对话框已关闭；密码错误时停在检查点并说明原因。
 - **稳定身份**：安装器、系统面板的主按钮会换标签（`继续` → `安装`），但 AX `identifier` 不变。元素目标优先记录并匹配 `identifier`，标签只作回退和展示；工作台编辑不再丢弃拾取到的 `identifier`。这样页面记住上次选项、跳过中间页时，回放仍命中同一个主按钮。
 - **页面切换**：许可页等界面的按钮在页面重建时会短暂从可访问树里消失。目标连续两次读不到时，回放把该 `windowKey` 的缓存窗口放掉、重新读取同 App 的窗口清单并在新窗口中重新证明；缺目标最多等 10 秒，仍在同一窗口出现则继续，目标一直不出现才停止。
+- **坐标点击不可读兜底**：`click` 的 `point` 目标在 5 秒窗口选择内无法从任何 App 窗口读到树时，只要该点落在 App 的某个可见窗口 bounds 内，就按记录点做一次物理点击，报告标记 `delivered_unverified` 并写出窗口 ID；不再等 90 秒后直接失败。
 - **坐标点击**：记录标题不存在时，`click` 的 `point` 目标会按焦点优先扫描同 App 的可见窗口，选择该点落在可点击控件（按钮、复选框、行等）上的窗口；只有一个命中或命中窗口中有唯一焦点时继续。多个命中且无焦点报 `AMBIGUOUS_TARGET`，全部不命中报 `WINDOW_NOT_FOUND`；文本区、容器和空白不会被当作控件，派发前还会再证明一次。许可页等窗口刚出现时 AX 快照可能连续几秒返回 `ACTION_NOT_SUPPORTED`：这类不可读窗口每轮再宽限 30 秒，最多等到 90 秒，仍不可读才停止。
 - **一次性**：回退只改运行时绑定，不写 flow、不改 hash。同一 `windowKey` 一次运行只回退一次；回退绑定上的窗口再消失时直接 `WINDOW_CHANGED`，不再按标题或单窗口重绑。
 - **报告**：每个在回退窗口里执行的条目带 `windowFallback: { reason, recordedTitle, actualTitle, actualWindowId }`，状态仍是通过；说明文字只在该 key 的第一条 `message` 出现。`WINDOW_NOT_FOUND` 保留既有 `No window titled ... (its windows: ...)` 前缀，后面追加没有回退的原因。

@@ -11,6 +11,8 @@ import { createDesktopWorkdir } from './workdir.js';
 export interface WindowInfo {
   id: string;
   title: string;
+  /** Quartz screen bounds, when the driver's inventory reports them. */
+  bounds?: { x: number; y: number; width: number; height: number };
   /** PID the driver reports for the window owner, when it exposes one. */
   processInstance?: number;
   /** Owner PID the driver reports for the window, when it exposes one. */
@@ -257,9 +259,16 @@ function windowList(data: unknown): WindowInfo[] {
     const raw = window.process_instance ?? window.processInstance;
     const processInstance = positiveInteger(raw);
     const pid = positiveInteger(window.pid);
+    const box = window.bounds === undefined ? undefined : object(window.bounds);
+    const bounds = box !== undefined &&
+      [box.x, box.y, box.width, box.height].every(value => typeof value === 'number' && Number.isFinite(value)) &&
+      (box.width as number) > 0 && (box.height as number) > 0
+      ? { x: box.x as number, y: box.y as number, width: box.width as number, height: box.height as number }
+      : undefined;
     return {
       id: window.id,
       title: typeof window.title === 'string' ? window.title : '',
+      ...(bounds === undefined ? {} : { bounds }),
       ...(processInstance === undefined ? {} : { processInstance }),
       ...(pid === undefined ? {} : { pid }),
       ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
