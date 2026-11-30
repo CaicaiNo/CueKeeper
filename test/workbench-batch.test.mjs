@@ -93,6 +93,44 @@ async function waitFor(post, predicate, timeoutMs = 8000) {
   throw new Error('The batch did not reach the expected state');
 }
 
+test('the queue renames, copies and deletes workflows', async t => {
+  const { root, directory } = await fixture(t);
+  const { stub } = await stubCli(t, root);
+  const { post } = await server(t, { root, stub, directory });
+
+  const listed = (await post('batch/state', {})).body;
+  const login = listed.items.find(item => item.flowName === '登录并下单');
+  assert.ok(login);
+
+  const renamed = await post('batch/alias', { path: login.path, alias: '夜间登录' });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.item.name, '夜间登录');
+  assert.equal(renamed.body.snapshot.items.find(item => item.path === login.path).name, '夜间登录');
+  assert.deepEqual(JSON.parse(await readFile(join(directory, '.cuekeeper-batch-aliases.json'), 'utf8')), {
+    version: 1, aliases: { [login.file]: '夜间登录' },
+  });
+
+  const copied = await post('batch/copy', { path: login.path });
+  assert.equal(copied.status, 201);
+  assert.notEqual(copied.body.item.path, login.path);
+  assert.equal(copied.body.item.name, '夜间登录 副本');
+  assert.match(copied.body.item.file, /^test-.+\.test\.json$/);
+  const copiedDocument = JSON.parse(await readFile(copied.body.item.path, 'utf8'));
+  assert.notEqual(copiedDocument.id, 'login-order');
+  assert.equal(copiedDocument.name, '夜间登录 副本');
+  assert.equal(copied.body.snapshot.items.length, 3);
+
+  const deleted = await post('batch/delete', { path: copied.body.item.path });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.snapshot.items.length, 2);
+  await assert.rejects(readFile(copied.body.item.path, 'utf8'), { code: 'ENOENT' });
+
+  const cleared = await post('batch/alias', { path: login.path, alias: '' });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.item.name, '登录并下单');
+  assert.equal(cleared.body.item.alias, undefined);
+});
+
 test('a batch lists saved items, runs them serially for every round and reports each row', async t => {
   const { root, directory } = await fixture(t);
   const { stub, log } = await stubCli(t, root);
