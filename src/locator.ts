@@ -325,7 +325,18 @@ export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
   // The name is the identity; the path only separates look-alikes. This keeps
   // a reflowed page runnable when the control is still unique.
   const base = matches(snapshot.tree, locator, names, { path: false });
-  if (base.length === 0) throw new Fault('NOT_FOUND', 'Locator did not match in the target window');
+  if (base.length === 0) {
+    // Finder's sidebar exposes the same item as a cell in one window/tree and
+    // as a row in another. When the recorded cell is gone, a unique row with
+    // the same name is the same visible item; a path would still name the old
+    // role, so this fallback intentionally matches by name.
+    if (family(locator.role) === 'cell' && (locator.name ?? '').trim()) {
+      const row = matches(snapshot.tree, { ...locator, role: 'row' }, names, { path: false });
+      if (row.length === 1) return row[0];
+      if (row.length > 1) throw new Fault('AMBIGUOUS', `Locator matched ${row.length} rows with the same name`);
+    }
+    throw new Fault('NOT_FOUND', 'Locator did not match in the target window');
+  }
   // An explicit index is positional, not a hint: if the recorded range shrank,
   // typing or pasting into a different control is worse than failing.
   if (locator.index !== undefined) {
