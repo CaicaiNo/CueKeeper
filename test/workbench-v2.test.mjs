@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -826,6 +827,52 @@ async function waitForCheckpoint(post, sessionId, timeoutMs = 5000) {
   }
   throw new Error('the replay never announced a checkpoint');
 }
+
+test('the workflow open in the editor cannot be deleted from the queue', async t => {
+  const { root, directory } = await fixture(t);
+  const active = join(directory, 'flow.edited-active.json');
+  await copyFile(join(directory, 'flow.json'), active);
+  const { post } = await server(t, { root });
+  const activeReal = await realpath(active);
+  const session = await post('import', { directory: active });
+  assert.equal(session.v2.flowPath, activeReal);
+
+  const queued = await post('batch/state', {});
+  assert.ok(queued.items.some(item => item.path === activeReal));
+  const refused = await post('batch/delete', { path: activeReal }, 409);
+  assert.equal(refused.error, 'ACTIVE_WORKFLOW');
+  assert.match(refused.message, /先切换到其他工作流/);
+  assert.equal(existsSync(active), true);
+});
+
+test('a CLI error envelope is surfaced as its reason, not an unexpected report', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cuekeeper-workbench-cli-error-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'run');
+  await mkdir(directory);
+  await writeFile(join(directory, 'flow.json'), JSON.stringify({
+    version: 2, id: 'cli-error', name: 'CLI error',
+    steps: [{
+      id: 'activate', kind: 'activate_app',
+      scope: { kind: 'app', app: 'com.example.App' },
+    }],
+  }, null, 2));
+  const stub = join(root, 'error-cli.mjs');
+  await writeFile(stub, [
+    'process.stdout.write(JSON.stringify({ ok: false, error: {',
+    "  code: 'PERMISSIONS_REQUIRED',",
+    "  message: 'Recording needs macOS permission for the recorder before it can start.',",
+    '} }) + "\\n");',
+    'process.exitCode = 1;',
+    '',
+  ].join('\n'));
+  const { post } = await server(t, { root, cliPath: stub, allowLive: true });
+  const session = await post('import', { directory });
+  const failed = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
+  assert.match(failed.error, /PERMISSIONS_REQUIRED/);
+  assert.match(failed.error, /Recording needs macOS permission/);
+  assert.doesNotMatch(failed.error, /unexpected report/);
+});
 
 test('a checkpoint flow waits in the workbench and resumes when the page answers', async t => {
   const { root, directory, stub, argvFile } = await checkpointFixture(t);

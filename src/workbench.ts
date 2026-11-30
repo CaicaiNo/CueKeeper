@@ -221,6 +221,20 @@ function cliReport(stdout: string, stderr = ''): unknown {
     throw new Error(`The replay process did not print a JSON report${suffix}`);
   }
   const envelope = object(parsed);
+  // A CLI that refused before running prints `{ok:false,error}` with no report.
+  // Surface that reason instead of calling a well-formed error an unexpected report.
+  if (envelope.ok === false && envelope.data === undefined) {
+    let code = 'REPLAY_FAILED';
+    let message = 'The replay process failed';
+    try {
+      const failure = object(envelope.error);
+      if (typeof failure.code === 'string' && failure.code) code = failure.code;
+      if (typeof failure.message === 'string' && failure.message) message = failure.message;
+    } catch {
+      // Keep the generic words when the envelope itself is malformed.
+    }
+    throw new Error(`${code}: ${message}${suffix}`);
+  }
   if (envelope.data === undefined) throw new Error(`The replay process printed an unexpected report${suffix}`);
   return envelope.data;
 }
@@ -339,6 +353,14 @@ export async function startWorkbench(options: {
     await writeWorkbenchSession(sessionState, resolve(source)).catch(() => undefined);
   };
   let session = options.directory ? await loadSession(options.directory) : undefined;
+  /** The file the editor is currently using, when the session loader exposes it. */
+  let activeWorkflowPath: string | undefined =
+    session?.view.version === 2 ? (session.view as { flowPath?: string }).flowPath : undefined;
+  const currentWorkflowPath = () => {
+    const fromView = (session?.view as { flowPath?: unknown } | undefined)?.flowPath;
+    if (typeof fromView === 'string') return resolve(fromView);
+    return activeWorkflowPath ? resolve(activeWorkflowPath) : undefined;
+  };
   if (!session && sessionState) {
     const remembered = await readWorkbenchSession(sessionState);
     if (remembered) session = await openSessionPath(remembered).catch(() => undefined);
@@ -633,6 +655,7 @@ export async function startWorkbench(options: {
       session = imported;
       editable = nextEditable;
       importedRecording = result.flowPath;
+      activeWorkflowPath = resolve(result.flowPath);
       await remember(result.flowPath);
       return imported.view;
     } catch (error) {
@@ -811,6 +834,7 @@ export async function startWorkbench(options: {
       const nextEditable = await openEditor(imported);
       session = imported;
       editable = nextEditable;
+      activeWorkflowPath = isFile ? resolve(expanded) : undefined;
       await remember(expanded);
       // The queue belongs to the previous run directory; a new import starts
       // with an empty one instead of listing another session's saved items.
@@ -859,6 +883,7 @@ export async function startWorkbench(options: {
       const nextEditable = await openEditor(loaded, join(directory, found.file));
       session = loaded;
       editable = nextEditable;
+      activeWorkflowPath = resolve(join(directory, found.file));
       await remember(join(directory, found.file));
       return send(response, 200, sessionView(loaded));
     }
@@ -911,6 +936,13 @@ export async function startWorkbench(options: {
         : typeof data.path === 'string' ? [data.path] : [];
       if (!paths.length || paths.length > 10_000 || !paths.every(entry => typeof entry === 'string')) {
         throw new Error('Choose one or more workflows');
+      }
+      const active = currentWorkflowPath();
+      if (active && paths.some(entry => resolve(entry) === active)) {
+        return send(response, 409, {
+          error: 'ACTIVE_WORKFLOW',
+          message: '当前编辑器正在使用这个工作流；先切换到其他工作流再删除。',
+        });
       }
       try {
         const deleted = await deleteBatchWorkflows(directory, paths);
@@ -1071,6 +1103,7 @@ export async function startWorkbench(options: {
           const nextEditable = await openEditor(imported, output);
           session = imported;
           editable = nextEditable;
+          activeWorkflowPath = resolve(output);
           await remember(output);
           return send(response, 201, { session: sessionView(imported), output });
         } catch (error) {
