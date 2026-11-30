@@ -185,7 +185,7 @@ process.exitCode = ${captureExit};
     env: {
       ...process.env,
       ...(home ? { HOME: home } : {}),
-      CUEKEEPER_AGENT_DESKTOP: desktop,
+      CUEKEEPER_TEST_DRIVER: desktop,
       CUEKEEPER_APP_IDENTITY: join(dir, 'identity'),
       CUEKEEPER_IME: imeStub(dir, imeSource),
       CUEKEEPER_IME_DIR: join(dir, 'ime-root'),
@@ -297,7 +297,7 @@ test('record CLI reports WINDOW_NOT_FOUND and reads no window when the title is 
   });
 
 // One-key recording: the fake driver inventories a front window whose owner PID
-// joins to the running TextEdit app, exactly as agent-desktop reports it.
+// joins to the running TextEdit app, exactly as fixture-driver reports it.
 const frontWindowInventory = [
   { id: 'w-2000', title: 'Safari Start Page', pid: 9999, is_focused: false },
   { id: fixture.data.window.id, title: fixture.target.window, pid: 4321, is_focused: true },
@@ -732,14 +732,14 @@ test('wait re-observes the window, then visible and negative existence assertion
 test('adapter scopes commands and sends unlogged text on stdin', { skip: process.platform === 'win32' }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-adapter-test-'));
   const stub = join(dir, 'desktop');
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
   const previousIdentity = process.env.CUEKEEPER_APP_IDENTITY;
-  process.env.CUEKEEPER_AGENT_DESKTOP = stub;
+  process.env.CUEKEEPER_TEST_DRIVER = stub;
   // No native identity probe: this test asserts the legacy app-scoped route.
   process.env.CUEKEEPER_APP_IDENTITY = join(dir, 'identity');
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
     if (previousIdentity === undefined) delete process.env.CUEKEEPER_APP_IDENTITY;
     else process.env.CUEKEEPER_APP_IDENTITY = previousIdentity;
     rmSync(dir, { recursive: true, force: true });

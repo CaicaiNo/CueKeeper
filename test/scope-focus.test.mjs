@@ -14,7 +14,7 @@ function resolverWith({ focused }) {
   const windows = [{ id: 'w-11', title: 'Notes', isFocused: focused, pid: 42 }];
   const desktop = {
     async focusWindow() {
-      throw new Fault('ACTION_FAILED', 'agent-desktop focus-window returned ACTION_FAILED');
+      throw new Fault('ACTION_FAILED', 'fixture-driver focus-window returned ACTION_FAILED');
     },
     async listAllWindows() {
       return windows;

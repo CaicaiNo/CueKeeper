@@ -139,7 +139,7 @@ function releaseNotes({ name, version, arch, archive, digest, recorder }) {
 - 平台：macOS ${arch}
 - 构建时间：${new Date().toISOString()}
 ${digest ? `- SHA-256：\`${digest}\`\n` : ''}- 录制器：${recorder ? '已随包，位于 `lib/dist/cuekeeper-capture`（未签名，ad-hoc）' : '本次构建未包含录制器'}
-- 桌面驱动：编进 \`lib/dist/cuekeeper-capture\`，用 \`--driver\` 模式启动；不再需要外部 agent-desktop。
+- 桌面驱动：编进 \`lib/dist/cuekeeper-capture\`，用 \`--driver\` 模式启动。
 
 ## 安装
 

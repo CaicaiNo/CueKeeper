@@ -129,7 +129,7 @@ else {
     '--seconds', '1', '--no-indicator', '--json', ...(options.flags ?? [])], {
     env: {
       ...process.env,
-      CUEKEEPER_AGENT_DESKTOP: driver,
+      CUEKEEPER_TEST_DRIVER: driver,
       CUEKEEPER_APP_IDENTITY: helper,
       CUEKEEPER_IME: imeHelper,
       CUEKEEPER_IME_DIR: join(root, 'ime-root'),
@@ -229,7 +229,7 @@ console.log(JSON.stringify({ version: '2.6', command, ok: true, data }));
 `, { mode: 0o700 });
   const result = spawnSync(process.execPath, [cliPath, 'pick', '--app', app, '--window', title,
     '--app-path', requested, '--select', 'e1', '--json'], {
-    env: { ...process.env, CUEKEEPER_AGENT_DESKTOP: driver, CUEKEEPER_APP_IDENTITY: helper },
+    env: { ...process.env, CUEKEEPER_TEST_DRIVER: driver, CUEKEEPER_APP_IDENTITY: helper },
     encoding: 'utf8', timeout: 20000,
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);

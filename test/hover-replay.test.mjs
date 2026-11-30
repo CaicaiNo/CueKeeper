@@ -45,7 +45,7 @@ function hoverFixture(t, spec) {
     bounds: { x: 0, y: 0, width: 1470, height: 956 },
   }];
 
-  const driver = join(dir, 'agent-desktop');
+  const driver = join(dir, 'fixture-driver');
   writeFileSync(driver, `#!/usr/bin/env node
 const fs = require('node:fs');
 const [command, ...args] = process.argv.slice(2);
@@ -117,7 +117,7 @@ console.log(JSON.stringify(command === '--system-dialog-state'
 `, { mode: 0o700 });
   const env = {
     ...process.env,
-    CUEKEEPER_AGENT_DESKTOP: driver,
+    CUEKEEPER_TEST_DRIVER: driver,
     CUEKEEPER_APP_IDENTITY: identity,
     CUEKEEPER_RECORDER: recorder,
     CUEKEEPER_STATE_DIR: join(dir, 'state'),
@@ -445,7 +445,7 @@ test('CLI: a path is built from the window the driver answers at delivery time',
 });
 
 test('CLI: a left-edge resting point is refused before the driver pre-moves outside', t => {
-  // agent-desktop 1.3.1 posts (x - 1, y) before the requested point. On the
+  // fixture-driver 1.3.1 posts (x - 1, y) before the requested point. On the
   // window's left edge that pre-move lands in the neighbouring window, so the
   // hover must stop before its first command even though x itself is inside.
   const edge = {

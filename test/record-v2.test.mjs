@@ -2055,7 +2055,7 @@ test('a click named by a container that is itself pressable needs no unpressable
 // time. A read of the old window must not become a gap the flow can never close.
 test('a read of a window that was replaced is skipped instead of becoming a gap', async () => {
   const recording = new GlobalRecording(async () => {
-    throw new Fault('WINDOW_NOT_FOUND', 'agent-desktop snapshot returned WINDOW_NOT_FOUND');
+    throw new Fault('WINDOW_NOT_FOUND', 'fixture-driver snapshot returned WINDOW_NOT_FOUND');
   }, { now: () => NOW });
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
@@ -4782,7 +4782,7 @@ process.exitCode = ${exit};
     ...(progress ? ['--progress-fd', '3'] : []), ...cliArgs], {
     env: {
       ...process.env,
-      CUEKEEPER_AGENT_DESKTOP: desktop,
+      CUEKEEPER_TEST_DRIVER: desktop,
       CUEKEEPER_RECORDER: capture,
       CUEKEEPER_APP_IDENTITY: join(dir, 'identity'),
       CUEKEEPER_IME: ime.helper,

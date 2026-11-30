@@ -36,7 +36,7 @@ HAOC-68 定义流程、结果和工作台的契约，供 HAOC-70 实现。断言
 
 ### 窗口的定位和检查
 
-`target.app` 必填，使用驱动支持的应用标识。适配层必须先确认应用归属，再用只读窗口清单筛选。`target.window` 可省略，此时检查该应用的窗口清单。填写时用 `target.match` 指定标题筛选方式，省略 `match` 时为区分大小写的 `equals`。筛选支持 `contains` 和 ECMAScript Unicode `matches`，保留标题原文。窗口检查有自己的目标，因而也能检查回放中打开的第二个窗口，同时保留原动作窗口的绑定。适配器复用 `agent-desktop v1.3.1` 的 `list-windows` 观察接口。 [窗口清单协议](https://raw.githubusercontent.com/vercel-labs/agent-desktop/v1.3.1/skills/agent-desktop/references/commands-system.md#L55)
+`target.app` 必填，使用驱动支持的应用标识。适配层必须先确认应用归属，再用只读窗口清单筛选。`target.window` 可省略，此时检查该应用的窗口清单。填写时用 `target.match` 指定标题筛选方式，省略 `match` 时为区分大小写的 `equals`。筛选支持 `contains` 和 ECMAScript Unicode `matches`，保留标题原文。窗口检查有自己的目标，因而也能检查回放中打开的第二个窗口，同时保留原动作窗口的绑定。适配器复用内建 Swift 驱动的 `list-windows` 观察接口。
 
 | 已确认的匹配窗口数 | `exists` 的实际值 | `title` 与 `screenshot` |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ HAOC-68 定义流程、结果和工作台的契约，供 HAOC-70 实现。断言
 
 ### 区域截图
 
-`expect.region` 是 `{ x, y, width, height }`。原点是按窗口 ID 获取的原始截图左上角，单位是原图像素。确认唯一窗口后调用驱动的 `screenshot --app … --window-id … <临时文件>`。驱动按窗口 ID 选窗并返回截图尺寸。整个断言使用只读观察，窗口消失或不可捕获时报告错误。 [截图命令源码](https://raw.githubusercontent.com/vercel-labs/agent-desktop/v1.3.1/crates/core/src/commands/screenshot.rs)
+`expect.region` 是 `{ x, y, width, height }`。原点是按窗口 ID 获取的原始截图左上角，单位是原图像素。确认唯一窗口后调用驱动的截图命令。驱动按窗口 ID 选窗并返回截图尺寸。整个断言使用只读观察，窗口消失或不可捕获时报告错误。
 
 - `baseline` 存 `sha256` 与原始窗口图的 `frameWidth` / `frameHeight`。PNG 文件本身只包含裁剪区域，解码尺寸必须等于 `region.width` 和 `region.height`。先检查矩形边界及基线，再抓取实际窗口图。实际图原始尺寸必须与基线时一致。窗口位置变化不影响坐标，尺寸不同时报告尺寸错误。
 - 窗口原图宽高各至多 8192，最多 33,554,432 像素。裁剪区域最多 16,777,216 像素。检查 PNG 头的格式、尺寸和像素总数后才解码。截图超过上限时按捕获失败处理。原图尺寸已知且与基线不符时可以在解码前报告尺寸错误。

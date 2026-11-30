@@ -21,13 +21,13 @@ const signal = new AbortController().signal;
 function stub(t, { failType = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-type-'));
   const log = join(dir, 'calls');
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
   const previousIdentity = process.env.CUEKEEPER_APP_IDENTITY;
-  process.env.CUEKEEPER_AGENT_DESKTOP = join(dir, 'desktop');
+  process.env.CUEKEEPER_TEST_DRIVER = join(dir, 'desktop');
   process.env.CUEKEEPER_APP_IDENTITY = join(dir, 'identity');
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
     if (previousIdentity === undefined) delete process.env.CUEKEEPER_APP_IDENTITY;
     else process.env.CUEKEEPER_APP_IDENTITY = previousIdentity;
     rmSync(dir, { recursive: true, force: true });
@@ -80,7 +80,7 @@ test('a headed text failure keeps the driver code and is not retried headless', 
   const entry = report.entries.find(item => item.kind === 'type');
   assert.equal(entry.status, 'failed');
   assert.equal(entry.code, 'ACTION_FAILED');
-  assert.equal(entry.message, 'agent-desktop type returned ACTION_FAILED');
+  assert.equal(entry.message, 'desktop driver type returned ACTION_FAILED');
   // Exactly one type call, and it stayed headed: no silent downgrade.
   assert.deepEqual(calls().filter(call => call.command === 'type').map(call => call.args),
     [['--headed', '@scuekeeper:e1', '--stdin']]);

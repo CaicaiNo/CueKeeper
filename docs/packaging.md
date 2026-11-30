@@ -6,7 +6,7 @@ M2 的分发目标是：没装 Node、npm 的测试同学拿到一个目录包�
 
 - 只做 **未签名 / ad-hoc** 的 macOS 目录包。本机没有 Developer ID 签名身份，Gatekeeper 首次打开方式写在安装说明里。
 - 不做自动更新服务；升级是覆盖安装。
-- 不依赖外部 `agent-desktop`：桌面驱动编进 `lib/dist/cuekeeper-capture`，用 `--driver` 模式启动。
+- 不依赖外部桌面代理：桌面驱动编进 `lib/dist/cuekeeper-capture`，用 `--driver` 模式启动。
 - 不改业务逻辑与 schema；打包只改变产物的物理布局和入口。
 
 ## 产物形态
@@ -93,10 +93,10 @@ cuekeeper doctor
 | --- | --- | --- |
 | Node 运行时 | 随包：`runtime/node` | 目标用户没有 Node；固定运行时避免版本漂移 |
 | `@sinclair/typebox`、`fflate` | 随包：`lib/node_modules` | 运行时必需，按依赖闭包复制，不放入 devDependencies |
-| Swift 桌面驱动 | 编进 `lib/dist/cuekeeper-capture` | 和录制器共用签名/TCC，常驻 JSON 协议，不再需要外部 agent-desktop |
+| Swift 桌面驱动 | 编进 `lib/dist/cuekeeper-capture` | 和录制器共用签名/TCC，常驻 JSON 协议，不依赖外部桌面代理 |
 | Swift 录制器 | 构建时编译并随包 | 目标用户没有 Xcode / `swiftc` |
 
-需要覆盖路径做排查时可用环境变量：`CUEKEEPER_RECORDER` 指向统一 helper。`CUEKEEPER_AGENT_DESKTOP` 只保留给测试/调试的旧适配器，不是正式路径。两者都只影响本进程，不写配置。
+需要覆盖路径做排查时可用环境变量：`CUEKEEPER_RECORDER` 指向统一 helper，`CUEKEEPER_DRIVER` 指向桌面驱动。`CUEKEEPER_TEST_DRIVER` 只供测试 fixture 使用，不是正式路径。它们都只影响本进程，不写配置。
 
 ## 权限、签名与首次引导
 
@@ -183,7 +183,7 @@ npm run app:package
 - 产物体积由内置 Node 运行时决定（约 70 MB 解包前、压缩后约 30 MB）。
 - 重新编译录制器会导致重新授权；若后续加 Developer ID，应改为稳定签名身份。
 - 需要真机验收的项（干净 macOS 用户走 doctor → 录制 → 工作台 → 回放 → 报告、Gatekeeper 首次打开、覆盖安装后的权限行为）登记在 HAOC-76，不在夜间离线任务里执行。
-- Windows 分发未开始，口径见 [Windows 平台](windows.md)。
+- Windows 分发未开始。
 
 ## macOS App 外壳
 

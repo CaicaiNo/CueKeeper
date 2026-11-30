@@ -148,13 +148,13 @@ test('a drag endpoint that does not resolve fails before any gesture starts', as
 test('the adapter maps a drag to the driver command and refuses physical input without --headed', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-drag-adapter-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
   const previousIdentity = process.env.CUEKEEPER_APP_IDENTITY;
-  process.env.CUEKEEPER_AGENT_DESKTOP = join(dir, 'desktop');
+  process.env.CUEKEEPER_TEST_DRIVER = join(dir, 'desktop');
   process.env.CUEKEEPER_APP_IDENTITY = join(dir, 'identity');
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
     if (previousIdentity === undefined) delete process.env.CUEKEEPER_APP_IDENTITY;
     else process.env.CUEKEEPER_APP_IDENTITY = previousIdentity;
   });

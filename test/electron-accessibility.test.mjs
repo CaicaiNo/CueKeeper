@@ -203,7 +203,7 @@ process.exitCode = 0;
   const result = spawnSync(process.execPath, [join(dist, 'cli.js'), 'record', ...cliArgs, '--out', output, '--json'], {
     env: {
       ...process.env,
-      CUEKEEPER_AGENT_DESKTOP: desktop,
+      CUEKEEPER_TEST_DRIVER: desktop,
       CUEKEEPER_RECORDER: capture,
       // Keep host installs out of the probe unless the test names the app.
       CUEKEEPER_ELECTRON_APPS: electronApps ?? '',

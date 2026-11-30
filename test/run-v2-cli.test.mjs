@@ -25,7 +25,7 @@ function fixture(t) {
   const statePath = join(dir, 'identity-state.json');
   writeFileSync(statePath, JSON.stringify({ opened: false, pid: 901, startedAt: '901.1' }));
 
-  const driver = join(dir, 'agent-desktop');
+  const driver = join(dir, 'fixture-driver');
   writeFileSync(driver, `#!/usr/bin/env node
 const fs = require('node:fs');
 const [command, ...args] = process.argv.slice(2);
@@ -154,7 +154,7 @@ console.log(JSON.stringify({ secure: false }));
 
   const env = {
     ...process.env,
-    CUEKEEPER_AGENT_DESKTOP: driver,
+    CUEKEEPER_TEST_DRIVER: driver,
     CUEKEEPER_APP_IDENTITY: identity,
     CUEKEEPER_RECORDER: recorder,
     CUEKEEPER_STATE_DIR: join(dir, 'state'),

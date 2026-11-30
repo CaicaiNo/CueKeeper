@@ -308,7 +308,7 @@ test('a v2 dry run resolves every scope without starting the desktop driver', t 
 require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'called');
 console.log(JSON.stringify({ version: '2.6', command: process.argv[2], ok: true, data: {} }));
 `, { mode: 0o700 });
-  const env = { CUEKEEPER_AGENT_DESKTOP: stub };
+  const env = { CUEKEEPER_TEST_DRIVER: stub };
 
   const reportPath = join(dir, 'report.json');
   const dry = cli(['run', 'examples/global-two-apps.flow.json', '--dry-run', '--report', reportPath], env);
@@ -440,7 +440,7 @@ test('a flow that kept a recorded screen point blocks the dry run step by step',
 require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'called');
 console.log(JSON.stringify({ version: '2.6', command: process.argv[2], ok: true, data: {} }));
 `, { mode: 0o700 });
-  const run = cli(['run', path, '--dry-run'], { CUEKEEPER_AGENT_DESKTOP: stub });
+  const run = cli(['run', path, '--dry-run'], { CUEKEEPER_TEST_DRIVER: stub });
   assert.equal(run.code, 1);
   assert.equal(run.data.status, 'blocked');
   assert.deepEqual(run.data.entries.map(entry => [entry.id, entry.status, entry.code]),
