@@ -34,6 +34,24 @@ test('a recorded path resolves one of several same-named groups', () => {
     error => error.code === 'AMBIGUOUS' && /matched 2/.test(error.message));
 });
 
+test('a missing cell falls back to a unique row with the same name', () => {
+  const row = node('row', '图片');
+  const snap = snapshot(node('window', '', [node('group', '', [row])]));
+  assert.equal(resolve(snap, {
+    kind: 'element', role: 'cell', name: '图片',
+  }).node, row);
+});
+
+test('a missing cell does not choose between same-named rows', () => {
+  const tree = node('window', '', [
+    node('row', '图片'),
+    node('group', '', [node('row', '图片')]),
+  ]);
+  assert.throws(
+    () => resolve(snapshot(tree), { kind: 'element', role: 'cell', name: '图片' }),
+    error => error.code === 'AMBIGUOUS' && /matched 2 rows/.test(error.message));
+});
+
 test('a path that no longer matches falls back to a unique name', () => {
   const only = node('group', '设置');
   const snap = snapshot(node('window', '', [node('group', '', [only])]));
