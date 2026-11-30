@@ -795,9 +795,17 @@ export class GlobalRecording {
       // before the interval, so replay has the step that reaches the prompt.
       // Inside the interval only an explicit cancel/close button is kept; the
       // password text and an unidentifiable click still belong to the boundary.
-      if (!this.secureOpen && event.kind === 'click') this.recordSecureTriggerClick(event);
-      if (this.secureOpen && event.kind === 'click') this.recordSecureCancelClick(event);
-      this.openSecure(event);
+      if (!this.secureOpen && event.kind === 'click') {
+        const before = this.steps.length;
+        this.recordSecureTriggerClick(event);
+        this.openSecure(event);
+        // A SecurityAgent click that had no replayable trigger is the cancel/
+        // confirm action itself; keep its point instead of dropping the event.
+        if (this.steps.length === before) this.recordSecureClick(event);
+      } else {
+        if (this.secureOpen && event.kind === 'click') this.recordSecureClick(event);
+        this.openSecure(event);
+      }
       return;
     }
     if (this.secureOpen) this.closeSecure();
@@ -1084,17 +1092,26 @@ export class GlobalRecording {
    * the prompt without carrying secret text is kept. The click is emitted after
    * the interval so replay can reach the same cancellation without a password.
    */
-  private recordSecureCancelClick(event: Extract<CaptureEvent, { kind: 'click' }>): void {
+  private recordSecureClick(event: Extract<CaptureEvent, { kind: 'click' }>): void {
     if (!this.secureScope) return;
     const role = bareRole(nativeLabel(event.owner?.role) ?? '');
     const name = nativeLabel(event.owner?.name)?.trim();
-    if (!role || !name || editableRole(role)) return;
-    if (!/^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role)) return;
-    if (!/^(取消|cancel|关闭|close)$/i.test(name)) return;
+    // A named cancel/close button can be replayed as an element. The system
+    // authorization surface often reports only the point; keep that point so
+    // the operator can still see and replay the cancel action.
+    const target: ClickTarget | undefined =
+      role && name && !editableRole(role) &&
+        /^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role) &&
+        /^(取消|cancel|关闭|close)$/i.test(name)
+        ? { kind: 'element', role, name }
+        : event.owner?.securityAgent
+          ? { kind: 'point', point: event.point }
+          : undefined;
+    if (!target) return;
     this.secureClicks.push({
       at: event.t,
       scope: this.secureScope,
-      target: { kind: 'element', role, name },
+      target,
       ...(event.button === undefined ? {} : { button: event.button }),
       ...(event.count === undefined ? {} : { count: Math.max(1, Math.min(3, event.count)) }),
     });
