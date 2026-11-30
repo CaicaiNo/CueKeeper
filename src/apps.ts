@@ -80,6 +80,22 @@ async function appIcon(path: string) {
   return png ? `data:image/png;base64,${png.toString('base64')}` : undefined;
 }
 
+/**
+ * Installed bundle paths for the flow's apps, when exactly one copy exists.
+ * A v2 flow pins that path instead of falling back to the v1 bundle-id mode;
+ * an ambiguous copy is left out so the identity refuses it later.
+ */
+export async function appPathsFor(bundleIds: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(bundleIds.filter(Boolean))];
+  const entries = await Promise.all(unique.map(async bundleId => {
+    const paths = await installedPaths(bundleId);
+    return [bundleId, paths] as const;
+  }));
+  return Object.fromEntries(entries
+    .filter(([, paths]) => paths.length === 1)
+    .map(([bundleId, paths]) => [bundleId, paths[0]]));
+}
+
 export async function describeApps(bundleIds: string[], hints: Record<string, string> = {}) {
   const unique = [...new Set(bundleIds.filter(Boolean))];
   const entries = await Promise.all(unique.map(async bundleId => {

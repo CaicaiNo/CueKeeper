@@ -11,6 +11,7 @@ import type {
   ProcessScope, ReportV2, ReportV2Entry, Scope, StepV2, WindowScope, WindowWaitCheck,
 } from './contracts-v2.js';
 import type { Delivery } from './contracts.js';
+import { appPathsFor } from './apps.js';
 import { DesktopFault } from './desktop.js';
 import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, SnapshotScope, WindowInfo } from './desktop.js';
 import { parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
@@ -3091,6 +3092,20 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
   const identities = new Map<string, AppIdentitySession>();
   /** Apps whose pinned path was absent; each is proven at its first real use. */
   const deferred = new Set<string>();
+  // A v2 flow records the app path it was made against. Old or hand-written
+  // flows may omit it; resolve the installed path here so the run still uses
+  // the v2 path identity instead of the v1 bundle-id fallback. An ambiguous
+  // installation is left unresolved and fails closed when the app is used.
+  const appPaths: Record<string, string> = { ...flow.appPaths };
+  if (options.identityFor === undefined) {
+    const missing = apps.filter(app => appPaths[app] === undefined);
+    if (missing.length) {
+      const resolved = await appPathsFor(missing).catch(() => ({}));
+      for (const [app, path] of Object.entries(resolved)) {
+        if (appPaths[app] === undefined) appPaths[app] = path;
+      }
+    }
+  }
 
   function identityFor(app: string): AppIdentitySession {
     let identity = identities.get(app);
@@ -3099,7 +3114,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
         {
           app,
           window: titles.get(app) ?? '',
-          ...(flow.appPaths?.[app] === undefined ? {} : { appPath: flow.appPaths[app] }),
+          ...(appPaths[app] === undefined ? {} : { appPath: appPaths[app] }),
         },
         options.identityDeps,
       );
@@ -3128,7 +3143,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
       if (!options.includeUnreached) return [];
       return [{
         app,
-        mode: identity?.mode ?? (flow.appPaths?.[app] === undefined ? 'legacy_bundle_id' : 'bundle_path'),
+        mode: identity?.mode ?? (appPaths[app] === undefined ? 'legacy_bundle_id' : 'bundle_path'),
         status: 'blocked',
         code: 'APP_UNVERIFIED',
         reason: 'not_reached',

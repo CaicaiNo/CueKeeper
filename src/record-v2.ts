@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { defaultCheckpointTimeoutMs, flowV2Check } from './contracts-v2.js';
 import type { FlowV2, StepV2, WindowScope } from './contracts-v2.js';
+import { appPathsFor } from './apps.js';
 import { parseCaptureEvent } from './capture-protocol.js';
 import type { CaptureEvent, CaptureFocus, CaptureGapCode } from './capture-protocol.js';
 import type { Desktop } from './desktop.js';
@@ -630,6 +631,11 @@ export class GlobalRecording {
 
   get stepCount() {
     return this.steps.length;
+  }
+
+  /** Apps this recording actually touched, for the flow's pinned paths. */
+  get appIds(): string[] {
+    return [...this.apps];
   }
 
   /**
@@ -3664,6 +3670,13 @@ export async function recordGlobal(
   } catch (error) {
     if (failure) throw failure;
     throw error;
+  }
+  // A v2 recording pins the installed path of every app it touched, so a replay
+  // uses the path identity instead of the v1 bundle-id fallback. An ambiguous
+  // installation is left out and the identity fails closed if it is used.
+  const pinned = await appPathsFor(recording.appIds).catch(() => ({}));
+  if (Object.keys(pinned).length) {
+    flow.appPaths = { ...(flow.appPaths ?? {}), ...pinned };
   }
   return {
     flow,

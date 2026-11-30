@@ -416,6 +416,14 @@ async function loadV2Session(
       // step's time is how long the recording ran.
       : recordedTimes.length ? Math.max(...recordedTimes) : undefined;
   const apps = await describeApps([...appIds]);
+  // A recorded flow should carry its app paths; an older v2 flow may not. Show
+  // the installed path the run will pin instead of the v1 "not fixed" label.
+  const appPaths: Record<string, string> = { ...(flow.appPaths ?? {}) };
+  for (const [app, identity] of Object.entries(apps)) {
+    if (appPaths[app] === undefined && identity.paths.length === 1) {
+      appPaths[app] = identity.paths[0];
+    }
+  }
   // The times on screen are the recording's own unless a run report replaced
   // them. Only then do the flow's wall-clock start and paused time describe the
   // summary; a replay's summary is its own run.
@@ -424,7 +432,7 @@ async function loadV2Session(
     directory, flow, images, snapshot: undefined,
     view: {
       id, directory, version: 2, name: flow.name, target: undefined, setup: [], apps,
-      appPaths: flow.appPaths ?? {},
+      appPaths,
       timeline, scopeGroups: groups, candidates: [], durationMs,
       waitCandidates,
       timingSource: fromCapture ? 'capture' : report?.mode ?? (recordedTimes.length ? 'capture' : undefined),
