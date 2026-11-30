@@ -42,6 +42,22 @@ test('a missing cell falls back to a unique row with the same name', () => {
   }).node, row);
 });
 
+test('a static text locator falls back to a unique text node', () => {
+  const text = node('text', '下载');
+  const snap = snapshot(node('window', '', [node('group', '', [text])]));
+  assert.equal(resolve(snap, {
+    kind: 'element', role: 'statictext', name: '下载',
+  }).node, text);
+});
+
+test('a button locator falls back to a unique toolbar button', () => {
+  const toolbar = node('toolbar button', '保存');
+  const snap = snapshot(node('window', '', [node('toolbar', '', [toolbar])]));
+  assert.equal(resolve(snap, {
+    kind: 'element', role: 'button', name: '保存',
+  }).node, toolbar);
+});
+
 test('a missing cell does not choose between same-named rows', () => {
   const tree = node('window', '', [
     node('row', '图片'),
@@ -49,7 +65,7 @@ test('a missing cell does not choose between same-named rows', () => {
   ]);
   assert.throws(
     () => resolve(snapshot(tree), { kind: 'element', role: 'cell', name: '图片' }),
-    error => error.code === 'AMBIGUOUS' && /matched 2 rows/.test(error.message));
+    error => error.code === 'AMBIGUOUS' && /matched 2 fallback elements/.test(error.message));
 });
 
 test('a path that no longer matches falls back to a unique name', () => {

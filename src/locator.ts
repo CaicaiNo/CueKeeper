@@ -286,6 +286,26 @@ function identifiedMatches(tree: Node, locator: ElementLocator): Located[] {
     entry.node.identifier === locator.identifier);
 }
 
+/**
+ * Semantically interchangeable roles. A missing role tries its group only
+ * after the exact role matched nothing; candidates from every alias are
+ * combined and must still be unique.
+ */
+function fallbackRoles(role: string): string[] {
+  switch (family(role)) {
+    case 'cell': return ['row'];
+    case 'row': return ['cell'];
+    case 'statictext': return ['text'];
+    case 'text': return ['statictext'];
+    case 'button': return ['toolbar button', 'menu button', 'pop up button', 'popupbutton'];
+    case 'toolbar button':
+    case 'menu button':
+    case 'pop up button':
+    case 'popupbutton': return ['button'];
+    default: return [];
+  }
+}
+
 function matches(
   tree: Node,
   locator: ElementLocator,
@@ -327,13 +347,22 @@ export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
   const base = matches(snapshot.tree, locator, names, { path: false });
   if (base.length === 0) {
     // Finder's sidebar exposes the same item as a cell in one window/tree and
-    // as a row in another. When the recorded cell is gone, a unique row with
-    // the same name is the same visible item; a path would still name the old
-    // role, so this fallback intentionally matches by name.
-    if (family(locator.role) === 'cell' && (locator.name ?? '').trim()) {
-      const row = matches(snapshot.tree, { ...locator, role: 'row' }, names, { path: false });
-      if (row.length === 1) return row[0];
-      if (row.length > 1) throw new Fault('AMBIGUOUS', `Locator matched ${row.length} rows with the same name`);
+    // as a row in another. Other native controls use equivalent role names as
+    // well (static text/text, button variants). When the exact role is gone,
+    // combine the semantic aliases and only accept a unique match. The path is
+    // intentionally ignored: it still names the old role.
+    if (locator.index === undefined && (locator.name ?? '').trim()) {
+      const combined = new Map<Node, Located>();
+      for (const role of fallbackRoles(locator.role)) {
+        for (const candidate of matches(snapshot.tree, { ...locator, role }, names, { path: false })) {
+          combined.set(candidate.node, candidate);
+        }
+      }
+      const candidates = [...combined.values()];
+      if (candidates.length === 1) return candidates[0];
+      if (candidates.length > 1) {
+        throw new Fault('AMBIGUOUS', `Locator matched ${candidates.length} fallback elements with the same name`);
+      }
     }
     throw new Fault('NOT_FOUND', 'Locator did not match in the target window');
   }
