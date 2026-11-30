@@ -182,6 +182,7 @@ test('starting a web recording spawns the global CLI once and stopping imports i
   assert.equal(args[args.indexOf('--countdown') + 1], '0');
   assert.equal(args[args.indexOf('--max-seconds') + 1], '12');
   assert.equal(args[args.indexOf('--exclude') + 1], 'com.apple.Safari');
+  assert.ok(args.includes('--physical-only'), 'the queue records the operator, not another automation process');
 
   // Only one recording at a time.
   const duplicate = await post('record/start', { mode: 'global' }, 400);

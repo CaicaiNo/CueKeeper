@@ -3418,6 +3418,11 @@ export interface GlobalCaptureOptions {
   sound: boolean;
   exclude?: string[];
   /**
+   * Ignore input posted by another process (accessibility tools, automation
+   * agents and replays). Hardware input has no posting process.
+   */
+  physicalOnly?: boolean;
+  /**
    * Install/download observation while recording. `true` (the default) watches
    * the user's Downloads and application directories; `false` disables it; an
    * object overrides the directories, quiet window or read-only seams.
@@ -3486,6 +3491,7 @@ export async function recordGlobal(
   const args = ['--global', String(options.seconds)];
   if (!options.indicator) args.push('--no-indicator');
   if (options.sound) args.push('--sound');
+  if (options.physicalOnly) args.push('--physical-only');
   if (exclude.length) args.push('--exclude', exclude.join(','));
   const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'ignore'] });
   const completion = new Promise<number | null>(resolveClose => {

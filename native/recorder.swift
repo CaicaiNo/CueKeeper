@@ -43,6 +43,7 @@ final class Capture {
     private let indicator: RecordingIndicator?
     private let sound: Bool
     private let traceClicks: Bool
+    private let physicalOnly: Bool
     private let ownPID = Int64(ProcessInfo.processInfo.processIdentifier)
     private var tap: CFMachPort?
     private var hotkeyTap: CFMachPort?
@@ -87,7 +88,8 @@ final class Capture {
     private var eventLimit: Int { global ? 20_000 : 1000 }
 
     init(app: String, window: Int, pid: Int32?, bundlePath: String?, global: Bool = false,
-         exclude: Set<String> = [], showIndicator: Bool, sound: Bool, traceClicks: Bool) {
+         exclude: Set<String> = [], showIndicator: Bool, sound: Bool, traceClicks: Bool,
+         physicalOnly: Bool = false) {
         self.app = app
         self.window = window
         self.pid = pid
@@ -97,6 +99,16 @@ final class Capture {
         self.indicator = showIndicator ? RecordingIndicator() : nil
         self.sound = sound
         self.traceClicks = traceClicks
+        self.physicalOnly = physicalOnly
+    }
+
+    /**
+     * Hardware input arrives with no posting process. Accessibility tools and
+     * other automation post events with a source PID; when the operator asked
+     * for physical input only, those must not enter the flow.
+     */
+    private func isPostedByAutomation(_ event: CGEvent) -> Bool {
+        physicalOnly && event.getIntegerValueField(.eventSourceUnixProcessID) != 0
     }
 
     /** Owner PID of the selected native window, read without focusing it. */
@@ -1251,7 +1263,8 @@ final class Capture {
 
         guard pausedAt == nil else { return }
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
-        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID else { return }
+        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
+              !isPostedByAutomation(event) else { return }
         var frontmost: NSRunningApplication?
         if type == .keyDown {
             guard let active = refreshFocus() else { return }
@@ -1467,7 +1480,8 @@ final class Capture {
         let observation = PointerObservation(
             phase: phase, event: eventKind, plainClick: plainClick,
             recorderEvent: event.getIntegerValueField(.eventTargetUnixProcessID) == ownPID ||
-                event.getIntegerValueField(.eventSourceUnixProcessID) == ownPID,
+                event.getIntegerValueField(.eventSourceUnixProcessID) == ownPID ||
+                isPostedByAutomation(event),
             overIndicator: screenPoint.map { indicator?.covers($0) == true } ?? false,
             hitWindow: hit.flatMap { $0 > 0 ? $0 : nil },
             targetWindow: global ? (hit ?? 0) : window,
@@ -1601,7 +1615,8 @@ final class Capture {
         }
         flushPauseBoundary()
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
-        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID else {
+        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
+              !isPostedByAutomation(event) else {
             hover.reset()
             return
         }
@@ -1669,7 +1684,8 @@ final class Capture {
         guard started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil else { return }
         flushPauseBoundary()
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
-        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID else { return }
+        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
+              !isPostedByAutomation(event) else { return }
         guard refreshFocus() != nil else { return }
         guard let primary = NSScreen.screens.first else { return }
         let point = NSPoint(x: event.location.x, y: primary.frame.maxY - event.location.y)
@@ -1881,7 +1897,7 @@ struct RecorderCommand {
         var exclude = Set<String>()
         while index < args.count {
             switch args[index] {
-            case "--no-indicator", "--sound", "--trace-clicks":
+            case "--no-indicator", "--sound", "--trace-clicks", "--physical-only":
                 switches.append(args[index])
                 index += 1
             case "--pid":
@@ -1913,7 +1929,8 @@ struct RecorderCommand {
                               global: global, exclude: exclude,
                               showIndicator: !switches.contains("--no-indicator"),
                               sound: switches.contains("--sound"),
-                              traceClicks: switches.contains("--trace-clicks"))
+                              traceClicks: switches.contains("--trace-clicks"),
+                              physicalOnly: switches.contains("--physical-only"))
         guard CGPreflightListenEventAccess() else {
             capture.emit(["kind": "error", "code": "INPUT_MONITORING_REQUIRED"])
             exit(2)

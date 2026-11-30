@@ -17,6 +17,8 @@ export interface RecordStartRequest {
   exclude?: unknown;
   maxSeconds?: unknown;
   countdown?: unknown;
+  /** Default true: ignore synthetic input posted by another process. */
+  physicalOnly?: unknown;
 }
 
 export interface RecordWarning {
@@ -308,6 +310,12 @@ export function createRecordController(options: RecordControllerOptions) {
     const maxSeconds = request.maxSeconds === undefined
       ? undefined : wholeNumber(request.maxSeconds, 600, 1, 3600, 'maxSeconds');
     const exclude = excludeList(request.exclude);
+    if (request.physicalOnly !== undefined && typeof request.physicalOnly !== 'boolean') {
+      throw new Error('physicalOnly must be a boolean');
+    }
+    // The workbench records the operator's physical input by default; another
+    // automation process would otherwise be indistinguishable from them.
+    const physicalOnly = request.physicalOnly !== false;
     await mkdir(recordings, { recursive: true, mode: 0o700 });
     const flowPath = await freeFlowPath(recordings);
     const args = [
@@ -316,6 +324,7 @@ export function createRecordController(options: RecordControllerOptions) {
     ];
     if (maxSeconds !== undefined) args.push('--max-seconds', String(maxSeconds));
     if (exclude.length) args.push('--exclude', exclude.join(','));
+    if (physicalOnly) args.push('--physical-only');
 
     // The recorder inherits this process's environment, including a TMPDIR
     // that may already be gone; give it the durable root explicitly.
