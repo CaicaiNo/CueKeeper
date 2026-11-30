@@ -39,7 +39,7 @@ import { parseLibraryItem, parseTestItem, resolveSecrets } from './test-item.js'
 import { callMcpTool } from './mcp-tools.js';
 import { workbenchAssets } from './workbench-assets.js';
 import {
-  BatchError, BatchRunner, copyBatchWorkflow, deleteBatchWorkflow, listBatchCandidates, setBatchAlias,
+  BatchError, BatchRunner, copyBatchWorkflow, deleteBatchWorkflows, listBatchCandidates, setBatchAlias,
 } from './workbench-batch.js';
 import { createRecordController } from './workbench-record.js';
 import type { RecordStatus } from './workbench-record.js';
@@ -907,9 +907,13 @@ export async function startWorkbench(options: {
     }
     if (path === '/api/batch/delete') {
       const directory = queueDirectory();
-      if (typeof data.path !== 'string') throw new Error('Choose a workflow');
+      const paths = Array.isArray(data.paths) ? data.paths
+        : typeof data.path === 'string' ? [data.path] : [];
+      if (!paths.length || paths.length > 10_000 || !paths.every(entry => typeof entry === 'string')) {
+        throw new Error('Choose one or more workflows');
+      }
       try {
-        const deleted = await deleteBatchWorkflow(directory, data.path);
+        const deleted = await deleteBatchWorkflows(directory, paths);
         return send(response, 200, {
           deleted,
           snapshot: await batch.snapshot(),
