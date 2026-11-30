@@ -2684,20 +2684,28 @@ class StepRunner {
           await sleep(250);
           return outcome;
         case 'focused-host':
-          await this.desktop.typeFocused(text, step.scope.app);
+          await this.desktop.typeFocused(text, step.scope.app, { selectAll: true });
           await sleep(250);
           return outcome;
         case 'rename-field':
           // The editor has no AX focus of its own: click it first.
           await this.desktop.click(plan.node.ref!).catch(() => undefined);
           await sleep(150);
-          await this.desktop.typeFocused(text, step.scope.app);
+          await this.desktop.typeFocused(text, step.scope.app, { selectAll: true });
           await sleep(250);
           return outcome;
         case 'reference': {
           // A rename field that AX does not flag as focused still needs a click
           // to take keyboard focus before the characters are typed into it.
           if (plan.clickFirst) await this.desktop.click(plan.node.ref!).catch(() => undefined);
+          // Every text input replaces what was there. Cmd+A selects the old
+          // value and Backspace clears it before the characters arrive, so a
+          // search field is not appended to the previous query.
+          if (!plan.node.secure) {
+            await this.desktop.focus(plan.node.ref!).catch(() => undefined);
+            await this.desktop.press('meta+a', snapshot!).catch(() => undefined);
+            await this.desktop.press('backspace', snapshot!).catch(() => undefined);
+          }
           const delivery = await this.desktop.type(plan.node.ref!, text);
           return delivery === undefined ? outcome : { ...outcome, delivery };
         }
@@ -2721,6 +2729,7 @@ class StepRunner {
       // app's first responder is at that moment. A copy step already put the
       // text on the clipboard; only a named input is written here.
       await this.desktop.focus(node.ref);
+      await this.desktop.press('meta+a', snapshot!).catch(() => undefined);
       if (text !== undefined) await this.desktop.writeClipboard(text);
       const delivery = await this.desktop.press('meta+v', snapshot!);
       return {
