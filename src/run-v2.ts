@@ -14,7 +14,7 @@ import type { Delivery } from './contracts.js';
 import { appPathsFor } from './apps.js';
 import { DesktopFault } from './desktop.js';
 import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, SnapshotScope, WindowInfo } from './desktop.js';
-import { parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
+import { flowApps, parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
 import { Fault, contains, flatten, hitTest, resolve, toLocator } from './locator.js';
@@ -807,28 +807,6 @@ function assertionOutcome(observation: AssertionObservation): StepOutcome {
     code: observation.code ?? 'ASSERTION_FALSE',
     message: observation.message ?? 'Assertion did not match',
   };
-}
-
-/** Every app a flow names, in flow order. */
-function flowApps(flow: FlowV2): string[] {
-  const apps = new Set<string>();
-  const add = (scope: Scope | undefined) => {
-    if (!scope) return;
-    if (scope.kind === 'window' || scope.kind === 'app') apps.add(scope.app);
-    else if (scope.kind === 'surface' &&
-        (scope.surface === 'app_menu_bar' || scope.surface === 'app_context_menu')) apps.add(scope.app);
-    // A file or process scope names no app: it observes the machine only.
-  };
-  for (const step of flow.steps) {
-    if (step.kind === 'gap') continue;
-    add(step.scope);
-    add((step as { focusAfter?: Scope }).focusAfter);
-    if (step.kind === 'manual_checkpoint') add(step.resume.scope);
-  }
-  for (const intent of flow.intents ?? []) {
-    for (const effect of intent.observableEffects) add(effect.scope);
-  }
-  return [...apps];
 }
 
 /** The recorded title a first window bind searches for, per app. */

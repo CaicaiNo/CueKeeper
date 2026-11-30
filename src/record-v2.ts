@@ -12,7 +12,7 @@ import {
   ElectronAccessibilityGuard, electronAccessibilityCode, electronAccessibilityHint,
   electronAccessibilityUnverifiedCode,
 } from './electron-accessibility.js';
-import { scopeKey, validateFlowV2 } from './flow-v2.js';
+import { flowApps, scopeKey, validateFlowV2 } from './flow-v2.js';
 import type { ElementLocator } from './contracts.js';
 import { inputValuesLimits } from './input-values.js';
 import type { InputValueEntry, InputValueIssue } from './input-values.js';
@@ -631,11 +631,6 @@ export class GlobalRecording {
 
   get stepCount() {
     return this.steps.length;
-  }
-
-  /** Apps this recording actually touched, for the flow's pinned paths. */
-  get appIds(): string[] {
-    return [...this.apps];
   }
 
   /**
@@ -3680,7 +3675,7 @@ export async function recordGlobal(
   // A v2 recording pins the installed path of every app it touched, so a replay
   // uses the path identity instead of the v1 bundle-id fallback. An ambiguous
   // installation is left out and the identity fails closed if it is used.
-  const pinned = await appPathsFor(recording.appIds).catch(() => ({}));
+  const pinned = await appPathsFor(flowApps(flow, { intents: false })).catch(() => ({}));
   if (Object.keys(pinned).length) {
     flow.appPaths = { ...(flow.appPaths ?? {}), ...pinned };
   }

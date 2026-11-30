@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { flowV2Check, reportV2Check } from '../dist/contracts-v2.js';
 import { hashFlow } from '../dist/flow.js';
 import {
-  describePlannedStep, dryRunFlowV2, hashFlowV2, parseFlowV2, planFlowV2, pointTargetSteps, scopeKey, scopeLabel,
-  stepSupportsWindowFallback, windowFallbackSteps,
+  describePlannedStep, dryRunFlowV2, flowApps, hashFlowV2, parseFlowV2, planFlowV2, pointTargetSteps, scopeKey,
+  scopeLabel, stepSupportsWindowFallback, windowFallbackSteps,
 } from '../dist/flow-v2.js';
 import { loadSession } from '../dist/workbench-session.js';
 import { startWorkbench } from '../dist/workbench.js';
@@ -511,6 +511,29 @@ test('a window fallback is counted for element input steps and announced by the 
   assert.equal(refused.code, 1);
   assert.equal(refused.data.status, 'blocked');
   assert.equal(refused.data.entries.find(entry => entry.id === 'click-point')?.code, 'UNSAFE_POINT');
+});
+
+test('flowApps collects only apps named by steps unless intents are requested', () => {
+  const flow = {
+    version: 2, id: 'flow-apps', name: 'apps',
+    steps: [
+      { id: 'a', kind: 'activate_app', scope: { kind: 'app', app: 'com.example.A' } },
+      { id: 'b', kind: 'click',
+        scope: { kind: 'window', app: 'com.example.B', windowKey: 'w', windowTitle: 'B' },
+        target: { kind: 'point', point: [10, 20] } },
+      { id: 'c', kind: 'hover', scope: { kind: 'screen' }, point: [10, 20], durationMs: 300 },
+    ],
+    intents: [{
+      id: 'i', sourceStepIds: ['b'],
+      observableEffects: [{
+        kind: 'window_exists',
+        scope: { kind: 'window', app: 'com.example.C', windowKey: 'c', windowTitle: 'C' },
+        check: { kind: 'window_exists', equals: true },
+      }],
+    }],
+  };
+  assert.deepEqual(flowApps(flow, { intents: false }), ['com.example.A', 'com.example.B']);
+  assert.deepEqual(flowApps(flow), ['com.example.A', 'com.example.B', 'com.example.C']);
 });
 
 test('v2 rejects missing scope, bound window keys, app paths, surfaces, IDs and references', () => {
