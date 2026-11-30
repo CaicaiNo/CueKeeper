@@ -225,12 +225,23 @@ func cachedAXWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
     return info
 }
 
+/// The part of a window tree a step actually needs. A large, continuously
+/// refreshing app (Activity Monitor's process list) exposes thousands of nodes;
+/// reading only the path to the target, and only each row's primary cell when
+/// that fallback is enabled, keeps a snapshot to the handful of controls the
+/// step can use.
+struct SnapshotScope {
+    var path: [String]
+    var primaryColumnOnly: Bool
+}
+
 final class AXSession {
     private var refs: [String: AXUIElement] = [:]
     private var nextRef = 0
     private var snapshotNumber = 0
 
-    func snapshot(windowId: String, title: String?, timeoutMs: Int) throws -> [String: Any] {
+    func snapshot(windowId: String, title: String?, timeoutMs: Int,
+                  scope: SnapshotScope? = nil) throws -> [String: Any] {
         guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)) else {
             throw DriverError("BAD_REQUEST", "invalid window id \(windowId)")
         }
@@ -249,7 +260,11 @@ final class AXSession {
         snapshotNumber = number
         let deadline = Date().addingTimeInterval(Double(max(200, timeoutMs)) / 1000)
         var count = 0
-        let root = try node(window, assignRef: false, depth: 0, deadline: deadline, count: &count)
+        var path = scope?.path ?? []
+        if path.first == "window" { path.removeFirst() }
+        let scoped = scope.map { SnapshotScope(path: path, primaryColumnOnly: $0.primaryColumnOnly) }
+        let root = try node(window, assignRef: false, depth: 0, deadline: deadline, count: &count,
+                            scope: scoped)
         let observedTitle = axString(window, kAXTitleAttribute as String) ?? title ?? ""
         let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
         return [
@@ -279,7 +294,8 @@ final class AXSession {
     }
 
     private func node(_ element: AXUIElement, assignRef: Bool, depth: Int,
-                      deadline: Date, count: inout Int) throws -> [String: Any] {
+                      deadline: Date, count: inout Int,
+                      scope: SnapshotScope? = nil) throws -> [String: Any] {
         if depth > 50 {
             throw DriverError("INCOMPLETE_TREE", "accessibility tree is deeper than 50 levels")
         }
@@ -329,13 +345,31 @@ final class AXSession {
             refs[ref] = element
             record["ref_id"] = ref
         }
-        let children = axChildren(element)
+        var children = axChildren(element)
+        var childScope = scope
+        if let current = scope {
+            if !current.path.isEmpty {
+                let wanted = current.path[0]
+                children = children.filter {
+                    normalizedRole(axString($0, kAXRoleAttribute as String) ?? "") == wanted
+                }
+                childScope = SnapshotScope(
+                    path: Array(current.path.dropFirst()),
+                    primaryColumnOnly: current.primaryColumnOnly
+                )
+            } else if current.primaryColumnOnly && role == "row" {
+                // A large process list: every row's first cell is the primary
+                // column (the process name). The other columns cannot be the
+                // target of a row/point step in this fallback.
+                children = Array(children.prefix(1))
+            }
+        }
         if !children.isEmpty {
             var built: [[String: Any]] = []
             built.reserveCapacity(children.count)
             for child in children {
                 built.append(try node(child, assignRef: true, depth: depth + 1,
-                                      deadline: deadline, count: &count))
+                                      deadline: deadline, count: &count, scope: childScope))
             }
             record["children"] = built
         }

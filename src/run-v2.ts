@@ -12,7 +12,7 @@ import type {
 } from './contracts-v2.js';
 import type { Delivery } from './contracts.js';
 import { DesktopFault } from './desktop.js';
-import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, WindowInfo } from './desktop.js';
+import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, SnapshotScope, WindowInfo } from './desktop.js';
 import { parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from './flow-v2.js';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
@@ -311,6 +311,18 @@ const readinessProofTimeoutMs = 1500;
  * it, and nothing is dispatched on a read that landed after this.
  */
 const readinessProofMaxTimeoutMs = 4000;
+/**
+ * A window whose first tree read takes this long is large and/or refreshing
+ * continuously (Activity Monitor's process list). Reading the whole tree a
+ * second time only burns the same budget and usually catches a different
+ * snapshot of the content, so one proven read is accepted after the foreground
+ * is confirmed.
+ */
+const readinessSlowTreeMs = 1_500;
+/** The first read of a slow tree may use this much of its own deadline. */
+const readinessSlowTreeMaxTimeoutMs = 4_000;
+/** Time allowed to confirm the foreground after a slow, single-read proof. */
+const readinessSlowTreeConfirmMs = 2_500;
 /** A control that is not there yet may be a page still loading (Installer). */
 const readinessAbsentMaxTimeoutMs = 10_000;
 
@@ -333,6 +345,26 @@ const unreadableWindowRetryMs = 30_000;
 
 /** Steps whose first event after a window switch waits for a ready target. */
 const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
+
+/**
+ * The role path inside the window a step's element target names. The driver can
+ * read just that branch instead of the whole tree, which is what keeps a
+ * 8,000-node Activity Monitor list from being walked for a toolbar search
+ * field. A point target has no path and still reads the window (or the
+ * primary-column fallback once that app is marked slow).
+ */
+function snapshotScopeOf(step: StepV2 | undefined): SnapshotScope | undefined {
+  if (step === undefined) return undefined;
+  const target = (step as { target?: unknown }).target;
+  if (target === null || typeof target !== 'object') return undefined;
+  const locator = target as { kind?: unknown; path?: unknown };
+  if (locator.kind !== 'element' || !Array.isArray(locator.path)) return undefined;
+  const path = locator.path.filter(
+    (role): role is string => typeof role === 'string' && role.length > 0,
+  );
+  const trimmed = path[0] === 'window' ? path.slice(1) : path;
+  return trimmed.length ? { path: trimmed } : undefined;
+}
 
 /** A read the proof cannot use because the window was not there yet. */
 const readinessTransientCodes = new Set([...transientWaitCodes, 'WINDOW_CHANGED']);
@@ -1096,11 +1128,17 @@ class StepRunner {
             // The first read of a window can itself take a whole tree's time;
             // it may use the phase's cap, because a slow read is not a change.
             // Every later read is bounded by the budget grown from the read
-            // before it.
-            const readDeadline = reads === 0 ? proofCapAt : deadline;
+            // before it. A large, continuously refreshing window gets a longer
+            // first-read window because its tree can exceed the normal 4 s cap.
+            const readDeadline = reads === 0
+              ? Math.max(proofCapAt, performance.now() + readinessSlowTreeMaxTimeoutMs)
+              : deadline;
             arm(readDeadline);
             snapshot = await this.withinDeadline(
-              this.resolver.snapshot(binding!), readDeadline, () => fail(problem, reads));
+              this.resolver.snapshot(
+                binding!, Math.max(3000, Math.ceil(readDeadline - performance.now())),
+                snapshotScopeOf(step)),
+              readDeadline, () => fail(problem, reads));
             // A driver read that blocked the event loop past its own deadline
             // resolves before the deadline timer can run, so the race alone does
             // not refuse it. The deadline fixed when this read started is the
@@ -1195,8 +1233,23 @@ class StepRunner {
           }
           extendProof(tookMs);
         }
+        // A slow read on an app known to expose a huge list is the fallback's
+        // cue: give the foreground check room and accept this one proven read.
+        if (tookMs >= readinessSlowTreeMs && this.resolver.isSlowApp(binding!.app)) {
+          deadline = Math.max(deadline, performance.now() + readinessSlowTreeConfirmMs);
+          arm(deadline);
+        }
         // A read that outlived the deadline is not evidence.
         live(problem);
+        if (tookMs >= readinessSlowTreeMs && reads === 1 && this.resolver.isSlowApp(binding!.app) &&
+            read !== undefined && !read.refuse && read.signature !== undefined) {
+          problem = `${describeTarget(step)} was read once from a slow window`;
+          await this.withinDeadline(
+            this.resolver.confirmForeground(binding!, cancel.signal, () => live(problem)),
+            deadline, () => fail(problem, reads));
+          live(problem);
+          return { binding: binding!, snapshot: snapshot! };
+        }
         if (read?.refuse) return { binding: binding!, snapshot: snapshot! };
         // Installer can replace its pane with a new window while the old one
         // stays alive and readable but empty. After two misses, ask the same
@@ -1411,11 +1464,12 @@ class StepRunner {
    */
   private typeDispatch(snapshot: Snapshot, step: Extract<StepV2, { kind: 'type' }>): TypeDispatch {
     const locator = step.target as ElementLocator;
-    // An identifier is an explicit identity: address that control directly.
-    // The heuristics below find an unnamed inline rename editor that the tree
-    // cannot address; they must never redirect a recorded identifier's text
-    // into whichever editable control happens to be focused.
-    if (locator.identifier !== undefined) {
+    // An identifier or an explicit path is an identity: address that control
+    // directly. The heuristics below find an unnamed inline rename editor that
+    // the tree cannot address; they must never redirect a recorded target's
+    // text into whichever editable control happens to be focused.
+    if (locator.identifier !== undefined ||
+        (locator.path !== undefined && locator.path.length > 0)) {
       const { node } = resolve(snapshot, locator);
       if (!node.ref || node.secure) {
         return { via: 'refused', reason: 'Type target is secure or has no action reference' };
@@ -2165,7 +2219,7 @@ class StepRunner {
         proofBox.tree = undefined;
         snapshot = provenTree !== undefined && provenTree.windowId === binding.windowId
           ? provenTree
-          : await this.resolver.snapshot(binding);
+          : await this.resolver.snapshot(binding, undefined, snapshotScopeOf(step));
       }
         const outcome = await work(binding, snapshot);
         const notes: string[] = [];
@@ -2695,13 +2749,39 @@ class StepRunner {
           await sleep(250);
           return outcome;
         case 'reference': {
+          this.signal.throwIfAborted();
           // A rename field that AX does not flag as focused still needs a click
           // to take keyboard focus before the characters are typed into it.
           if (plan.clickFirst) await this.desktop.click(plan.node.ref!).catch(() => undefined);
-          // Every text input replaces what was there. Cmd+A selects the old
-          // value and Backspace clears it before the characters arrive, so a
-          // search field is not appended to the previous query.
-          if (!plan.node.secure) {
+          // Activity Monitor's search field is the one large-list control the
+          // generic key path could not enter text into: AppKit accepted the
+          // snapshot but never made the field the keyboard first responder.
+          // Set its AX value (then verify it), and only fall back to a physical
+          // click + clear + typing when the value did not take.
+          if (step.scope.app === 'com.apple.ActivityMonitor' && !plan.node.secure) {
+            try {
+              await this.desktop.setValue(plan.node.ref!, text);
+              const after = await this.desktop.property(plan.node, 'value').catch(() => undefined);
+              if (typeof after === 'string' && after === text) {
+                await this.desktop.focus(plan.node.ref!).catch(() => undefined);
+                await this.desktop.press('return', snapshot!).catch(() => undefined);
+                return { ...outcome, delivery: 'delivered_verified' };
+              }
+            } catch {
+              // The control has no settable AX value; use the key path below.
+            }
+            // AXPress on a text field often reports success without making it
+            // the keyboard first responder. Click its visible centre first.
+            if (plan.node.bounds) {
+              const center: Point = [
+                Math.round(plan.node.bounds.x + plan.node.bounds.width / 2),
+                Math.round(plan.node.bounds.y + plan.node.bounds.height / 2),
+              ];
+              await this.desktop.clickScreen(center).catch(() => undefined);
+              await sleep(100);
+            }
+            // Replace the old content before the characters arrive, so a search
+            // field is not appended to the previous query.
             await this.desktop.focus(plan.node.ref!).catch(() => undefined);
             await this.desktop.press('meta+a', snapshot!).catch(() => undefined);
             await this.desktop.press('backspace', snapshot!).catch(() => undefined);
@@ -2729,7 +2809,6 @@ class StepRunner {
       // app's first responder is at that moment. A copy step already put the
       // text on the clipboard; only a named input is written here.
       await this.desktop.focus(node.ref);
-      await this.desktop.press('meta+a', snapshot!).catch(() => undefined);
       if (text !== undefined) await this.desktop.writeClipboard(text);
       const delivery = await this.desktop.press('meta+v', snapshot!);
       return {

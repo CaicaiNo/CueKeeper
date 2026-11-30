@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AppIdentitySession, parseWindowId } from './app-identity.js';
 import type { WindowScope } from './contracts-v2.js';
-import type { Desktop, WindowInfo } from './desktop.js';
+import type { Desktop, SnapshotScope, WindowInfo } from './desktop.js';
 import { Fault, flatten } from './locator.js';
 import type { Snapshot } from './locator.js';
 
@@ -12,6 +12,13 @@ import type { Snapshot } from './locator.js';
 // to one native window number inside one running process and keeps that binding
 // for the whole run. Titles are labels for the first bind only; a new window
 // never takes over an existing key.
+
+/** A tree read this slow is a large or continuously refreshing window. */
+const slowSnapshotThresholdMs = 1_500;
+/** The budget a window proven slow gets on later reads. */
+const slowSnapshotTimeoutMs = 4_000;
+/** Apps whose list is known to expose thousands of refreshing cells. */
+const primaryColumnApps = new Set(['com.apple.ActivityMonitor']);
 
 /** The recorded window title no longer names a window of the app. */
 export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal' | 'target';
@@ -97,6 +104,21 @@ export class ScopeResolver {
    */
   private previousForeground: string | undefined;
   private previousForegroundAt = 0;
+  /**
+   * Last successful tree-read duration per window. A window that needs more
+   * than the short budget is a large, continuously refreshing tree (Activity
+   * Monitor's process list); later reads get the long budget instead of
+   * expiring at the driver's default every time.
+   */
+  private readonly snapshotDurations = new Map<string, number>();
+  /**
+   * Apps whose tree has needed more than the short read budget twice. For them
+   * every later snapshot falls back to each list row's primary cell (the
+   * process name) instead of walking every column of a continuously refreshing
+   * list.
+   */
+  private readonly slowApps = new Set<string>();
+  private readonly slowAppHits = new Map<string, number>();
 
   constructor(options: ScopeResolverOptions) {
     this.desktop = options.desktop;
@@ -499,16 +521,60 @@ export class ScopeResolver {
   }
 
   /** Reads the bound window's tree with owner checks before and after. */
-  async snapshot(binding: WindowBinding, timeoutMs?: number): Promise<Snapshot> {
+  async snapshot(binding: WindowBinding, timeoutMs?: number, scope?: SnapshotScope): Promise<Snapshot> {
     this.signal.throwIfAborted();
     const identity = this.identityFor(binding.app);
     await identity.verifyOwnedWindow(binding.windowId);
-    const snapshot = await this.desktop.snapshotWindow(binding.windowId, undefined, timeoutMs);
+    // A window whose last read was slow is a large, refreshing tree. Remember
+    // that and give later reads its own budget, so each step reads it once
+    // instead of expiring at the driver's short default and reading again.
+    const known = this.snapshotDurations.get(binding.windowId) ?? 0;
+    const budget = timeoutMs === undefined
+      ? (known >= slowSnapshotThresholdMs ? slowSnapshotTimeoutMs : undefined)
+      : Math.max(0, Math.round(timeoutMs));
+    // An app that keeps timing out or reading slowly gets the primary-column
+    // fallback: each list row contributes only its first cell (the process
+    // name), not the CPU/memory columns of a list that is redrawing nonstop.
+    const effectiveScope: SnapshotScope | undefined = this.isSlowApp(binding.app)
+      ? {
+        ...(scope?.path?.length ? { path: scope.path } : {}),
+        primaryColumnOnly: true,
+      }
+      : scope;
+    const started = performance.now();
+    let snapshot;
+    try {
+      snapshot = await this.desktop.snapshotWindow(
+        binding.windowId, undefined, budget,
+        effectiveScope === undefined ? undefined : { scope: effectiveScope });
+    } catch (error) {
+      if (error instanceof Fault &&
+          (error.code === 'INCOMPLETE_TREE' || error.code === 'COMMAND_TIMEOUT')) {
+        this.snapshotDurations.set(binding.windowId, slowSnapshotThresholdMs);
+        this.markSlowApp(binding.app);
+      }
+      throw error;
+    }
+    const tookMs = performance.now() - started;
+    this.snapshotDurations.set(binding.windowId, tookMs);
+    if (tookMs >= slowSnapshotThresholdMs) this.markSlowApp(binding.app);
     if (snapshot.windowId !== binding.windowId) {
       throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the bound one');
     }
     await identity.verifyOwnedWindow(binding.windowId);
     return snapshot;
+  }
+
+  /** The second slow read or timeout makes an app's list fall back to names. */
+  private markSlowApp(app: string): void {
+    const hits = (this.slowAppHits.get(app) ?? 0) + 1;
+    this.slowAppHits.set(app, hits);
+    if (hits >= 2) this.slowApps.add(app);
+  }
+
+  /** Whether later reads of this app use the primary-column fallback. */
+  isSlowApp(app: string): boolean {
+    return primaryColumnApps.has(app) || this.slowApps.has(app);
   }
 
   /** The window the driver reports in front, without moving focus. */

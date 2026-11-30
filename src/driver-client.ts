@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import { Fault, object, parseSnapshot } from './locator.js';
 import type { Snapshot } from './locator.js';
-import type { DisplayInfo, RunningApp, WindowInfo } from './desktop.js';
+import type { DisplayInfo, RunningApp, SnapshotScope, WindowInfo } from './desktop.js';
 
 export const swiftDriverVersion = '0.1.0';
 export const swiftDriverProtocol = 1;
@@ -184,11 +184,15 @@ export class SwiftDriverClient {
     });
   }
 
-  async snapshotWindow(windowId: string, title?: string, timeoutMs = 3000): Promise<Snapshot> {
+  async snapshotWindow(
+    windowId: string, title?: string, timeoutMs = 3000, scope?: SnapshotScope,
+  ): Promise<Snapshot> {
     const data = object(await this.request('snapshot', {
       windowId,
       ...(title === undefined ? {} : { title }),
       timeoutMs,
+      ...(scope?.path?.length ? { path: scope.path } : {}),
+      ...(scope?.primaryColumnOnly ? { primaryColumnOnly: true } : {}),
     }, timeoutMs + 3000));
     const window = object(data.window);
     const observedId = typeof window.id === 'string' ? window.id : windowId;

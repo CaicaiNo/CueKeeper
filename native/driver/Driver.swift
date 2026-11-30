@@ -306,8 +306,13 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
         guard let windowId = string(args["windowId"]), !windowId.isEmpty else {
             throw DriverError("BAD_REQUEST", "snapshot needs windowId")
         }
+        let rawPath = (args["path"] as? [Any])?.compactMap { $0 as? String } ?? []
+        let primary = (args["primaryColumnOnly"] as? Bool) ?? false
+        let scope = rawPath.isEmpty && !primary
+            ? nil
+            : SnapshotScope(path: rawPath, primaryColumnOnly: primary)
         return try ax.snapshot(windowId: windowId, title: string(args["title"]),
-                               timeoutMs: integer(args["timeoutMs"]) ?? 3000)
+                               timeoutMs: integer(args["timeoutMs"]) ?? 3000, scope: scope)
     case "get":
         guard let ref = string(args["ref"]), let property = string(args["property"]) else {
             throw DriverError("BAD_REQUEST", "get needs ref and property")
