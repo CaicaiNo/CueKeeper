@@ -38,7 +38,9 @@ import { keepConfirmedSetup } from './setup.js';
 import { parseLibraryItem, parseTestItem, resolveSecrets } from './test-item.js';
 import { callMcpTool } from './mcp-tools.js';
 import { workbenchAssets } from './workbench-assets.js';
-import { BatchError, BatchRunner, listBatchCandidates } from './workbench-batch.js';
+import {
+  BatchError, BatchRunner, copyBatchWorkflow, deleteBatchWorkflow, listBatchCandidates, setBatchAlias,
+} from './workbench-batch.js';
 import { createRecordController } from './workbench-record.js';
 import type { RecordStatus } from './workbench-record.js';
 import { loadSession, openSessionPath, sameTarget } from './workbench-session.js';
@@ -859,6 +861,65 @@ export async function startWorkbench(options: {
       editable = nextEditable;
       await remember(join(directory, found.file));
       return send(response, 200, sessionView(loaded));
+    }
+    const queueDirectory = () => {
+      if (batch.running) throw new Error('Stop the batch before editing the queue');
+      if (running) throw new Error('A test is running');
+      if (recorder.recording) throw new Error('Stop the recording before editing the queue');
+      const directory = session?.directory;
+      if (!directory) throw new Error('Import a run directory first');
+      return directory;
+    };
+    if (path === '/api/batch/alias') {
+      const directory = queueDirectory();
+      if (typeof data.path !== 'string' || typeof data.alias !== 'string') {
+        throw new Error('Choose a workflow and an alias');
+      }
+      try {
+        const item = await setBatchAlias(directory, data.path, data.alias);
+        const snapshot = await batch.snapshot();
+        return send(response, 200, {
+          item: snapshot.items.find(entry => entry.path === item.path) ?? item,
+          snapshot,
+        });
+      } catch (error) {
+        if (error instanceof BatchError) {
+          return send(response, 400, { error: error.code, message: error.message });
+        }
+        throw error;
+      }
+    }
+    if (path === '/api/batch/copy') {
+      const directory = queueDirectory();
+      if (typeof data.path !== 'string') throw new Error('Choose a workflow');
+      try {
+        const item = await copyBatchWorkflow(directory, data.path);
+        return send(response, 201, {
+          item,
+          snapshot: await batch.snapshot(),
+        });
+      } catch (error) {
+        if (error instanceof BatchError) {
+          return send(response, 400, { error: error.code, message: error.message });
+        }
+        throw error;
+      }
+    }
+    if (path === '/api/batch/delete') {
+      const directory = queueDirectory();
+      if (typeof data.path !== 'string') throw new Error('Choose a workflow');
+      try {
+        const deleted = await deleteBatchWorkflow(directory, data.path);
+        return send(response, 200, {
+          deleted,
+          snapshot: await batch.snapshot(),
+        });
+      } catch (error) {
+        if (error instanceof BatchError) {
+          return send(response, 400, { error: error.code, message: error.message });
+        }
+        throw error;
+      }
     }
     if (path === '/api/batch/start') {
       // A single replay owns the desktop too; a batch must wait for it.

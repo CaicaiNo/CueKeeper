@@ -226,6 +226,94 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     }
   }
 
+  /** An alias is queue-only: the workflow file keeps its own name. */
+  function renameDialog(item) {
+    const value = el('input', {
+      type: 'text', className: 'input input-sm', value: item.alias ?? item.flowName,
+      maxLength: 120, placeholder: '队列显示名称',
+    });
+    dialog(`改别名 · ${item.name}`, [
+      el('label', { className: 'field' }, '别名', value),
+      muted('别名只影响批次队列的显示，不会改写工作流文件。留空恢复原名称。'),
+    ], '保存', async () => {
+      const result = await api('batch/alias', { path: item.path, alias: value.value });
+      state.snapshot = result.snapshot;
+      state.key = '';
+      status('已更新工作流别名', 'success');
+      render();
+    });
+  }
+
+  async function copyWorkflow(item) {
+    if (state.busy || state.snapshot?.running) return;
+    state.busy = true;
+    render();
+    try {
+      const result = await api('batch/copy', { path: item.path });
+      state.snapshot = result.snapshot;
+      state.picks.set(result.item.path, true);
+      state.selected = result.item.path;
+      state.key = '';
+      status(`已复制为「${result.item.name}」`, 'success');
+      render();
+    } catch (error) {
+      status(error.message, 'error');
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  function deleteDialog(item) {
+    dialog(`删除工作流 · ${item.name}`, [
+      el('p', {}, `确认删除 ${item.file}？`),
+      muted('只删除这个工作流文件；批次报告、复现命令和其他文件保留。删除后不能从队列恢复。'),
+    ], '删除', async () => {
+      const result = await api('batch/delete', { path: item.path });
+      state.snapshot = result.snapshot;
+      state.picks.delete(item.path);
+      if (state.selected === item.path) {
+        state.selected = result.snapshot.items[0]?.path;
+      }
+      state.key = '';
+      status(`已删除「${item.name}」`, 'success');
+      render();
+    });
+  }
+
+  /** The per-row action menu keeps the table's last column narrow. */
+  function actionsDialog(item) {
+    let handle;
+    const close = () => handle?.close();
+    handle = dialog(`工作流 · ${item.name}`, [
+      muted(item.file),
+      el('div', { className: 'button-group' },
+        button('改别名', () => { close(); renameDialog(item); }, {
+          style: 'small', disabled: state.busy || state.snapshot?.running,
+        }),
+        button('复制', () => { close(); void copyWorkflow(item); }, {
+          style: 'small', disabled: state.busy || state.snapshot?.running,
+        }),
+        button('删除', () => { close(); deleteDialog(item); }, {
+          style: 'small danger', disabled: state.busy || state.snapshot?.running,
+        })),
+    ]);
+  }
+
+  function workflowActions(item) {
+    return [
+      button('改别名', () => renameDialog(item), {
+        style: 'btn-soft', disabled: state.busy || state.snapshot?.running,
+      }),
+      button('复制', () => void copyWorkflow(item), {
+        style: 'btn-soft', disabled: state.busy || state.snapshot?.running,
+      }),
+      button('删除', () => deleteDialog(item), {
+        style: 'danger', disabled: state.busy || state.snapshot?.running,
+      }),
+    ];
+  }
+
   function queueRow(item) {
     const last = item.last?.status;
     const locked = item.checkpoint || item.rootPrompt;
@@ -285,8 +373,12 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         ? `${categoryLabel(failure)} · ${failure.stepId ?? failure.code ?? '—'}`
         : (last?.status === 'passed' ? '—' : '')),
       el('span', { className: 'cell-report' },
-        button('编辑', () => void openFlow(item.path), {
-          style: 'small', title: '在步骤编辑器里打开这个工作流',
+        button('', () => void openFlow(item.path), {
+          style: 'small', icon: 'braces', iconOnly: true, title: '在步骤编辑器里打开这个工作流',
+        }),
+        button('', () => actionsDialog(item), {
+          style: 'small', icon: 'sliders', iconOnly: true, title: '改别名、复制或删除工作流',
+          disabled: state.snapshot?.running,
         }))));
   }
 
@@ -303,6 +395,9 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
             el('dt', {}, '文件'), el('dd', {}, item.file),
             el('dt', {}, '轮次'), el('dd', {}, `0 / ${roundsOf()}`))),
         el('p', { className: 'hint' }, '还没有执行记录。勾选后点击「开始批次」。'),
+        el('div', { className: 'inspector-actions' },
+          ...workflowActions(item),
+          button('打开工作流', () => void openFlow(item.path), { style: 'btn-soft' })),
       ];
     }
     const steps = last.entries.map((entry, index) => el('div', {
@@ -334,6 +429,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         last.failure?.screenshots ? el('p', { className: 'muted' }, '报告内含截图证据，可在「打开报告」里查看。') : undefined),
       el('div', { className: 'step-list' }, ...steps),
       el('div', { className: 'inspector-actions' },
+        ...workflowActions(item),
         button('打开报告', () => void openReport(item), { style: 'btn-soft', disabled: !last.reportPath }),
         button('复制复现命令', () => void copyCommand(item), { style: 'btn-soft', title: item.reproduce }),
         button('只重跑这一轮', () => void rerun(item), { style: 'btn-soft', disabled: state.snapshot?.running })),

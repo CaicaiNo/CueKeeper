@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { release } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { FlowV2 } from './contracts-v2.js';
 import { flowV2Check } from './contracts-v2.js';
 import { isFlowV2 } from './flow-v2.js';
+import { writeNew } from './files.js';
 import { object } from './locator.js';
+import { writeFileAtomic } from './server-store.js';
 import { parseTestItem } from './test-item.js';
 import { plan } from './flow.js';
 import { effectiveRootMode, reachableShells, shellPrivilege } from './shell.js';
@@ -24,7 +26,12 @@ import { workdirEnv } from './workdir.js';
 export interface BatchCandidate {
   path: string;
   file: string;
+  /** The display name: an operator alias when one is set, otherwise the flow name. */
   name: string;
+  /** The workflow's own name, unaffected by a queue alias. */
+  flowName: string;
+  /** A saved queue-only display name; never written into the workflow. */
+  alias?: string;
   app: string;
   window: string;
   version: number;
@@ -160,8 +167,40 @@ export class BatchError extends Error {
   }
 }
 
+const aliasFileName = '.cuekeeper-batch-aliases.json';
+const aliasLimit = 120;
+
+type AliasDocument = { version: 1; aliases: Record<string, string> };
+
+function validAlias(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= aliasLimit &&
+    !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/** Queue-only display names. A missing or malformed file is simply empty. */
+async function readAliases(directory: string): Promise<Record<string, string>> {
+  try {
+    const document = object(JSON.parse(await readFile(join(directory, aliasFileName), 'utf8')));
+    if (document.version !== 1 || !document.aliases ||
+        typeof document.aliases !== 'object' || Array.isArray(document.aliases)) return {};
+    const aliases: Record<string, string> = {};
+    for (const [file, value] of Object.entries(document.aliases)) {
+      if (validAlias(value)) aliases[file] = value;
+    }
+    return aliases;
+  } catch {
+    return {};
+  }
+}
+
+async function writeAliases(directory: string, aliases: Record<string, string>) {
+  const document: AliasDocument = { version: 1, aliases };
+  await writeFileAtomic(join(directory, aliasFileName), `${JSON.stringify(document, null, 2)}\n`);
+}
+
 /** Saved artifacts the batch view can queue, newest first. */
 export async function listBatchCandidates(directory: string): Promise<BatchCandidate[]> {
+  const aliases = await readAliases(directory);
   let names: string[];
   try {
     names = (await readdir(directory, { withFileTypes: true }))
@@ -181,7 +220,12 @@ export async function listBatchCandidates(directory: string): Promise<BatchCandi
       return undefined;
     }
     try {
-      return candidateOf(path, name, document, (await stat(path)).mtimeMs);
+      const candidate = candidateOf(path, name, document, (await stat(path)).mtimeMs);
+      if (candidate && aliases[name]) {
+        candidate.alias = aliases[name];
+        candidate.name = aliases[name];
+      }
+      return candidate;
     } catch {
       return undefined;
     }
@@ -201,7 +245,7 @@ function candidateOf(path: string, file: string, document: unknown, modifiedAt: 
       scope.kind === 'window' ? [scope.windowTitle] : []))];
     return {
       path, file, modifiedAt,
-      name: flow.name,
+      name: flow.name, flowName: flow.name,
       app: apps.join(' / '),
       window: windows.join(' / '),
       version: 2,
@@ -214,7 +258,7 @@ function candidateOf(path: string, file: string, document: unknown, modifiedAt: 
   const { flow } = parseTestItem(document);
   return {
     path, file, modifiedAt,
-    name: flow.name,
+    name: flow.name, flowName: flow.name,
     app: flow.target.app,
     window: flow.target.window,
     version: flow.version,
@@ -225,6 +269,94 @@ function candidateOf(path: string, file: string, document: unknown, modifiedAt: 
       shellPrivilege(action) === 'root' && effectiveRootMode(action) === 'prompt'),
     root: reachableShells(plan(flow)).some(({ action }) => shellPrivilege(action) === 'root'),
   };
+}
+
+async function findBatchCandidate(directory: string, source: string) {
+  const target = resolve(source);
+  const found = (await listBatchCandidates(directory)).find(candidate => candidate.path === target);
+  if (!found) throw new BatchError('UNKNOWN_ITEM', 'That workflow is not in this queue');
+  return found;
+}
+
+/** A queue alias is display-only; the workflow file keeps its own name. */
+export async function setBatchAlias(directory: string, source: string, raw: unknown) {
+  if (typeof raw !== 'string') throw new BatchError('ALIAS_INVALID', 'An alias must be text');
+  const alias = raw.trim();
+  if (alias && !validAlias(alias)) {
+    throw new BatchError('ALIAS_INVALID', `An alias must be 1-${aliasLimit} characters without control characters`);
+  }
+  const found = await findBatchCandidate(directory, source);
+  const aliases = await readAliases(directory);
+  if (alias) aliases[found.file] = alias;
+  else delete aliases[found.file];
+  await writeAliases(directory, aliases);
+  return { ...found, alias: alias || undefined, name: alias || found.flowName };
+}
+
+/** Copy one queued workflow into a new file, with a fresh flow id and name. */
+export async function copyBatchWorkflow(directory: string, source: string): Promise<BatchCandidate> {
+  const found = await findBatchCandidate(directory, source);
+  const raw = await readFile(found.path);
+  if (raw.byteLength > 16 * 1024 * 1024) {
+    throw new BatchError('COPY_TOO_LARGE', 'The workflow is larger than the 16 MiB queue limit');
+  }
+  let document: unknown;
+  try {
+    document = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new BatchError('COPY_INVALID', 'The workflow is not valid JSON');
+  }
+  const copy = structuredClone(document) as unknown;
+  const base = (found.alias ?? found.flowName).trim().slice(0, 240) || '工作流';
+  const name = `${base} 副本`;
+  try {
+    if (isFlowV2(copy)) {
+      const flow = copy as FlowV2;
+      flow.id = randomUUID();
+      flow.name = name;
+      if (!flowV2Check.Check(flow)) throw new Error('invalid version 2 flow');
+    } else {
+      const record = object(copy);
+      const flow = record.format === 'cuekeeper-test' ? object(record.flow) : record;
+      flow.id = randomUUID();
+      flow.name = name;
+      parseTestItem(copy);
+    }
+  } catch (error) {
+    throw new BatchError('COPY_INVALID',
+      `The workflow cannot be copied: ${error instanceof Error ? error.message : 'invalid document'}`);
+  }
+  let outPath: string | undefined;
+  let outFile: string | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidateFile = /^test-.+\.(test|flow)\.json$/i.test(found.file)
+      ? `test-${randomUUID()}.${found.file.toLowerCase().endsWith('.test.json') ? 'test' : 'flow'}.json`
+      : `flow.edited-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.json`;
+    try {
+      await writeNew(join(directory, candidateFile), `${JSON.stringify(copy, null, 2)}\n`);
+      outFile = candidateFile;
+      outPath = join(directory, candidateFile);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt === 2) throw error;
+    }
+  }
+  if (!outFile || !outPath) throw new BatchError('COPY_FAILED', 'Could not choose a free queue file name');
+  const candidate = candidateOf(outPath, outFile, copy, (await stat(outPath)).mtimeMs);
+  if (!candidate) throw new BatchError('COPY_INVALID', 'The copied workflow is not a queue item');
+  return candidate;
+}
+
+/** Delete one workflow file from the queue's run directory. */
+export async function deleteBatchWorkflow(directory: string, source: string) {
+  const found = await findBatchCandidate(directory, source);
+  await unlink(found.path);
+  const aliases = await readAliases(directory);
+  if (Object.hasOwn(aliases, found.file)) {
+    delete aliases[found.file];
+    await writeAliases(directory, aliases).catch(() => undefined);
+  }
+  return { path: found.path, file: found.file };
 }
 
 /**
@@ -427,6 +559,8 @@ export class BatchRunner {
       if (saved) {
         saved.file = candidate.file;
         saved.name = candidate.name;
+        saved.flowName = candidate.flowName;
+        saved.alias = candidate.alias;
         saved.app = candidate.app;
         saved.window = candidate.window;
         saved.steps = candidate.steps;

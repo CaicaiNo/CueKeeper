@@ -76,7 +76,7 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper pick --app <bundle-id> --window <title> [--app-path <path>] [--select <ref>] [--snapshot <snapshot.json>] [--json]
   cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--clipboard] [--trace-clicks] [--json]
   cuekeeper record --app <bundle-id> [--window <title>] [--out <flow.json>] [--app-path <path>] [--seconds 25] [--countdown 0] [--json]
-  cuekeeper record --global [--max-seconds 600] [--exclude <bundle-id,...>] [--out <flow-v2.json>] [--countdown 3] [--no-input-values] [--json]
+  cuekeeper record --global [--max-seconds 600] [--exclude <bundle-id,...>] [--physical-only] [--out <flow-v2.json>] [--countdown 3] [--no-input-values] [--json]
   cuekeeper report pack <report.json> --flow <flow.json> --out <report.zip> [--assets <dir>] [--no-upload] [--queue <dir>] [--config <upload.json>] [--json]
   cuekeeper report upload [--queue <dir>] [--retry-paused] [--json]
   cuekeeper serve --config <server.json> --data <dir> [--host <host>] [--port <port>] [--json]
@@ -903,6 +903,7 @@ async function main() {
         countdown: { type: 'string', default: '3' },
         global: { type: 'boolean' }, exclude: { type: 'string' }, 'max-seconds': { type: 'string' },
         'no-indicator': { type: 'boolean' }, sound: { type: 'boolean' },
+        'physical-only': { type: 'boolean' },
         'trace-clicks': { type: 'boolean' }, clipboard: { type: 'boolean' },
         'no-input-values': { type: 'boolean' },
         'no-lifecycle': { type: 'boolean' }, 'progress-fd': { type: 'string' },
@@ -985,7 +986,8 @@ async function main() {
           reportStage({ stage: 'preparing' });
           const options = {
             seconds: maxSeconds, indicator: !values['no-indicator'], sound: values.sound ?? false,
-            exclude, lifecycle: values['no-lifecycle'] ? false : true,
+            exclude, physicalOnly: values['physical-only'] === true,
+            lifecycle: values['no-lifecycle'] ? false : true,
             onReady: (readyAt: number) => reportStage({ stage: 'recording', readyAt }),
           };
           return await withDesktop({ headed: false, signal },

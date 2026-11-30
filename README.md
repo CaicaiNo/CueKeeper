@@ -250,7 +250,7 @@ node dist/cli.js run /path/to/test.flow.json --dry-run --snapshot /path/to/snaps
 
 工作台默认打开「批量运行」；要改步骤时切到「编辑流程」，也可以用 `#edit` 直接打开编辑视图。
 
-顶部模式切到「批量运行」后，工作台把当前运行目录里保存的测试项排成队列：`test-*.flow.json`、`test-*.test.json` 与 v2 修订 `flow.edited-*.json`，按保存时间从新到旧。左栏是队列，可以逐条勾选；中间是每个工作流最近一轮的结果，右栏是选中那一轮的逐步结果，底部是批次日志。
+顶部模式切到「批量运行」后，工作台把当前运行目录里保存的测试项排成队列：`test-*.flow.json`、`test-*.test.json` 与 v2 修订 `flow.edited-*.json`，按保存时间从新到旧。左栏是队列，可以逐条勾选；中间是每个工作流最近一轮的结果，右栏是选中那一轮的逐步结果，底部是批次日志。每行可以改显示别名（只写队列旁注，不改 flow 本身）、复制为一份带新 flow id 的工作流文件，或确认后删除工作流文件。
 
 列表每行的「编辑」会打开该工作流的步骤编辑器（队列与已有结果保留），加完「插入提权」等步骤保存后回到列表即可按新版本运行。提权是工作流里的一个步骤，不是批次开关；密码存在登录钥匙串，不进流程文件。保存沿用工作台语义会生成新的测试项，队列里新旧两条都会出现，勾选新的一条运行。
 队列严格串行：一条跑完才启动下一条，因为回放需要独占前台窗口。轮次、轮次间隔、失败后继续或停止、以及「跑到某个时刻」都在表头上方设置。每轮重新建立窗口绑定并复查前置条件，但应用状态在轮次之间延续；需要独立初始状态时把清场步骤写在 flow 开头。含 `manual_checkpoint` 的项需要人工确认，不能进入无人值守批次，队列里会置灰拒绝。
@@ -331,7 +331,7 @@ flow 里写作 `{{url}}`。变量名以字母开头，只含字母、数字与�
 | `--version` | 打印版本，发布包还带构建提交 |
 | `flow validate <flow.json\|test.json>` | 检查 v1 结构、ID、行为引用和参数绑定；v2 则校验每步 scope、windowKey 绑定、appPaths/inputs/intent 引用，含缺口时拒绝 |
 | `record [--app <bundle-id>] [--window <精确标题>] [--out <flow.json>] [--app-path <路径>] [--countdown 3]` | 默认倒计时后录制当前前台窗口，流程写入 `~/.cuekeeper/recordings`；显式参数优先。显示计时 HUD，支持 `--no-indicator`、`--sound` 与显式开启剪贴板文本的 `--clipboard` |
-| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭）；普通输入框的文字写入 `<flow>.values.json`（`0600`，`--no-input-values` 关闭） |
+| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--physical-only] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；`--physical-only` 忽略其他自动化进程发送的合成键鼠事件，工作台录制默认开启；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭）；普通输入框的文字写入 `<flow>.values.json`（`0600`，`--no-input-values` 关闭） |
 | `pick --app <bundle-id> --window <精确标题> [--app-path <路径>] [--select <ref>] [--snapshot <snapshot.json>]` | 只读快照，按可交互元素优先列出候选，或输出可写入 flow 的定位器 |
 | `run <flow.json> --dry-run` | 用当前窗口解析定位器；纯 Shell 流程无需快照 |
 | `run <flow-v2.json> --dry-run [--report <report-v2.json>]` | 输出 v2 结构计划：按步骤 scope 标记 `resolved`，坐标点击标 `blocked`/`UNSAFE_POINT` 并让整体为 `blocked`（退出码非 0）；不启动、聚焦或输入 |
