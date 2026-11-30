@@ -439,6 +439,38 @@ test('a secure interval becomes one manual checkpoint and never carries content'
   assert.ok(!output.includes('"chars"'));
 });
 
+test('a cancel click inside the secure interval is kept without a password checkpoint', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('a secure cancel click must not read a window tree');
+  }, { now: () => NOW });
+  const installer = {
+    app: 'com.apple.installer', pid: 44, processInstance: 1_700_000_000_000,
+    windowNumber: 21, windowTitle: '安装器',
+  };
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: 1_700_000_000_000, point: [500, 500], count: 1,
+    focusGeneration: 1, secure: true, decision: 'record',
+    owner: { ...installer, role: 'AXButton', name: '安装', pressable: true },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: 1_700_000_000_000, point: [520, 580], count: 1,
+    focusGeneration: 1, secure: true, decision: 'record',
+    owner: {
+      app: 'com.apple.SecurityAgent', pid: 8, securityAgent: true,
+      role: 'AXButton', name: '取消', pressable: true,
+    },
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'click']);
+  assert.equal(flow.steps.some(step => step.kind === 'manual_checkpoint'), false);
+  assert.deepEqual(flow.steps[1], {
+    id: 's2', atMs: flow.steps[1].atMs, kind: 'click', secure: true, count: 1,
+    scope: flow.steps[0].scope,
+    target: { kind: 'element', role: 'button', name: '取消' },
+  });
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
 test('the click that asks for authorization is recorded before the secure checkpoint', async () => {
   const data = fixture('secure-input');
   const click = {
