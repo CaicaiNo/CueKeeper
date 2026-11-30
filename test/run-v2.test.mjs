@@ -1106,6 +1106,26 @@ test('an automatic secure checkpoint runs without an operator channel', async t 
   assert.ok(reportV2Check.Check(report));
 });
 
+test('an automatic secure checkpoint does not fill when the recording dismisses the dialog', async t => {
+  const world = harness(t);
+  let automatic = 0;
+  const flow = checkpointFlow();
+  // The operator's recorded answer to the prompt was Close, not a password.
+  flow.steps[3] = {
+    id: 'close-auth', kind: 'click', scope: notesScope,
+    target: { kind: 'element', role: 'button', name: '关闭' },
+  };
+  const report = await world.run(flow, {
+    autoCheckpoint: async () => { automatic += 1; },
+    secureInputActive: async () => false,
+  });
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'auth').code, 'SECURE_INPUT_CANCELLED');
+  assert.equal(entry(report, 'close-auth').status, 'skipped');
+  assert.equal(automatic, 0, 'the saved password was never submitted');
+  assert.equal(callsOf(world.world, 'click').length, 1, 'only the trigger click ran');
+});
+
 test('a checkpoint without an operator channel blocks before the hand-off', async t => {
   const world = harness(t);
   const report = await world.run(checkpointFlow(), { secureInputActive: async () => false });

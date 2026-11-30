@@ -607,6 +607,15 @@ async function main() {
                   }
                   await sleep(250, undefined, { signal });
                 }
+                // An operator closing the sheet is a denial, not a prompt to
+                // fill. Give that click a moment to land; never overwrite it
+                // with the stored credential.
+                await sleep(900, undefined, { signal });
+                if (!(await secureInputActive()) && !(await secureDialogVisible(desktop))) {
+                  throw new Fault('SECURE_INPUT_CANCELLED',
+                    'The authorization dialog was dismissed before automatic input; ' +
+                    'the saved password was not submitted', true);
+                }
                 await submitSecurePassword(desktop, autoPassword!);
                 // Return normally presses the sheet's default button. If the
                 // sheet is still there, click its explicit 同意/好 button, the

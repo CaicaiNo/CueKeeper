@@ -83,7 +83,7 @@ const blockingCodes = new Set([
   'AMBIGUOUS_TARGET', 'WINDOW_NOT_FOUND', 'WINDOW_CHANGED', 'FOCUS_INTERRUPTED',
   'IDENTITY_DEPENDENCY', 'RUN_BUSY', 'RUN_LEASE_FAILED', 'INPUT_MISSING',
   'SURFACE_UNSUPPORTED', 'MANUAL_CHECKPOINT_REQUIRED', 'MANUAL_CHECKPOINT_CANCELLED',
-  'MANUAL_CHECKPOINT_TIMEOUT', 'SECURE_INPUT', 'SYSTEM_DIALOG_VISIBLE', 'WAIT_UNSUPPORTED',
+  'MANUAL_CHECKPOINT_TIMEOUT', 'SECURE_INPUT', 'SECURE_INPUT_CANCELLED', 'SYSTEM_DIALOG_VISIBLE', 'WAIT_UNSUPPORTED',
   'UNSAFE_POINT', 'UNSAFE_TARGET', 'POINT_TARGET_UNPROVEN', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
   'COMMAND_TIMEOUT', 'TIMEOUT', 'DESKTOP_DEPENDENCY', 'UNSUPPORTED_PLATFORM',
   'DOWNLOAD_PATH_INVALID', 'DOWNLOAD_NOT_FOUND', 'DOWNLOAD_INCOMPLETE',
@@ -872,11 +872,14 @@ class StepRunner {
   private lastRowNamePoint?: Point;
   /** True after this run raised a window; the next input proves its target first. */
   private pendingWindowSwitch = false;
+  /** The step after the one being run, so a checkpoint can read a recorded cancel. */
+  private upcomingStep?: StepV2;
 
   /** Per-step file stability memory: size, mtime and when they last changed. */
   private readonly fileStability = new Map<string, { size: number; mtimeMs: number; since: number }>();
 
-  async run(step: StepV2): Promise<StepOutcome> {
+  async run(step: StepV2, nextStep?: StepV2): Promise<StepOutcome> {
+    this.upcomingStep = nextStep;
     this.signal.throwIfAborted();
     if (step.kind === 'drag' && (step.path?.length ?? 0) > 0) {
       // P2 has no raw coordinates: a recorded pointer path cannot be proven to
@@ -2626,6 +2629,31 @@ class StepRunner {
   }
 
   /**
+   * A checkpoint immediately followed by the operator's recorded dismissal of
+   * the same window is a cancel, not an authorization. Auto-filling the saved
+   * password would overwrite the recorded Close and send the next step into a
+   * dialog that is already gone.
+   */
+  private recordedCancel(
+    step: Extract<StepV2, { kind: 'manual_checkpoint' }>,
+  ): { id: string; label: string } | undefined {
+    const next = this.upcomingStep;
+    if (!next || (next.kind !== 'click' && next.kind !== 'key') ||
+        step.scope.kind !== 'window' || next.scope.kind !== 'window' ||
+        next.scope.app !== step.scope.app ||
+        next.scope.windowKey !== step.scope.windowKey) return undefined;
+    if (next.kind === 'click' && next.target.kind === 'element' &&
+        next.target.role.toLowerCase() === 'button') {
+      const label = (next.target.name ?? '').trim();
+      if (/^(关闭|关闭窗口|取消|close|cancel)$/i.test(label)) return { id: next.id, label };
+    }
+    if (next.kind === 'key' && /^(escape|esc)$/i.test(next.key)) {
+      return { id: next.id, label: 'Escape' };
+    }
+    return undefined;
+  }
+
+  /**
    * Waits for the operator and read-only evidence that the flow can resume.
    */
   private async checkpointStep(
@@ -2653,7 +2681,16 @@ class StepRunner {
       async announce() {},
       async confirm() { return 'continue'; },
     };
-    if (automatic) await this.ctx.autoCheckpoint!(request);
+    if (automatic) {
+      const cancel = this.recordedCancel(step);
+      if (cancel) {
+        throw new CheckpointFault('SECURE_INPUT_CANCELLED',
+          `The recorded flow dismisses the authorization dialog at ${cancel.id} (${cancel.label}); ` +
+          'the saved password was not submitted',
+          { reason: step.reason, triggerStepId: step.triggerStepId, timeoutMs: request.timeoutMs });
+      }
+      await this.ctx.autoCheckpoint!(request);
+    }
     const checkpoint: CheckpointMetadata = await runHandOff({
       request,
       channel: automatic ? autoChannel : channel!,
@@ -3169,7 +3206,8 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
   let stopped = false;
   let identityBlock: AppIdentityRecord | undefined;
   try {
-    for (const step of flow.steps) {
+    for (let index = 0; index < flow.steps.length; index += 1) {
+      const step = flow.steps[index];
       if (stopped) {
         report.skip(step);
         continue;
@@ -3178,7 +3216,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
       const atMs = report.elapsed();
       try {
         await lease.refresh();
-        const outcome = await runner.run(step);
+        const outcome = await runner.run(step, flow.steps[index + 1]);
         const stepStatus = outcome.status ?? 'passed';
         report.record(step, { ...outcome, status: stepStatus }, atMs);
         if (stepStatus === 'failed') {
