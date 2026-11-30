@@ -2669,7 +2669,14 @@ async function v2StartLive(inputs, target) {
       (report.stopped ? ' · 已停止' : ''), report.status === 'passed' ? 'success' : 'error');
     setTimeout(() => showV2Result(report), 0);
   } catch (error) {
-    status(error.message, 'error');
+    const message = error instanceof Error ? error.message : String(error);
+    status(message, 'error');
+    // A replay refused by the CLI before its first frame is usually a macOS
+    // permission problem. Open the same guide the record button uses instead
+    // of leaving the operator with a bare code.
+    if (/^(PERMISSIONS_REQUIRED|PERM_|PERMISSION_|ACCESSIBILITY_|INPUT_MONITORING_)/.test(message)) {
+      guide.open();
+    }
   } finally {
     clearInterval(timer);
     state.v2Running = false;

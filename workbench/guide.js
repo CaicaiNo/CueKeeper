@@ -51,6 +51,9 @@ export function createGuide({ dialog, dom, onStart }) {
   function renderHealth() {
     healthBox.replaceChildren();
     request.hidden = health?.ok === true;
+    // Once the system grant is present there is nothing to recheck; the guide
+    // probes again on focus if the operator changes permissions later.
+    recheck.hidden = health?.ok === true;
     if (checking) {
       healthBox.append(el('p', { className: 'muted' }, '检查中…'));
       start.disabled = true;

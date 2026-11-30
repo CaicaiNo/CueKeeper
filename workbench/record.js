@@ -408,12 +408,19 @@ export async function startRecording({ recheck = false } = {}) {
 stopButton.addEventListener('click', () => { void finish(); });
 recheckButton.addEventListener('click', () => { void loadHealth(); });
 // The tab was throttled while the operator worked in another app; catch up the
-// timer the moment it comes back.
+// timer the moment it comes back. Returning from System Settings is also when
+// a freshly granted permission becomes visible, so probe health then too.
 document.addEventListener?.('visibilitychange', () => {
   if (!document.hidden) {
     void poll();
     renderTimer();
+    if (!state.recording && !state.busy) void loadHealth();
   }
+});
+// macOS settings is another app: focus is the reliable signal that the operator
+// came back after granting. Do not make them press 重新检查.
+window.addEventListener?.('focus', () => {
+  if (!state.recording && !state.busy) void loadHealth();
 });
 
 render();
