@@ -142,14 +142,18 @@ test('a gap row names its real code and says what happened, and only a confirmed
     dismissButton(document).click();
   });
 
-  await t.test('without the checkbox the removal button stays disabled and cancel keeps the gap', async () => {
+  await t.test('the confirmation starts checked; unchecking disables removal and cancel keeps the gap', async () => {
     const s2 = await sessionId();
     openGapDialog(document, 's2');
     const remove = removeButton(document);
     assert.ok(remove, 'the dialog offers removal');
-    assert.equal(remove.disabled, true, 'unchecked confirmation cannot remove');
+    assert.equal(remove.disabled, false, 'the confirmation starts checked and removal is ready');
 
-    confirmBox(document).checked = false;
+    const box = confirmBox(document);
+    box.checked = false;
+    box.onchange({ target: { checked: false } });
+    assert.equal(remove.disabled, true, 'an unchecked confirmation cannot remove');
+
     remove.click();
     await tick();
     assert.equal(dialog(document).open, true, 'an unchecked click does not submit');
