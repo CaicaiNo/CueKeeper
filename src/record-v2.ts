@@ -3187,10 +3187,22 @@ export class GlobalRecording {
     const names = elementNames(snapshot.tree);
     const candidates = flatten(snapshot.tree).filter(entry =>
       entry.node.role === target.role && (names.get(entry.node) ?? '') === (target.name ?? ''));
-    if (!candidates.length) return undefined;
-    const chosen = candidates.length === 1
+    let chosen = candidates.length === 1
       ? candidates[0]
       : candidates.find(entry => contains(entry.node.bounds, event.point));
+    // The helper may report a cell while the pre-click tree exposes the same
+    // sidebar item as a row. Enrich from that tree with the semantic role
+    // fallback, but only when the resolved node still covers the click point.
+    if (!chosen) {
+      try {
+        const resolved = resolve(snapshot, target);
+        if (!resolved.node.bounds || contains(resolved.node.bounds, event.point)) {
+          chosen = resolved;
+        }
+      } catch {
+        // An absent or ambiguous cached target stays unresolved.
+      }
+    }
     if (!chosen) return undefined;
     return toLocator(snapshot, chosen);
   }

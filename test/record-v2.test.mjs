@@ -3781,6 +3781,37 @@ test('a click with element evidence completes its path from a tree already read'
   });
 });
 
+test('cached cell evidence is enriched to the row role actually present', async () => {
+  const snapshot = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: '下载', ref: '@find:r1',
+      bounds: { x: 0, y: 0, width: 900, height: 700 }, states: [], secure: false,
+      children: [{
+        role: 'treeitem', name: '图片', ref: '@find:r2',
+        bounds: { x: 210, y: 350, width: 160, height: 30 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const queued = [];
+  const recording = new GlobalRecording(async () => structuredClone(snapshot), {
+    now: () => NOW, scheduleSettle: task => { queued.push(task); },
+  });
+  await recording.add(parseCaptureEvent(finderFocus('下载')));
+  await queued.shift()();
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false,
+    point: [250, 360], decision: 'record',
+    owner: { ...FINDER_OWNER, windowNumber: 11, windowTitle: '下载', role: 'AXCell', name: '图片' },
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
+  assert.equal(flow.steps[0].target.role, 'treeitem');
+  assert.equal(flow.steps[0].target.name, '图片');
+  assert.deepEqual(flow.steps[0].target.path, ['window', 'treeitem']);
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
 test('a scroll names its element from the cached tree and invalidates it afterwards', async () => {
   const { read, reads } = countingReader({ 33: vscodeSnapshot() });
   const recording = new GlobalRecording(read, { now: () => NOW });
