@@ -9,7 +9,7 @@ import {
   hoverPath, snapshotProperty,
   type ClickOptions, type ClipboardRead, type Desktop, type DisplayInfo, type DragEndpoint,
   type DragOptions, type HoverBounds, type HoverOptions, type RunningApp, type ScrollOptions,
-  type WheelOptions, type WindowInfo,
+  type SnapshotScope, type WheelOptions, type WindowInfo,
 } from './desktop.js';
 
 const hoverStepMs = 40;
@@ -232,8 +232,11 @@ class SwiftDesktop implements Desktop {
     return this.client.listApps(timeoutMs);
   }
 
-  snapshotWindow(windowId: string, title?: string, timeoutMs = 3000): Promise<Snapshot> {
-    return this.client.snapshotWindow(windowId, title, timeoutMs);
+  async snapshotWindow(
+    windowId: string, title?: string, timeoutMs = 3000,
+    options: { scope?: SnapshotScope } = {},
+  ): Promise<Snapshot> {
+    return this.client.snapshotWindow(windowId, title, timeoutMs, options.scope);
   }
 
   async snapshotSurface(_surface: 'menu' | 'menubar', _timeoutMs?: number): Promise<Snapshot> {

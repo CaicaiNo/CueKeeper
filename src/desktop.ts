@@ -15,7 +15,7 @@ export interface WindowInfo {
   title: string;
   /** Quartz screen bounds, when the driver's inventory reports them. */
   bounds?: { x: number; y: number; width: number; height: number };
-  /** PID the driver reports for the window owner, when it exposes one. */
+  /** Opaque instance marker the driver reports for the window owner. */
   processInstance?: number;
   /** Owner PID the driver reports for the window, when it exposes one. */
   pid?: number;
@@ -25,6 +25,19 @@ export interface WindowInfo {
   isFocused?: boolean;
   /** A minimized window cannot be clicked, so it never stands in for another. */
   minimized?: boolean;
+}
+
+/**
+ * The part of a window tree one step needs. A large, continuously refreshing
+ * list can expose thousands of nodes; reading only the path to the target (or
+ * only each row's primary column) keeps a snapshot to the controls a step can
+ * actually use.
+ */
+export interface SnapshotScope {
+  /** Role path from the window root; a leading `window` is ignored. */
+  path?: string[];
+  /** Large list fallback: read only each row's primary cell. */
+  primaryColumnOnly?: boolean;
 }
 
 /** One display's virtual-desktop rectangle, in Quartz points. */
@@ -173,6 +186,8 @@ export interface Desktop {
        * this way.
        */
       commandTimeoutMs?: number;
+      /** Read only the subtree this step can use, for large refreshing lists. */
+      scope?: SnapshotScope;
     },
   ): Promise<Snapshot>;
   /** Menu/menubar surfaces, which have no window of their own. */
