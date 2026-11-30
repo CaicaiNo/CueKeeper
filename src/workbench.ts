@@ -41,7 +41,8 @@ import { workbenchAssets } from './workbench-assets.js';
 import { BatchError, BatchRunner, listBatchCandidates } from './workbench-batch.js';
 import { createRecordController } from './workbench-record.js';
 import type { RecordStatus } from './workbench-record.js';
-import { loadSession, sameTarget } from './workbench-session.js';
+import { loadSession, openSessionPath, sameTarget } from './workbench-session.js';
+import { readWorkbenchSession, writeWorkbenchSession } from './workbench-session-state.js';
 import { EditError, loadEditableFlow } from './workbench-edit.js';
 import type { EditableFlowV2, EditOp } from './workbench-edit.js';
 import { parseCheckpointWait } from './manual-checkpoint.js';
@@ -321,8 +322,30 @@ export async function startWorkbench(options: {
   templates?: string;
   /** Where an applied template writes its new workflow; defaults to ~/.cuekeeper/applied. */
   applied?: string;
+  /**
+   * The app shell remembers the last opened run directory or flow file here and
+   * reopens it on launch. A source workbench leaves this unset.
+   */
+  sessionState?: string;
+  /** Opened when no session was remembered; the app uses its recordings folder. */
+  defaultDirectory?: string;
 }) {
+  const sessionState = options.sessionState ? resolve(options.sessionState) : undefined;
+  /** Persist the exact input path, not just the folder, so a flow file reopens. */
+  const remember = async (source: string) => {
+    if (!sessionState) return;
+    await writeWorkbenchSession(sessionState, resolve(source)).catch(() => undefined);
+  };
   let session = options.directory ? await loadSession(options.directory) : undefined;
+  if (!session && sessionState) {
+    const remembered = await readWorkbenchSession(sessionState);
+    if (remembered) session = await openSessionPath(remembered).catch(() => undefined);
+  }
+  // The first launch after installing has no state yet. Opening the newest
+  // recording keeps the app useful without asking for a path first.
+  if (!session && options.defaultDirectory) {
+    session = await openSessionPath(options.defaultDirectory).catch(() => undefined);
+  }
   let importedRecording: string | undefined;
   // A v2 session keeps its editing state in this server process; the P2 engine
   // owns mutations, undo/redo, validation, the diff and revision writes.
@@ -608,6 +631,7 @@ export async function startWorkbench(options: {
       session = imported;
       editable = nextEditable;
       importedRecording = result.flowPath;
+      await remember(result.flowPath);
       return imported.view;
     } catch (error) {
       warn('RECORD_IMPORT_FAILED',
@@ -785,6 +809,7 @@ export async function startWorkbench(options: {
       const nextEditable = await openEditor(imported);
       session = imported;
       editable = nextEditable;
+      await remember(expanded);
       // The queue belongs to the previous run directory; a new import starts
       // with an empty one instead of listing another session's saved items.
       batch.reset();
@@ -832,6 +857,7 @@ export async function startWorkbench(options: {
       const nextEditable = await openEditor(loaded, join(directory, found.file));
       session = loaded;
       editable = nextEditable;
+      await remember(join(directory, found.file));
       return send(response, 200, sessionView(loaded));
     }
     if (path === '/api/batch/start') {
@@ -980,6 +1006,7 @@ export async function startWorkbench(options: {
           const nextEditable = await openEditor(imported, output);
           session = imported;
           editable = nextEditable;
+          await remember(output);
           return send(response, 201, { session: sessionView(imported), output });
         } catch (error) {
           return failTemplate(error);

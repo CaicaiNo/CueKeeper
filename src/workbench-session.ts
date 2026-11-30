@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { reportCheck } from './contracts.js';
 import type { Action, Report } from './contracts.js';
 import { flowV2Check, reportV2Check } from './contracts-v2.js';
@@ -294,6 +294,14 @@ export async function loadSession(path: string, options: { flowFile?: string } =
       shell: summarizeShellUsage(flow, planned),
     },
   };
+}
+
+/** Open a run directory or one flow file inside it with the same loader. */
+export async function openSessionPath(path: string) {
+  const info = await stat(path);
+  return info.isFile()
+    ? loadSession(dirname(path), { flowFile: basename(path) })
+    : loadSession(path);
 }
 
 /**

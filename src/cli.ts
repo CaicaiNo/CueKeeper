@@ -54,6 +54,7 @@ import { defaultQueueDir, resolveUploadConfig } from './upload.js';
 import { hashToken, loadServerConfig, parseServerHost } from './server-config.js';
 import { startServer } from './server.js';
 import { startWorkbench } from './workbench.js';
+import { defaultSessionStatePath } from './workbench-session-state.js';
 import { runMcpBridge } from './mcp-bridge.js';
 
 const help = `Cuekeeper ${buildInfo().version}
@@ -865,8 +866,13 @@ async function main() {
     if (positionals.length > 1) throw new Error('Specify at most one run directory');
     const port = Number(values.port);
     if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port > 65535) throw new Error('Invalid port');
+    // The app shell starts without a directory. Remember what the operator
+    // last opened, and open the newest recording before the first import.
+    const appShell = process.env.CUEKEEPER_APP_PATH !== undefined;
     const workbench = await startWorkbench({
       directory: positionals[0], port, library: values.library,
+      sessionState: appShell ? defaultSessionStatePath() : undefined,
+      defaultDirectory: appShell ? recordingsDirectory() : undefined,
       // Live replay is on by default; pass --no-live-replay to serve a
       // read-only workbench.
       allowLive: values['allow-live-replay'] === true && values['no-live-replay'] !== true,
