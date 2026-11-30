@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CueKeeper 工作台</title>
+  <title>工作台</title>
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="stylesheet" href="/vendor/daisyui.css">
   <link rel="stylesheet" href="/style.css">
@@ -19,8 +19,19 @@
       <button id="mode-batch" class="tab" type="button" role="tab" aria-selected="false">批量运行</button>
     </div>
     <span id="session-name" class="session-name"></span>
-    <button id="guide-button" class="btn btn-sm" type="button">使用引导</button>
-    <button id="template-button" class="btn btn-sm trailing" type="button">模板</button>
+    <button id="guide-button" class="btn btn-sm trailing" type="button">使用引导</button>
+    <button id="template-button" class="btn btn-sm" type="button">模板</button>
+    <button id="refresh-button" class="btn btn-sm btn-ghost btn-square" type="button"
+      title="刷新界面" aria-label="刷新界面">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+        stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+        <path d="M21 3v5h-5"/>
+        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+        <path d="M8 16H3v5"/>
+      </svg>
+    </button>
     <button id="import-button" class="btn btn-primary btn-sm" type="button"
       title="导入工作流文件或运行目录，也可以直接从 Finder 拖入">导入运行目录</button>
   </header>
@@ -34,6 +45,7 @@
 
   <main id="edit-workspace" class="workspace">
     <aside class="summary pane card" aria-labelledby="session-title">
+      <div class="summary-scroll">
       <h2 id="session-title" class="section-title card-title"><span class="sec">01</span>录制会话<span id="session-kind" class="badge badge-soft badge-sm" hidden></span></h2>
       <div id="summary"></div>
       <button id="app-picker" class="app-picker btn btn-sm" type="button" aria-haspopup="dialog" title="选择应用">
@@ -45,6 +57,7 @@
       </button>
       <h3><span class="sec">02</span>前置条件</h3>
       <div id="setup" class="setup-list"></div>
+      </div>
     </aside>
 
     <section class="timeline-panel pane card" aria-labelledby="timeline-title">

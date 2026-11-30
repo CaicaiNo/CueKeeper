@@ -182,6 +182,9 @@ test('two coordinate clicks stay yellow until they are edited, through dry-run �
   // timeline, but that row is history now: it must not regain the live yellow
   // marker, and its detail must stay the recorded point.
   buttonByText(v2Row(document, 'click-a'), '删除步骤').click();
+  await tick();
+  assert.equal(dialog(document).open, true, 'deleting a step asks for confirmation');
+  await submitDialog(document);
   await tick(200);
   assert.equal(v2Row(document, 'click-a'), undefined, 'the deleted step leaves the v2 timeline');
   const historyRow = actionRow(document, 'click-a');

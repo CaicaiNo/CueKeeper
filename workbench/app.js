@@ -961,12 +961,20 @@ function v2Move(stepId, toIndex) {
   void v2Edit({ kind: 'move', id: stepId, toIndex }).catch(() => {});
 }
 
-function v2Delete(stepId) {
+async function v2Delete(stepId) {
   if (v2Steps().length <= 1) {
-    status('流程至少保留一个步骤。', 'error');
-    return;
+    throw new Error('流程至少保留一个步骤。');
   }
-  void v2Edit({ kind: 'delete', id: stepId }).catch(() => {});
+  await v2Edit({ kind: 'delete', id: stepId });
+  await v2Save();
+}
+
+/** A step delete is one confirmation dialog, then the workflow saves itself. */
+function v2DeleteDialog(step) {
+  openDialog(withStepId(`删除步骤 · ${step.id}`, step), [
+    muted(`确认删除「${v2StepLabel(step, appLabel)}」？`),
+    muted('删除后会自动保存工作流；可用「撤销」恢复。'),
+  ], '删除', async () => { await v2Delete(step.id); });
 }
 
 function v2Copy(step) {
@@ -1279,7 +1287,7 @@ function renderV2() {
       style: 'small', icon: 'copy', iconOnly: true, title: '复制步骤',
       disabled: busy || !V2_COPYABLE_KINDS.has(step.kind),
     }),
-    button('删除', () => step.kind === 'gap' ? v2DeleteGapDialog(step) : v2Delete(step.id), {
+    button('删除', () => step.kind === 'gap' ? v2DeleteGapDialog(step) : v2DeleteDialog(step), {
       style: 'small danger', icon: 'trash', iconOnly: true, disabled: busy,
       // A gap is the one step whose deletion drops input evidence, so its row
       // delete asks for one explicit confirmation instead of deleting silently.
@@ -2397,10 +2405,10 @@ function v2CheckpointDialog(step) {
  */
 function v2DeleteGapDialog(step) {
   const onlyStep = v2Steps().length <= 1;
-  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm', checked: true });
   let gapDialog;
   const remove = button('确认没有需要重放的操作并移除', () => void removeGap(), {
-    style: 'small danger', icon: 'trash', disabled: true,
+    style: 'small danger', icon: 'trash', disabled: onlyStep,
   });
   const syncRemove = pending => {
     remove.disabled = pending || onlyStep || !confirmed.checked;
@@ -2409,8 +2417,9 @@ function v2DeleteGapDialog(step) {
   const removeGap = async () => {
     if (!confirmed.checked || onlyStep) return;
     if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
+    await v2Save();
     gapDialog.close();
-    status(`已移除缺口 ${step.id}；可用「撤销」恢复，差异里会记下这次删除。`, 'success');
+    status(`已移除缺口 ${step.id} 并自动保存；可用「撤销」恢复。`, 'success');
   };
   gapDialog = openDialog(withStepId(`删除缺口 · ${step.code}`, step), [
     muted(gapReason(step.code)),
@@ -2432,9 +2441,9 @@ function v2GapDialog(step) {
   // one click: the operator has to say that nothing in that stretch needs a
   // replay. The timeline row's delete opens this same dialog, so there is no
   // second path that could remove a gap unchecked.
-  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm', checked: true });
   const remove = button('确认没有需要重放的操作并移除', () => void removeGap(), {
-    style: 'small danger', icon: 'trash', disabled: true,
+    style: 'small danger', icon: 'trash', disabled: onlyStep,
   });
   // The conversion submit and this removal share one in-flight state: while
   // either request runs, the other action is disabled, so a second edit for the
@@ -2446,10 +2455,11 @@ function v2GapDialog(step) {
   const removeGap = async () => {
     if (!confirmed.checked || onlyStep) return;
     if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
+    await v2Save();
     // Only the dialog that asked may close: a late answer must not close the
     // import dialog the operator opened meanwhile.
     gapDialog.close();
-    status(`已移除缺口 ${step.id}；可用「撤销」恢复，差异里会记下这次删除。`, 'success');
+    status(`已移除缺口 ${step.id} 并自动保存；可用「撤销」恢复。`, 'success');
   };
   const gapDialog = openDialog(withStepId(`处理缺口 · ${step.code}`, step), [
     muted(gapReason(step.code)),
@@ -3585,7 +3595,7 @@ function runDialog() {
   const modes = [];
   if (session.hasSnapshot) modes.push(['offline', '离线解析定位器']);
   if (allowLive) modes.push(['live', '回放到当前目标窗口']);
-  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const confirmed = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm', checked: true });
   const confirmation = el('label', { className: 'check-row', hidden: session.hasSnapshot },
     confirmed, `我确认向 ${session.target.window} 执行动作`);
   const mode = select(modes, () => { confirmation.hidden = mode.value !== 'live'; });
@@ -3675,6 +3685,8 @@ const guide = createGuide({
   onStart: () => { void startRecording({ recheck: true }); },
 });
 $('guide-button').onclick = () => guide.open();
+const refreshButton = document.getElementById('refresh-button');
+if (refreshButton) refreshButton.onclick = () => window.location.reload();
 
 try {
   const initial = await api('state');
