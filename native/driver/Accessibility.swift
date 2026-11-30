@@ -448,8 +448,14 @@ final class AXSession {
         // A minimized window has a readable tree but no usable frame; raise
         // it only after clearing the minimized state.
         _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        // Raise alone can leave another window of the same app as its key
+        // window; Finder then keeps the old window front and an AXPress in the
+        // raised window aborts. Activate the app, make this the main/focused
+        // window, then raise it.
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         let title = axString(window, kAXTitleAttribute as String) ?? ""
         return ["focused": ["id": windowId, "title": title]]
     }

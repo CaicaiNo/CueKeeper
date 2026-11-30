@@ -1811,7 +1811,8 @@ struct RecorderCommand {
         let args = CommandLine.arguments
         // Replay's persistent desktop driver shares this binary: one code
         // signature, one Accessibility/Input Monitoring grant, and the same
-        // bundle path as the recorder. It starts no AppKit run loop.
+        // bundle path as the recorder. Its run loop stays alive while it waits
+        // for commands so NSWorkspace's activation notifications stay current.
         if args.count == 2, args[1] == "--driver" {
             runDriver()
             return

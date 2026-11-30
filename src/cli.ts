@@ -585,7 +585,10 @@ async function main() {
             systemDialogVisible: nativeSystemDialogProbe(),
             ...(autoPassword === undefined ? {} : {
               autoCheckpoint: async request => {
-                const deadline = Date.now() + Math.min(request.timeoutMs, 15_000);
+                // The installer prepares its package before SecurityAgent
+                // draws the sheet; the recorded checkpoint allows two minutes,
+                // so wait long enough for that work instead of failing at 15.
+                const deadline = Date.now() + Math.min(request.timeoutMs, 110_000);
                 for (;;) {
                   if (await secureInputActive()) break;
                   // Installer's authorization sheet can expose a secure AX

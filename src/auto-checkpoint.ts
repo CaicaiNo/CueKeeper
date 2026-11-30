@@ -28,12 +28,15 @@ export async function findSecureDialog(desktop: Desktop): Promise<SecureDialog |
     ...windows.filter(window => window.isFocused === true),
     ...windows.filter(window => window.isFocused !== true),
   ];
-  const trusted = /security|authoriz|coreservices|installer|安装|授权|认证/i;
+  // SecurityAgent owns the authorization sheet; System Settings' privacy pane
+  // also says "security" but is not a dialog and is expensive to read.
+  const trusted = /securityagent|authoriz|coreservices|installer|安装|授权|认证/i;
   const context = /安装|授权|认证|installer|authoriz/i;
   for (const window of ordered) {
     const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
-    const label = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.title}`;
-    const trustedLabel = trusted.test(label);
+    const ownerLabel = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.appName ?? ''}`;
+    const label = `${ownerLabel} ${window.title}`;
+    const trustedLabel = trusted.test(ownerLabel);
     // Only a focused window is worth reading when its bundle-id label is not
     // trusted. Reading every background window here made one poll walk dozens
     // of trees and stretched the checkpoint to tens of seconds.
@@ -71,7 +74,7 @@ export async function revealPasswordPrompt(desktop: Desktop): Promise<boolean> {
   const windows = await desktop.listAllWindows();
   const apps = await desktop.listApps();
   const byPid = new Map(apps.filter(app => app.bundleId).map(app => [app.pid, app]));
-  const trusted = /security|authoriz|coreservices|installer|安装|授权|认证/i;
+  const trusted = /securityagent|authoriz|coreservices|installer|安装|授权|认证/i;
   const context = /安装|授权|认证|installer|authoriz/i;
   const labels = /^(使用密码|输入密码|使用密码…|use password|enter password|password)(…|\.\.\.)?$/i;
   const ordered = [
@@ -80,8 +83,9 @@ export async function revealPasswordPrompt(desktop: Desktop): Promise<boolean> {
   ];
   for (const window of ordered) {
     const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
-    const label = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.title}`;
-    const trustedLabel = trusted.test(label);
+    const ownerLabel = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.appName ?? ''}`;
+    const label = `${ownerLabel} ${window.title}`;
+    const trustedLabel = trusted.test(ownerLabel);
     if (!trustedLabel && window.isFocused !== true) continue;
     let snapshot;
     try {
@@ -122,7 +126,7 @@ export async function revealPasswordPrompt(desktop: Desktop): Promise<boolean> {
  * 同意 the default; after the password is set, an explicit click is the
  * recorded operator action. The password itself never enters this path.
  */
-const confirmLabels = /^(同意|好|继续|安装|ok|authorize|allow|允许)$/i;
+const confirmLabels = /^(同意|好|继续|安装|安装软件|ok|authorize|allow|允许)$/i;
 
 function confirmButton(tree: Awaited<ReturnType<Desktop['snapshotWindow']>>['tree']) {
   return flatten(tree).find(entry =>
@@ -167,8 +171,9 @@ export async function confirmSecureDialog(desktop: Desktop): Promise<boolean> {
   ];
   for (const window of ordered) {
     const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
-    const label = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.title}`;
-    const trustedLabel = trusted.test(label);
+    const ownerLabel = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.appName ?? ''}`;
+    const label = `${ownerLabel} ${window.title}`;
+    const trustedLabel = trusted.test(ownerLabel);
     if (!trustedLabel && window.isFocused !== true) continue;
     let snapshot;
     try {
@@ -191,6 +196,7 @@ export async function submitSecurePassword(desktop: Desktop, password: string): 
     throw new Fault('SECURE_INPUT_FAILED',
       'No supported authorization dialog exposed a secure field; the password was not typed', true);
   }
+  await desktop.focus(dialog.ref).catch(() => undefined);
   await desktop.setValue(dialog.ref, password);
   await desktop.press('return', dialog.snapshot);
   // Return may not be the sheet's default, and manual keys can race the AX
@@ -199,7 +205,24 @@ export async function submitSecurePassword(desktop: Desktop, password: string): 
   await sleep(150);
   dialog = await findSecureDialog(desktop);
   if (!dialog) return;
+  await desktop.focus(dialog.ref).catch(() => undefined);
   await desktop.setValue(dialog.ref, password);
+  // The secure field commits asynchronously; pressing the submit button in the
+  // same instant can leave it disabled, so give the field a beat first.
+  await sleep(250);
   const button = confirmButton(dialog.snapshot.tree);
   if (button) await clickConfirm(desktop, button);
+  // SecurityAgent can report a successful AXPress on 安装软件 without invoking
+  // it. If the sheet is still visible, press the button's physical centre once.
+  await sleep(400);
+  const remaining = await findSecureDialog(desktop);
+  if (!remaining) return;
+  const again = confirmButton(remaining.snapshot.tree);
+  if (again?.node.bounds) {
+    const point: [number, number] = [
+      Math.round(again.node.bounds.x + again.node.bounds.width / 2),
+      Math.round(again.node.bounds.y + again.node.bounds.height / 2),
+    ];
+    await desktop.clickScreen(point).catch(() => undefined);
+  }
 }

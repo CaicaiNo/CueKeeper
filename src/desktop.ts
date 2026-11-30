@@ -19,6 +19,8 @@ export interface WindowInfo {
   processInstance?: number;
   /** Owner PID the driver reports for the window, when it exposes one. */
   pid?: number;
+  /** Owner process name from CGWindow, even when the app inventory misses it. */
+  appName?: string;
   /** Whether the window is its app's front window; absent means unproven. */
   isFocused?: boolean;
   /** A minimized window cannot be clicked, so it never stands in for another. */
