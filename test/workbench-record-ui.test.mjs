@@ -61,11 +61,13 @@ class Select extends Element {
 class Document {
   constructor() {
     this.byId = new Map();
+    this.body = new Element('body', this);
     this.topbar = new Element('header', this);
     this.topbar.className = 'topbar';
     const name = new Element('span', this);
     name.id = 'session-name';
     this.topbar.append(name);
+    this.body.append(this.topbar);
   }
 
   createElement(tag) {
@@ -144,11 +146,13 @@ test('the record controls start the recorder, surface errors, and reload after t
   const tick = () => new Promise(resolve => setTimeout(resolve, 10));
   await tick();
 
-  // The controls sit in the top bar, where the operator can reach the stop
-  // button while the recording owns the desktop.
+  // The controls sit just below the top bar, where the operator can reach the
+  // stop button while the recording owns the desktop.
   const bar = document.getElementById('record-bar');
   assert.ok(bar);
-  assert.equal(bar.parentNode, document.topbar);
+  assert.equal(bar.parentNode, document.body);
+  assert.equal(document.body.children[0], document.topbar);
+  assert.equal(document.body.children[1], bar);
   const startButton = document.getElementById('record-start');
   const stopButton = document.getElementById('record-stop');
   const timer = document.getElementById('record-timer');

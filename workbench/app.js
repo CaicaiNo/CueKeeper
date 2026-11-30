@@ -127,8 +127,9 @@ const stateChip = (state, text) => el('span', {
 
 function kindChip(action) {
   const kind = typeof action === 'string' ? action : actionKind(action);
-  return el('span', { className: `kind badge badge-soft badge-sm badge-${KIND_TONES[kind] ?? 'ghost'}`, title: kind },
-    icon(KIND_ICONS[kind] ?? 'list', 14), el('span', {}, KIND_LABELS[kind] ?? kind));
+  const label = KIND_LABELS[kind] ?? kind;
+  return el('span', { className: `kind badge badge-soft badge-sm badge-${KIND_TONES[kind] ?? 'ghost'}`, title: label },
+    icon(KIND_ICONS[kind] ?? 'list', 14), el('span', {}, label));
 }
 
 const duration = durationLabel;
@@ -331,6 +332,8 @@ function renderSummary() {
     kind.hidden = true;
   }
   $('session-name').textContent = session?.name ?? '';
+  $('session-name').title = session?.name ?? '';
+  $('session-name').setAttribute('aria-label', session?.name ?? '');
   if (!session) {
     $('summary').replaceChildren(muted('尚未导入运行目录（也可拖入工作流文件或目录）'));
     $('app-picker').disabled = true;

@@ -69,11 +69,13 @@ class Document {
     this.byId = new Map();
     this.hidden = false;
     this.listeners = new Map();
+    this.body = new Element('body', this);
     this.topbar = new Element('header', this);
     this.topbar.className = 'topbar';
     const name = new Element('span', this);
     name.id = 'session-name';
     this.topbar.append(name);
+    this.body.append(this.topbar);
   }
 
   createElement(tag) {
