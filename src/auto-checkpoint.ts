@@ -196,6 +196,7 @@ export async function submitSecurePassword(desktop: Desktop, password: string): 
     throw new Fault('SECURE_INPUT_FAILED',
       'No supported authorization dialog exposed a secure field; the password was not typed', true);
   }
+  await desktop.focus(dialog.ref).catch(() => undefined);
   await desktop.setValue(dialog.ref, password);
   await desktop.press('return', dialog.snapshot);
   // Return may not be the sheet's default, and manual keys can race the AX
@@ -204,6 +205,7 @@ export async function submitSecurePassword(desktop: Desktop, password: string): 
   await sleep(150);
   dialog = await findSecureDialog(desktop);
   if (!dialog) return;
+  await desktop.focus(dialog.ref).catch(() => undefined);
   await desktop.setValue(dialog.ref, password);
   // The secure field commits asynchronously; pressing the submit button in the
   // same instant can leave it disabled, so give the field a beat first.

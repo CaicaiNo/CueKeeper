@@ -27,6 +27,7 @@ function desktopFixture({ windows, apps, snapshots }) {
       return value;
     },
     async setValue(ref, text) { calls.push(['setValue', ref, text]); },
+    async focus(ref) { calls.push(['focus', ref]); },
     async press(combo, snap) { calls.push(['press', combo, snap.windowId]); },
     async click(ref) { calls.push(['click', ref]); },
     async clickScreen(point) { calls.push(['clickScreen', point]); },
@@ -48,9 +49,11 @@ test('the stored password is written only into a trusted secure dialog', async (
   await submitSecurePassword(desktop, 'admin-password');
   assert.deepEqual(desktop.calls, [
     ['snapshotWindow', 'w-security'],
+    ['focus', '@s:e1'],
     ['setValue', '@s:e1', 'admin-password'],
     ['press', 'return', 'w-security'],
     ['snapshotWindow', 'w-security'],
+    ['focus', '@s:e1'],
     ['setValue', '@s:e1', 'admin-password'],
     ['snapshotWindow', 'w-security'],
   ], 'the password is re-asserted before the explicit confirm click');
