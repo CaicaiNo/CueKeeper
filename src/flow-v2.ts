@@ -20,6 +20,33 @@ export interface PlannedStepV2 {
   point?: [number, number];
 }
 
+/**
+ * Every app a flow names, in flow order. `intents` are excluded when collecting
+ * app paths, because app-path validation runs against the step scopes first.
+ */
+export function flowApps(flow: FlowV2, options: { intents?: boolean } = {}): string[] {
+  const apps = new Set<string>();
+  const add = (scope: Scope | undefined) => {
+    if (!scope) return;
+    if (scope.kind === 'window' || scope.kind === 'app') apps.add(scope.app);
+    else if (scope.kind === 'surface' &&
+        (scope.surface === 'app_menu_bar' || scope.surface === 'app_context_menu')) apps.add(scope.app);
+    // A file or process scope names no app: it observes the machine only.
+  };
+  for (const step of flow.steps) {
+    if (step.kind === 'gap') continue;
+    add(step.scope);
+    add((step as { focusAfter?: Scope }).focusAfter);
+    if (step.kind === 'manual_checkpoint') add(step.resume.scope);
+  }
+  if (options.intents !== false) {
+    for (const intent of flow.intents ?? []) {
+      for (const effect of intent.observableEffects) add(effect.scope);
+    }
+  }
+  return [...apps];
+}
+
 const windowWaitKinds = new Set(['window_exists', 'element_enabled', 'element', 'window']);
 const appWaitKinds = new Set(['app_running', 'app_installed']);
 const fileWaitKinds = new Set(['file_exists', 'file_stable']);
