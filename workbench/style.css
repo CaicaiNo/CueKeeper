@@ -753,6 +753,32 @@ body.batch-view .record-bar { display: none; }
 .cell-report .btn { width: 28px; padding-inline: 0; white-space: nowrap; }
 .status-stack { display: flex; justify-content: flex-end; }
 
+/* Queue row context menu: full workflow actions live here, not in the inspector. */
+.context-menu {
+  position: fixed; z-index: 1000; min-width: 196px; max-width: 300px;
+  padding: 6px; border-radius: 12px;
+  background: var(--color-base-200); border: 1px solid var(--line);
+  box-shadow: 0 14px 36px color-mix(in oklab, #000 42%, transparent);
+}
+.context-menu[hidden] { display: none; }
+.context-menu-head { padding: 7px 9px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
+.context-menu-head strong {
+  display: block; font-size: 12.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.context-menu-head small {
+  display: block; margin-top: 2px; color: var(--muted); font: 10px var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.context-menu-item {
+  display: flex; width: 100%; align-items: center; padding: 7px 9px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--color-base-content);
+  font-size: 12px; text-align: left; cursor: pointer;
+}
+.context-menu-item:hover:not(:disabled), .context-menu-item:focus-visible { background: var(--color-base-300); }
+.context-menu-item.danger { color: var(--color-error); }
+.context-menu-item:disabled { opacity: .45; cursor: default; }
+
 /* 右栏：选中一轮的结果 */
 .inspector-head { padding: 12px 16px 10px; border-bottom: 1px solid var(--line-soft); }
 .inspector-head h3 { display: flex; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; color: var(--color-base-content); }

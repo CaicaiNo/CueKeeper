@@ -281,38 +281,48 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     });
   }
 
-  /** The per-row action menu keeps the table's last column narrow. */
-  function actionsDialog(item) {
-    let handle;
-    const close = () => handle?.close();
-    handle = dialog(`工作流 · ${item.name}`, [
-      muted(item.file),
-      el('div', { className: 'button-group' },
-        button('改别名', () => { close(); renameDialog(item); }, {
-          style: 'small', disabled: state.busy || state.snapshot?.running,
-        }),
-        button('复制', () => { close(); void copyWorkflow(item); }, {
-          style: 'small', disabled: state.busy || state.snapshot?.running,
-        }),
-        button('删除', () => { close(); deleteDialog(item); }, {
-          style: 'small danger', disabled: state.busy || state.snapshot?.running,
-        })),
-    ]);
+  const contextMenu = el('div', {
+    className: 'context-menu', role: 'menu', hidden: true,
+  });
+  document.body.append(contextMenu);
+  const hideMenu = () => { contextMenu.hidden = true; };
+  const menuItem = (label, action, { disabled = false, danger = false } = {}) =>
+    el('button', {
+      type: 'button', role: 'menuitem',
+      className: `context-menu-item${danger ? ' danger' : ''}`,
+      disabled, onclick: () => { hideMenu(); action(); },
+    }, label);
+
+  function showContextMenu(event, item) {
+    event.preventDefault();
+    event.stopPropagation();
+    state.selected = item.path;
+    render();
+    const locked = state.busy || state.snapshot?.running;
+    contextMenu.replaceChildren(
+      el('div', { className: 'context-menu-head' },
+        el('strong', {}, item.name),
+        el('small', {}, item.file)),
+      menuItem('打开工作流', () => void openFlow(item.path)),
+      menuItem('改别名', () => renameDialog(item), { disabled: locked }),
+      menuItem('复制工作流', () => void copyWorkflow(item), { disabled: locked }),
+      menuItem('删除工作流', () => deleteDialog(item), { disabled: locked, danger: true }),
+    );
+    contextMenu.hidden = false;
+    const width = contextMenu.offsetWidth;
+    const height = contextMenu.offsetHeight;
+    contextMenu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8))}px`;
+    contextMenu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8))}px`;
   }
 
-  function workflowActions(item) {
-    return [
-      button('改别名', () => renameDialog(item), {
-        style: 'btn-soft', disabled: state.busy || state.snapshot?.running,
-      }),
-      button('复制', () => void copyWorkflow(item), {
-        style: 'btn-soft', disabled: state.busy || state.snapshot?.running,
-      }),
-      button('删除', () => deleteDialog(item), {
-        style: 'danger', disabled: state.busy || state.snapshot?.running,
-      }),
-    ];
-  }
+  document.addEventListener?.('pointerdown', event => {
+    if (!contextMenu.hidden && !contextMenu.contains(event.target)) hideMenu();
+  }, true);
+  document.addEventListener?.('keydown', event => {
+    if (event.key === 'Escape') hideMenu();
+  });
+  document.addEventListener?.('scroll', hideMenu, true);
+  window.addEventListener?.('resize', hideMenu);
 
   function queueRow(item) {
     const last = item.last?.status;
@@ -322,6 +332,12 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
       title: item.checkpoint ? '含需要人工确认的步骤，不能放进无人值守批次'
         : item.rootPrompt ? '含交互式 root 步骤；批量需要改用 keychain 或预配置 sudoers' : item.file,
       onclick: () => { state.selected = item.path; render(); },
+      oncontextmenu: event => showContextMenu(event, item),
+      ondblclick: event => {
+        if (event.target?.closest?.('input, button')) return;
+        event.preventDefault();
+        void openFlow(item.path);
+      },
     },
     el('input', {
       type: 'checkbox', className: 'checkbox checkbox-sm',
@@ -348,6 +364,12 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     return el('div', {
       className: `batch-row ${state.selected === item.path ? 'active' : ''}`,
       onclick: () => { state.selected = item.path; render(); },
+      oncontextmenu: event => showContextMenu(event, item),
+      ondblclick: event => {
+        if (event.target?.closest?.('button, input')) return;
+        event.preventDefault();
+        void openFlow(item.path);
+      },
     },
     el('div', { className: 'batch-row-line' },
       el('input', {
@@ -373,12 +395,13 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         ? `${categoryLabel(failure)} · ${failure.stepId ?? failure.code ?? '—'}`
         : (last?.status === 'passed' ? '—' : '')),
       el('span', { className: 'cell-report' },
-        button('', () => void openFlow(item.path), {
-          style: 'small', icon: 'braces', iconOnly: true, title: '在步骤编辑器里打开这个工作流',
+        button('', () => void copyWorkflow(item), {
+          style: 'small', icon: 'copy', iconOnly: true, title: '复制工作流',
+          disabled: state.busy || state.snapshot?.running,
         }),
-        button('', () => actionsDialog(item), {
-          style: 'small', icon: 'sliders', iconOnly: true, title: '改别名、复制或删除工作流',
-          disabled: state.snapshot?.running,
+        button('', () => deleteDialog(item), {
+          style: 'small danger', icon: 'trash', iconOnly: true, title: '删除工作流',
+          disabled: state.busy || state.snapshot?.running,
         }))));
   }
 
@@ -394,10 +417,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
           el('dl', { className: 'meta-grid' },
             el('dt', {}, '文件'), el('dd', {}, item.file),
             el('dt', {}, '轮次'), el('dd', {}, `0 / ${roundsOf()}`))),
-        el('p', { className: 'hint' }, '还没有执行记录。勾选后点击「开始批次」。'),
-        el('div', { className: 'inspector-actions' },
-          ...workflowActions(item),
-          button('打开工作流', () => void openFlow(item.path), { style: 'btn-soft' })),
+        el('p', { className: 'hint' }, '还没有执行记录。勾选后点击「开始批次」。右键工作流可改别名、复制或删除。'),
       ];
     }
     const steps = last.entries.map((entry, index) => el('div', {
@@ -429,10 +449,10 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         last.failure?.screenshots ? el('p', { className: 'muted' }, '报告内含截图证据，可在「打开报告」里查看。') : undefined),
       el('div', { className: 'step-list' }, ...steps),
       el('div', { className: 'inspector-actions' },
-        ...workflowActions(item),
         button('打开报告', () => void openReport(item), { style: 'btn-soft', disabled: !last.reportPath }),
         button('复制复现命令', () => void copyCommand(item), { style: 'btn-soft', title: item.reproduce }),
         button('只重跑这一轮', () => void rerun(item), { style: 'btn-soft', disabled: state.snapshot?.running })),
+      el('p', { className: 'hint' }, '右键工作流可改别名、复制或删除；双击可打开编辑器。'),
     ];
   }
 
