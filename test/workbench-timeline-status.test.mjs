@@ -122,9 +122,9 @@ test('a timeline status is one icon in a fixed narrow column, never a text badge
   // The status column is one fixed narrow track at the right edge, in the header
   // and in every row.
   const css = await readFile(new URL('../workbench/style.css', import.meta.url), 'utf8');
-  assert.match(css, /\.row-focus \{[^}]*grid-template-columns: 84px 68px minmax\(0, 1fr\) 64px 28px;/,
+  assert.match(css, /\.row-focus \{[^}]*grid-template-columns: 68px 84px minmax\(0, 1fr\) 64px 28px;/,
     'the action row reserves a 28px status track at the right edge');
-  assert.match(css, /\.timeline-columns \{[^}]*grid-template-columns: 18px 84px 68px minmax\(0, 1fr\) 64px 28px;/,
+  assert.match(css, /\.timeline-columns \{[^}]*grid-template-columns: 18px 68px 84px minmax\(0, 1fr\) 64px 28px;/,
     'the column header matches the row grid');
   const statusBox = /\.row-status \{[^}]*\}/.exec(css)?.[0] ?? '';
   assert.match(statusBox, /width: 28px/);

@@ -70,9 +70,12 @@ message.setAttribute('role', 'status');
 message.setAttribute('aria-live', 'polite');
 
 bar.append(countdown, startButton, stopButton, recheckButton, timer, message);
-const anchor = document.getElementById('session-name');
-if (anchor) anchor.after(bar);
-else document.querySelector('.topbar')?.append(bar);
+const topbar = document.querySelector('.topbar');
+if (topbar) topbar.after(bar);
+else if (document.body) {
+  if (typeof document.body.prepend === 'function') document.body.prepend(bar);
+  else document.body.append(bar);
+}
 
 const state = {
   recording: false, busy: false, elapsedMs: 0, countdownMs: 0, path: '', steps: undefined,
