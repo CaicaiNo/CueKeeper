@@ -131,6 +131,29 @@ test('the queue renames, copies and deletes workflows', async t => {
   assert.equal(cleared.body.item.alias, undefined);
 });
 
+test('a multi-selection deletes every selected workflow atomically', async t => {
+  const { root, directory } = await fixture(t);
+  const { stub } = await stubCli(t, root);
+  const { post } = await server(t, { root, stub, directory });
+  const listed = (await post('batch/state', {})).body;
+  assert.equal(listed.items.length, 2);
+
+  const rejected = await post('batch/delete', {
+    paths: [...listed.items.map(item => item.path), join(directory, 'test-missing.test.json')],
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.error, 'UNKNOWN_ITEM');
+  assert.equal((await post('batch/state', {})).body.items.length, 2, 'a mixed selection deletes nothing');
+
+  const deleted = await post('batch/delete', { paths: listed.items.map(item => item.path) });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.deleted.length, 2);
+  assert.equal(deleted.body.snapshot.items.length, 0);
+  for (const item of listed.items) {
+    await assert.rejects(readFile(item.path, 'utf8'), { code: 'ENOENT' });
+  }
+});
+
 test('a batch lists saved items, runs them serially for every round and reports each row', async t => {
   const { root, directory } = await fixture(t);
   const { stub, log } = await stubCli(t, root);

@@ -24,7 +24,7 @@ run-directory/
 | `status` | `running` / `passed` / `failed` / `blocked` / `stopped`。有失败优先报 `failed` |
 | `stopReason` | `complete` / `failure`（失败即停）/ `operator`（手动停止）/ `time`（到点停止） |
 | `startedAt` / `finishedAt` / `durationMs` | 批次墙钟时间；运行中 `finishedAt` 缺省 |
-| `host` | 平台、架构、系统版本、Node、Cuekeeper、agent-desktop 版本。换机器后复现先比对这里 |
+| `host` | 平台、架构、系统版本、Node、Cuekeeper、桌面驱动版本。换机器后复现先比对这里 |
 | `config` | 轮次、轮次间隔、失败策略、停止时刻 |
 | `counts` | `planned`、`completed`、`passed`、`failed`、`blocked`、`error`、`interrupted`、`notCompleted` |
 | `failureCounts` | 按失败类别计数，早上一眼看出是断言问题还是环境问题 |
@@ -86,7 +86,7 @@ run-directory/
 | `permission` | 权限不足 | 辅助功能 / 输入监控 / 安全输入状态；权限变更后重新跑一轮 |
 | `timeout` | 超时 | 应用启动慢、等待条件不成立；看步骤的 `timeoutMs` |
 | `identity` | 应用身份异常 | 同一 bundle 多份副本、路径被替换或升级 |
-| `driver` | 驱动失败 | agent-desktop 版本、进程是否崩溃；看 `message` 原文 |
+| `driver` | 驱动失败 | 桌面驱动版本、进程是否崩溃；看 `message` 原文 |
 | `artifact` | 产物写入失败 | 磁盘空间、批次目录权限 |
 | `shell` | 脚本失败 | 命令本身、退出码、权限模式 |
 | `unknown` | 其他错误 | 直接看逐轮报告的 `message` 与该错误码的原始来源 |

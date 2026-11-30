@@ -16,7 +16,7 @@ HAOC-108 · 设计评审稿 · 基线 `3ada404`
 | 拖拽 | 记录按下和抬起的 owner / window，拖拽期间绑定原窗口 | v2 先支持单窗口内拖拽。跨窗口、跨 App 拖放记 `CROSS_SCOPE_GESTURE` |
 | 焦点变化 | `NSWorkspace` 激活通知、AX focused window 变化和原生窗口清单 | 同 App 切窗也推进焦点世代。由上一步引发且可验证的切换用 `focusAfter`，有明确用户切换证据的生成独立步骤。仅有迟到通知时记缺口 |
 
-`list-windows` 提供 `pid`、`id`、`is_focused` 等字段，按 `pid` 与 `list-apps` 的 `bundle_id` 关联。录制开始与窗口归属冲突时，查询清单并交叉核实原生观察，要求前台 App 下只有一个一致的 focused window。PID 与进程启动标识只在当前会话缓存，进程退出或身份发生变化时失效。清单是查询时刻的状态，不能倒推已经结束的事件。原生 AX 系统级命中可区分叠在普通窗口上的界面。[Apple AX 命中测试](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition) · [Apple 前台应用](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication) · [agent-desktop 清单字段](https://github.com/vercel-labs/agent-desktop/blob/main/skills/agent-desktop/references/commands-system.md)
+`list-windows` 提供 `pid`、`id`、`is_focused` 等字段，按 `pid` 与 `list-apps` 的 `bundle_id` 关联。录制开始与窗口归属冲突时，查询清单并交叉核实原生观察，要求前台 App 下只有一个一致的 focused window。PID 与进程启动标识只在当前会话缓存，进程退出或身份发生变化时失效。清单是查询时刻的状态，不能倒推已经结束的事件。原生 AX 系统级命中可区分叠在普通窗口上的界面。[Apple AX 命中测试](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition) · [Apple 前台应用](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication)
 
 - Tap 回调只采集有限的事件元数据并快速返回。原生观察器为证据分配递增序号与单调时间，记录前后焦点世代、进程实例和窗口身份。队列按序提交，迟到的通知只能确认已有证据。冲突、超时、权限丢失或队列溢出都会切断合并并记缺口，禁止把后一个窗口的快照回填给前一个事件。
 - 录制路径不以「每条事件读一次窗口树」为前提。原生在每条 `text` / `key`（以及 `click`）事件上用 `kAXFocusedUIElementAttribute` 附加聚焦元素的 `role` / `name` / `bounds` / `editable` / `secure`，都是常数时间的单属性读取，不遍历树、不读控件值；secure 控件不带 label。TS 侧正常路径直接用这份证据构造 element target，`read` 调用为 0，字符到步骤的延迟只有内存操作。
@@ -44,7 +44,7 @@ HAOC-108 · 设计评审稿 · 基线 `3ada404`
 | Sheet、App 弹窗 | 验证宿主 PID、附着窗口与是否为普通 App UI | 同窗口可验证的普通 sheet 仍用窗口作用域，使用 sheet 下的控件 locator。独立窗口分配新键。不同 PID 的安装器或卸载器须有自己的可验证 bundle ID 和窗口 scope |
 | 系统授权与密码界面 | 可能由独立的 Security Agent 呈现。来源以已验证的触发步骤和 secure 边界为证据 | 记录有作用域的人工检查点。无法关联触发窗口时保留 `SECURE_INPUT` 缺口。[Apple Security Agent](https://developer.apple.com/library/archive/documentation/Security/Conceptual/Security_Overview/Architecture/Architecture.html) |
 
-上游区分 App 拥有的 `menu` / `menubar` 与系统 surface。其文档将 macOS Dock 的 `open-system-surface` 结果描述为无窗口 ID 的 surface，不能当作已经显示且可操作的证明。Spotlight 的 Command-Space 是系统常见入口，适配器需验证实际结果，不能假定快捷键仍是默认值。这些是能力探测的依据，CueKeeper 固定的驱动版本和目标 macOS 版本以 fixture 与批准后的实机验证为准。[agent-desktop surface 文档](https://github.com/vercel-labs/agent-desktop/blob/main/skills/agent-desktop/references/commands-observation.md) · [Apple AX 属性](https://developer.apple.com/documentation/applicationservices/carbon_accessibility/attributes) · [Apple Spotlight 快捷键](https://support.apple.com/en-euro/guide/mac-help/mh26783/mac)
+驱动区分 App 拥有的 `menu` / `menubar` 与系统 surface。macOS Dock 的 `open-system-surface` 结果不能当作已经显示且可操作的证明。Spotlight 的 Command-Space 是系统常见入口，适配器需验证实际结果，不能假定快捷键仍是默认值。这些是能力探测的依据，CueKeeper 固定的驱动版本和目标 macOS 版本以 fixture 与批准后的实机验证为准。[Apple AX 属性](https://developer.apple.com/documentation/applicationservices/carbon_accessibility/attributes) · [Apple Spotlight 快捷键](https://support.apple.com/en-euro/guide/mac-help/mh26783/mac)
 
 ## 2. Flow、schema 与工作台
 

@@ -214,7 +214,8 @@ export interface Desktop {
   screenshot(app: string, windowId: string, timeoutMs?: number): Promise<Uint8Array>;
 }
 
-export const agentDesktopVersion = '1.3.1';
+/** Version reported by the test-only JSON fixture driver. */
+export const fixtureDriverVersion = '1.3.1';
 /**
  * Pause between two moves of a hover approach. Long enough for the app to see
  * separate mouse-moved events, short enough that a hover still lands quickly.
@@ -252,7 +253,7 @@ const deliveryStates = new Set(['delivered_verified', 'delivered_unverified', 'd
 
 export class DesktopFault extends Fault {
   constructor(code: string, command: string, public delivery: Delivery | undefined) {
-    super(code, `agent-desktop ${command} returned ${code}`);
+    super(code, `desktop driver ${command} returned ${code}`);
   }
 }
 
@@ -364,8 +365,8 @@ function delivery(result: Record<string, unknown>): Delivery | undefined {
   return typeof value === 'string' && deliveryStates.has(value) ? value as Delivery : undefined;
 }
 
-function commandRunner(env: NodeJS.ProcessEnv, signal: AbortSignal) {
-  const executable = process.env.CUEKEEPER_AGENT_DESKTOP || 'agent-desktop';
+function fixtureDriverRunner(env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  const executable = process.env.CUEKEEPER_TEST_DRIVER || '';
   return (command: string, args: string[], input?: string, timeout = 15_000) =>
     new Promise<unknown>((resolve, reject) => {
       const child = execFile(executable, [command, ...args], {
@@ -373,7 +374,7 @@ function commandRunner(env: NodeJS.ProcessEnv, signal: AbortSignal) {
       }, (error, stdout) => {
         if (signal.aborted) return reject(signal.reason);
         if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) {
-          return reject(new Fault('DESKTOP_DEPENDENCY', 'Cannot execute agent-desktop', true));
+          return reject(new Fault('DESKTOP_DEPENDENCY', 'Cannot execute the JSON test driver', true));
         }
         try {
           const envelope = object(JSON.parse(stdout));
@@ -396,28 +397,26 @@ export async function withDesktop<T>(
   options: { headed: boolean; signal: AbortSignal; workRoot?: string },
   work: (desktop: Desktop) => Promise<T>,
 ): Promise<T> {
-  // The product path is the bundled Swift driver. The legacy agent-desktop
-  // adapter remains only as an explicit test/debug fixture: tests set
-  // CUEKEEPER_AGENT_DESKTOP to a stub and must keep their call-shape coverage.
-  if (!process.env.CUEKEEPER_AGENT_DESKTOP?.trim()) {
-    const { openSwiftDesktop } = await import('./desktop-swift.js');
-    const binary = process.env.CUEKEEPER_DRIVER?.trim() ||
-      fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
-    if (!existsSync(binary)) {
-      throw new Fault('DESKTOP_DEPENDENCY',
-        'The CueKeeper Swift driver is missing; build the recorder or reinstall the app', true);
-    }
-    const opened = await openSwiftDesktop({ binary, args: ['--driver'], signal: options.signal, headed: options.headed });
-    try {
-      return await work(opened.desktop);
-    } finally {
-      opened.close();
-    }
+  // Tests may point at a JSON fixture driver. Production always uses the
+  // bundled Swift driver; nothing else is required on the machine.
+  if (process.env.CUEKEEPER_TEST_DRIVER?.trim()) return withJsonFixtureDriver(options, work);
+  const { openSwiftDesktop } = await import('./desktop-swift.js');
+  const binary = process.env.CUEKEEPER_DRIVER?.trim() ||
+    fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
+  if (!existsSync(binary)) {
+    throw new Fault('DESKTOP_DEPENDENCY',
+      'The CueKeeper Swift driver is missing; build the recorder or reinstall the app', true);
   }
-  return withAgentDesktop(options, work);
+  const opened = await openSwiftDesktop({ binary, args: ['--driver'], signal: options.signal, headed: options.headed });
+  try {
+    return await work(opened.desktop);
+  } finally {
+    opened.close();
+  }
 }
 
-async function withAgentDesktop<T>(
+/** Test-only JSON driver: keeps the old call-shape fixtures without a product dependency. */
+async function withJsonFixtureDriver<T>(
   options: { headed: boolean; signal: AbortSignal; workRoot?: string },
   work: (desktop: Desktop) => Promise<T>,
 ): Promise<T> {
@@ -425,12 +424,13 @@ async function withAgentDesktop<T>(
   // while the process is still running, which made every run fail on mkdtemp.
   const state = (await createDesktopWorkdir(options.workRoot)).directory;
   try {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('AGENT_DESKTOP_') && !key.startsWith('CUEKEEPER_SECRET_')));
-    env.AGENT_DESKTOP_HOME = state;
-    const call = commandRunner(env, options.signal);
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !key.startsWith('CUEKEEPER_TEST_DRIVER') && !key.startsWith('CUEKEEPER_SECRET_')));
+    env.CUEKEEPER_TEST_DRIVER_HOME = state;
+    const call = fixtureDriverRunner(env, options.signal);
     const version = object(await call('version', []));
-    if (version.version !== agentDesktopVersion) {
-      throw new Fault('DESKTOP_VERSION', `Expected agent-desktop ${agentDesktopVersion}`, true);
+    if (version.version !== fixtureDriverVersion) {
+      throw new Fault('DESKTOP_VERSION', `Expected test driver ${fixtureDriverVersion}`, true);
     }
 
     async function findWindow(target: Target, timeoutMs: number, windowId?: string) {
@@ -813,7 +813,7 @@ async function withAgentDesktop<T>(
         const bounds = verifiedBounds ?? await hoverWindowBounds(current, target);
         const path = travel ? hoverPath(point, bounds) : [point];
         for (const step of path) {
-          // agent-desktop 1.3.1 posts mouse-move as (x - 1, y) and then the
+          // The JSON fixture driver posts mouse-move as (x - 1, y) and then the
           // requested point, so both moves must land inside the window. The
           // resting point is the first that can sit on the left edge; refusing
           // it is the only way to keep the driver's own pre-move from landing
@@ -895,7 +895,7 @@ async function withAgentDesktop<T>(
       async drag(current, target, from, to, { durationMs, button = 'left' }) {
         if (!options.headed) throw new Fault('HEADED_REQUIRED', 'Drag is physical input and requires --headed');
         if (button !== 'left') {
-          throw new Fault('UNSUPPORTED_DRAG_BUTTON', 'agent-desktop can only drag with the left button');
+          throw new Fault('UNSUPPORTED_DRAG_BUTTON', 'The test driver can only drag with the left button');
         }
         if (!from.ref && !from.point) throw new Fault('UNSUPPORTED_DRAG', 'A drag needs a start element or point');
         if (!to.ref && !to.point) throw new Fault('UNSUPPORTED_DRAG', 'A drag needs a destination element or point');
@@ -949,7 +949,7 @@ export function offlineDesktop(data: unknown, expected: Target): Desktop {
     throw new Fault('WINDOW_MISMATCH', 'Fixture target does not match the flow target', true);
   }
   if (fixture.version !== '2.6' || fixture.command !== 'snapshot' || fixture.ok !== true) {
-    throw new Fault('BAD_RESPONSE', 'Expected an agent-desktop 2.6 snapshot envelope', true);
+    throw new Fault('BAD_RESPONSE', 'Expected a 2.6 snapshot envelope', true);
   }
   const snap = parseSnapshot(fixture.data, expected);
   async function mutate(): Promise<never> { throw new Error('Offline snapshots cannot execute actions'); }

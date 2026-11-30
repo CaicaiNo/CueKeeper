@@ -105,7 +105,7 @@ console.log(JSON.stringify({ version: '2.6', ok: true, command, data: result }))
   const result = spawnSync(process.execPath, [cli, 'run', source, '--report', output, '--json', ...flags], {
     // Keep live identity probing out of stubbed runs: a locally built helper
     // must not inspect real apps during the test suite.
-    env: { ...process.env, CUEKEEPER_AGENT_DESKTOP: stub, CUEKEEPER_APP_IDENTITY: join(dir, 'identity') },
+    env: { ...process.env, CUEKEEPER_TEST_DRIVER: stub, CUEKEEPER_APP_IDENTITY: join(dir, 'identity') },
     encoding: 'utf8',
     timeout: 10_000,
   });

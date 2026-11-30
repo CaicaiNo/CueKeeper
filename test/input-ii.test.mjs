@@ -273,13 +273,13 @@ for (const row of rows) console.log(JSON.stringify(row));
 test('the adapter sends mouse-move for hover and clipboard-set before Cmd+V', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-input-ii-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
   const previousIdentity = process.env.CUEKEEPER_APP_IDENTITY;
-  process.env.CUEKEEPER_AGENT_DESKTOP = join(dir, 'desktop');
+  process.env.CUEKEEPER_TEST_DRIVER = join(dir, 'desktop');
   process.env.CUEKEEPER_APP_IDENTITY = join(dir, 'identity');
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
     if (previousIdentity === undefined) delete process.env.CUEKEEPER_APP_IDENTITY;
     else process.env.CUEKEEPER_APP_IDENTITY = previousIdentity;
   });
@@ -322,13 +322,13 @@ console.log(JSON.stringify({ version: '2.6', command, ok: true, data }));
 test('a v1 hover keeps its delivery gate: another focused window sends no move', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-input-ii-gate-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
   const previousIdentity = process.env.CUEKEEPER_APP_IDENTITY;
-  process.env.CUEKEEPER_AGENT_DESKTOP = join(dir, 'desktop');
+  process.env.CUEKEEPER_TEST_DRIVER = join(dir, 'desktop');
   process.env.CUEKEEPER_APP_IDENTITY = join(dir, 'identity');
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
     if (previousIdentity === undefined) delete process.env.CUEKEEPER_APP_IDENTITY;
     else process.env.CUEKEEPER_APP_IDENTITY = previousIdentity;
   });

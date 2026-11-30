@@ -577,7 +577,7 @@ test('v2 timeline helpers describe steps, scopes, diffs and build EditOp payload
 });
 
 // --- Picking a live target -----------------------------------------------------
-// The fake desktop replaces the agent-desktop process: list one window, read one
+// The fake desktop replaces the fixture-driver process: list one window, read one
 // fixture snapshot. No GUI, focus or input is involved.
 
 function fakeSnapshot(windowId) {

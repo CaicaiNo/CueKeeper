@@ -55,7 +55,7 @@ recheckButton.type = 'button';
 recheckButton.id = 'record-recheck';
 recheckButton.className = 'btn btn-sm';
 recheckButton.textContent = '重新检查';
-recheckButton.title = '重新检查录制器、权限与 agent-desktop';
+recheckButton.title = '重新检查录制器与权限';
 recheckButton.hidden = true;
 
 const timer = document.createElement('span');
@@ -182,7 +182,7 @@ function healthText(health) {
     : '录制环境未就绪';
 }
 
-/** Read-only probe: the recorder binary, its permissions, and agent-desktop. */
+/** Read-only probe: the recorder binary and its permissions. */
 async function loadHealth() {
   try {
     state.health = await request('api/record/health', 'GET');

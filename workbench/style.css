@@ -705,7 +705,8 @@ body.batch-view .record-bar { display: none; }
 .queue-dot.failed, .queue-dot.error { background: var(--color-error); }
 .queue-dot.blocked { background: var(--color-warning); }
 .queue-dot.pending { background: color-mix(in oklab, var(--muted) 55%, transparent); }
-.queue-add { width: 100%; margin-top: 12px; }
+.queue-delete { width: 100%; margin-top: 12px; }
+.queue-add { width: 100%; margin-top: 6px; }
 .hint { margin: 12px 4px 0; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
 
 /* 中间：批次表 */

@@ -622,7 +622,7 @@ const runFlowDoc = {
 };
 
 /**
- * One CLI scenario: a stubbed agent-desktop, a stubbed TIS helper backed by a
+ * One CLI scenario: a stubbed fixture-driver, a stubbed TIS helper backed by a
  * JSON state file, and an isolated IME state root. Nothing touches the real
  * keyboard.
  */
@@ -701,7 +701,7 @@ console.log(JSON.stringify({ version: '2.6', command, ok: true, data }));
   const imeState = () => JSON.parse(readFileSync(statePath, 'utf8'));
   const env = {
     ...process.env,
-    CUEKEEPER_AGENT_DESKTOP: desktop,
+    CUEKEEPER_TEST_DRIVER: desktop,
     CUEKEEPER_IME: imeHelper,
     CUEKEEPER_IME_DIR: imeDir,
     CUEKEEPER_APP_IDENTITY: join(dir, 'identity'),
@@ -998,7 +998,7 @@ process.stdout.write(events.map((event, t) => JSON.stringify({ ...event, seen, t
     const result = spawnSync(process.execPath, [cliPath, 'record', '--app', fixture.target.app,
       '--window', fixture.target.window, '--out', output, '--seconds', '1', '--no-indicator', '--json'], {
       env: {
-        ...process.env, CUEKEEPER_AGENT_DESKTOP: desktop, CUEKEEPER_IME: imeHelper,
+        ...process.env, CUEKEEPER_TEST_DRIVER: desktop, CUEKEEPER_IME: imeHelper,
         CUEKEEPER_RECORDER: capture, CUEKEEPER_APP_IDENTITY: join(dir, 'identity'),
       },
       encoding: 'utf8', timeout: 20_000,

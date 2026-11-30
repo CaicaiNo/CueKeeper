@@ -92,7 +92,7 @@ export PATH="$HOME/Applications/cuekeeper-<version>-macos-<arch>/bin:$PATH"
 cuekeeper doctor
 ```
 
-`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。桌面驱动已经编进 `cuekeeper-capture`，不再需要安装 `agent-desktop`。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
+`doctor` 全部 `[ok ]` 后即可录制。它只读取状态：不弹授权框、不打开应用、不占用桌面。桌面驱动已经编进 `cuekeeper-capture`，不需要额外安装桌面代理。缺辅助功能或输入监控权限时，终端会打印系统设置直达入口与逐步说明，手动授权后重新运行 `cuekeeper doctor`；`record` 启动前也会做同样的自检，缺权限时以退出码 `2` 结束并给出同一份说明。
 
 首次打开未签名产物时 macOS 会拦截。发布包没有 Developer ID 签名，也没有公证：右击产物 → 打开，或在「系统设置 → 隐私与安全性」中选择「仍要打开」；也可以在终端移除隔离属性后重试：
 

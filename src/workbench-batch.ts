@@ -347,16 +347,42 @@ export async function copyBatchWorkflow(directory: string, source: string): Prom
   return candidate;
 }
 
+/** Delete a selected set of workflow files, validating every path first. */
+export async function deleteBatchWorkflows(directory: string, sources: string[]) {
+  if (!sources.length) throw new BatchError('NO_SELECTION', 'Select at least one workflow');
+  const candidates = await listBatchCandidates(directory);
+  const byPath = new Map(candidates.map(candidate => [candidate.path, candidate]));
+  const found: BatchCandidate[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    if (typeof source !== 'string') throw new BatchError('UNKNOWN_ITEM', 'Choose workflows from this queue');
+    const target = resolve(source);
+    const candidate = byPath.get(target);
+    if (!candidate) throw new BatchError('UNKNOWN_ITEM', 'That workflow is not in this queue');
+    if (!seen.has(target)) {
+      seen.add(target);
+      found.push(candidate);
+    }
+  }
+  // Validate every path before unlinking any of them: a mixed selection must
+  // not leave the queue half-deleted when one item was stale.
+  for (const candidate of found) await unlink(candidate.path);
+  const aliases = await readAliases(directory);
+  let aliasesChanged = false;
+  for (const candidate of found) {
+    if (Object.hasOwn(aliases, candidate.file)) {
+      delete aliases[candidate.file];
+      aliasesChanged = true;
+    }
+  }
+  if (aliasesChanged) await writeAliases(directory, aliases).catch(() => undefined);
+  return found.map(candidate => ({ path: candidate.path, file: candidate.file }));
+}
+
 /** Delete one workflow file from the queue's run directory. */
 export async function deleteBatchWorkflow(directory: string, source: string) {
-  const found = await findBatchCandidate(directory, source);
-  await unlink(found.path);
-  const aliases = await readAliases(directory);
-  if (Object.hasOwn(aliases, found.file)) {
-    delete aliases[found.file];
-    await writeAliases(directory, aliases).catch(() => undefined);
-  }
-  return { path: found.path, file: found.file };
+  const [deleted] = await deleteBatchWorkflows(directory, [source]);
+  return deleted;
 }
 
 /**

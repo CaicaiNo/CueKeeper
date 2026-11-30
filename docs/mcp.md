@@ -12,7 +12,7 @@ cuekeeper mcp  （桥接进程，只转发工具调用）
       │ HTTP + 每次启动生成的 token
       ▼
 CueKeeper.app 内置工作台
-      │ agent-desktop 只读查询
+      │ 内建桌面驱动只读查询
       ▼
 当前桌面
 ```

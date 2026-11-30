@@ -127,9 +127,10 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     $('batch-stop').onclick = stop;
     $('batch-export').onclick = exportSummary;
     $('batch-open-summary').onclick = openSummary;
+    $('batch-delete-selected').onclick = deleteSelectedDialog;
     $('batch-select-all').onchange = event => {
       for (const item of state.snapshot?.items ?? []) {
-        if (!item.checkpoint) state.picks.set(item.path, event.target.checked);
+        state.picks.set(item.path, event.target.checked);
       }
       render();
     };
@@ -281,6 +282,32 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     });
   }
 
+  function deleteSelectedDialog() {
+    const items = (state.snapshot?.items ?? []).filter(item => pickOf(item.path));
+    if (!items.length) {
+      status('先勾选至少一个工作流', 'error');
+      return;
+    }
+    if (state.busy || state.snapshot?.running) return;
+    const preview = items.slice(0, 8).map(item => item.name).join('、') +
+      (items.length > 8 ? ` 等 ${items.length} 项` : '');
+    dialog(`删除选中工作流 · ${items.length} 项`, [
+      el('p', {}, `将删除 ${items.length} 个工作流文件：`),
+      muted(preview),
+      muted('只删除工作流文件；批次报告、复现命令和其他文件保留。删除后不能从队列恢复。'),
+    ], '删除', async () => {
+      const result = await api('batch/delete', { paths: items.map(item => item.path) });
+      state.snapshot = result.snapshot;
+      for (const item of items) state.picks.delete(item.path);
+      if (!result.snapshot.items.some(item => item.path === state.selected)) {
+        state.selected = result.snapshot.items[0]?.path;
+      }
+      state.key = '';
+      status(`已删除 ${items.length} 个工作流`, 'success');
+      render();
+    });
+  }
+
   const contextMenu = el('div', {
     className: 'context-menu', role: 'menu', hidden: true,
   });
@@ -341,7 +368,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     },
     el('input', {
       type: 'checkbox', className: 'checkbox checkbox-sm',
-      checked: pickOf(item.path), disabled: locked || state.snapshot?.running,
+      checked: pickOf(item.path), disabled: state.snapshot?.running,
       onchange: event => {
         event.stopPropagation();
         state.picks.set(item.path, event.target.checked);
@@ -374,7 +401,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     el('div', { className: 'batch-row-line' },
       el('input', {
         type: 'checkbox', className: 'checkbox checkbox-sm', checked: pickOf(item.path),
-        disabled: item.checkpoint || item.rootPrompt || state.snapshot?.running,
+        disabled: state.snapshot?.running,
         'aria-label': item.name,
         onchange: event => {
           event.stopPropagation();
@@ -507,8 +534,14 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     $('batch-stop').disabled = !snapshot?.running;
     $('batch-open-summary').disabled = !snapshot?.summaryPath || snapshot.running;
     $('batch-export').disabled = !snapshot;
-    $('batch-select-all').checked = selected.length > 0 &&
-      selected.length === (snapshot?.items ?? []).filter(item => !item.checkpoint && !item.rootPrompt).length;
+    const queued = snapshot?.items ?? [];
+    const picked = queued.filter(item => pickOf(item.path));
+    $('batch-select-all').checked = queued.length > 0 && picked.length === queued.length;
+    const deleteSelected = $('batch-delete-selected');
+    if (deleteSelected) {
+      deleteSelected.disabled = state.busy || snapshot?.running === true || picked.length === 0;
+      deleteSelected.textContent = picked.length ? `删除选中 (${picked.length})` : '删除选中';
+    }
     $('batch-count').textContent = planned ? `${done} / ${planned} 次` : '';
     $('batch-progress-bar').style.width = `${percent}%`;
     const elapsed = snapshot?.startedAt

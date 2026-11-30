@@ -28,7 +28,7 @@ function fixture(t) {
   return { root, home, gone: join(root, 'deleted', 'tmp') };
 }
 
-/** Records every agent-desktop call and the private home it was given. */
+/** Records every fixture-driver call and the private home it was given. */
 function desktopStub(dir) {
   const path = join(dir, 'desktop');
   const log = join(dir, 'desktop.log');
@@ -36,7 +36,7 @@ function desktopStub(dir) {
   writeFileSync(path, `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
 const [command] = process.argv.slice(2);
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ command, home: process.env.AGENT_DESKTOP_HOME }) + '\\n');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ command, home: process.env.CUEKEEPER_TEST_DRIVER_HOME }) + '\\n');
 if (command === 'version') {
   console.log(JSON.stringify({ version: '2.6', command, ok: true, data: { version: '1.3.1' } }));
   process.exit(0);
@@ -88,7 +88,7 @@ function record(fixture, { env = {}, out = join(fixture.root, 'recorded.flow.jso
     env: {
       ...process.env,
       HOME: fixture.home,
-      CUEKEEPER_AGENT_DESKTOP: desktop.path,
+      CUEKEEPER_TEST_DRIVER: desktop.path,
       CUEKEEPER_RECORDER: captureStub(stubDir),
       CUEKEEPER_ELECTRON_APPS: '',
       CUEKEEPER_APP_IDENTITY: join(stubDir, 'identity'),
@@ -137,10 +137,10 @@ test('a desktop run gets its private directory under the workbench root, not TMP
   mkdirSync(stubs);
   const desktop = desktopStub(stubs);
   const workRoot = join(home.home, '.cuekeeper', 'tmp');
-  const previous = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, CUEKEEPER_AGENT_DESKTOP: process.env.CUEKEEPER_AGENT_DESKTOP };
+  const previous = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, CUEKEEPER_TEST_DRIVER: process.env.CUEKEEPER_TEST_DRIVER };
   process.env.HOME = home.home;
   process.env.TMPDIR = home.gone;
-  process.env.CUEKEEPER_AGENT_DESKTOP = desktop.path;
+  process.env.CUEKEEPER_TEST_DRIVER = desktop.path;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];

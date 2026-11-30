@@ -25,11 +25,6 @@ const permissionCopy = {
     why: 'App 内置的录制器；macOS 把权限算在启动它的 CueKeeper 上。',
     status: '未授权',
   },
-  'agent-desktop': {
-    name: '桌面代理',
-    why: '连接桌面应用，用于回放和窗口读取；需要 agent-desktop 1.3.1。',
-    status: '未安装',
-  },
 };
 
 export function createGuide({ dialog, dom, onStart }) {

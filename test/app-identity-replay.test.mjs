@@ -616,11 +616,11 @@ else if (command === 'screenshot') { fs.writeFileSync(args.at(-1), ${JSON.string
 else payload = {};
 console.log(JSON.stringify({ version: '2.6', command, ok: true, data: payload }));
 `, { mode: 0o700 });
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
-  process.env.CUEKEEPER_AGENT_DESKTOP = stub;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
+  process.env.CUEKEEPER_TEST_DRIVER = stub;
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
   });
   const snapshot = await withDesktop({ headed: false, signal }, async desktop => {
     await desktop.focusWindow('w-42');
@@ -669,11 +669,11 @@ else if (bound === 'w-55') payload = { ...${JSON.stringify(retitled)}, complete:
 else payload = { ...${JSON.stringify(retitled)}, window: { id: 'w-78', title: 'Another window' } };
 console.log(JSON.stringify({ version: '2.6', command, ok: true, data: payload }));
 `, { mode: 0o700 });
-  const previous = process.env.CUEKEEPER_AGENT_DESKTOP;
-  process.env.CUEKEEPER_AGENT_DESKTOP = stub;
+  const previous = process.env.CUEKEEPER_TEST_DRIVER;
+  process.env.CUEKEEPER_TEST_DRIVER = stub;
   t.after(() => {
-    if (previous === undefined) delete process.env.CUEKEEPER_AGENT_DESKTOP;
-    else process.env.CUEKEEPER_AGENT_DESKTOP = previous;
+    if (previous === undefined) delete process.env.CUEKEEPER_TEST_DRIVER;
+    else process.env.CUEKEEPER_TEST_DRIVER = previous;
   });
 
   const tree = await withDesktop({ headed: false, signal },
@@ -775,7 +775,7 @@ else {
   const result = spawnSync(process.execPath, [cliPath, 'run', flowPath, '--report', reportPath, '--json'], {
     env: {
       ...process.env,
-      CUEKEEPER_AGENT_DESKTOP: driver,
+      CUEKEEPER_TEST_DRIVER: driver,
       CUEKEEPER_APP_IDENTITY: helper,
       CUEKEEPER_IME: imeHelper,
       CUEKEEPER_IME_DIR: join(root, 'ime-root'),

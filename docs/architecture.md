@@ -23,7 +23,7 @@ flowchart LR
 - 悬停由 `HoverTracker` 在 `mouseMoved` 流上识别：指针在 3 pt 内停留 ≥300 ms 才产生一个 `kind: "hover"`，`durationMs` 记实际停留，事件只在目标窗口、目标应用前台且不在 HUD 上采集；停止移动后由会话定时器补发。v2 录制会先看指针下的元素是否可寻址：有名字或 `identifier` 记元素型（`scope` 为窗口、`target` 加实际停留点）；匿名容器、空名文本或窗口空白处记坐标型（`scope:{kind:'screen'}`、必填 `point`、可带只给人看的 `hint`）。回放必须 `--headed`：元素型先证明窗口、前台与元素，再沿窗口内的短路径 `mouse-move --xy` 并停留 `max(durationMs, 400)`，元素无 bounds 报 `HOVER_UNRESOLVED`；坐标型只读 `list-displays`，要求落点与驱动的预移动点在同一块显示器内，再按该显示器构造路径并停留，从不解析窗口、不抢前台，报告固定 `delivery: "delivered_unverified"`。运行前 CLI stderr 与工作台回放确认框都会先列出「屏幕坐标悬停 N 条」。窗口移动后，元素型悬停优先用录制时相对目标控件原点的 `offset` 跟随控件；旧 flow 没有 `offset` 且绝对点落在窗口外时，若目标仍能唯一解析就移到该控件中心并标注，目标已不在窗口则记 `HOVER_SKIPPED` 并继续后面的步骤。元素型在窗口/元素暂时无法证明（`WINDOW_NOT_FOUND`、`WINDOW_CHANGED`、`AMBIGUOUS_TARGET`、`NOT_FOUND`）且本步有 `point` 时仍可降级为坐标回放；解析阶段包含首个 `mouse-move` 之前的最后一次窗口重读，这里的解析失败仍可降级。报告标注 `HOVER_SCREEN_FALLBACK` 与原始错误码，投递状态固定 `delivered_unverified`；secure、失去前台和驱动故障都不降级。
 - 剪贴板默认关闭。`record --clipboard` 显式开启后，Cmd+V 会先读取 pasteboard：只有 ≤4000 字符的纯文本固化为 `kind: "paste"`（目标为当时唯一聚焦的可编辑、非安全控件），其它类型、超长、含 NUL、读取失败或无安全目标都保留 `meta+v` 快捷键并给出录制警告。回放先 `focus <ref>`，再用 `clipboard-set --stdin` 写入记录文本，最后 `press meta+v --window-id`；文本不进 argv、日志或报告条目。`report pack` 拒绝含 `paste` 的流程，避免把文本打进报告 ZIP。
 - IME 只记录提交后的 Unicode 文本：原生侧接受可打印的非 ASCII 字符串并标 `ime: true`，录制合并成一条 `type` 文本插入，同时报 `IME_COMPOSITION_UNSUPPORTED`。回放用驱动 `type --stdin` 插入 Unicode，不重放 marked text、候选框或逐键物理输入。
-- `src/desktop.ts` 调用 agent-desktop 的 JSON CLI。版本固定为 1.3.1，使用独立临时状态目录，退出时清理。文本经 stdin 传递。定位和执行分开，每次执行重新抓树并取得当次 ref。执行不自动重试。
+- `src/desktop.ts` 通过内建 `cuekeeper-capture --driver` 的常驻 JSON 协议访问桌面。定位和执行分开，每次执行重新抓树并取得当次 ref。执行不自动重试。
 - `src/run.ts` 将流程展开为动作，校验窗口和前置条件，执行业务动作。全局前置条件失败会阻塞整个流程，局部失败只阻塞所属动作。回放中的动作或断言失败会停止后续动作。报告保留投递状态，保存是否生效需要对应断言或外部文件核对。
 - `src/pick.ts` 从只读窗口快照生成可交互元素优先的候选，并复用 `src/locator.ts` 的定位器生成规则。CLI `pick` 与工作台「重新拾取」共用该模块；它只读取快照，不点击、不聚焦。
 - `src/workbench-record.ts` 负责网页工作台的全局录制：`POST /api/record/start` 用 `record --global --out` 起一个子进程，`GET /api/record/status` 汇报阶段（准备启动 / 倒计时 / 准备中 / 录制中）、计时和错误，`POST /api/record/stop` 发 SIGINT 等它写出 flow（超时 10 秒后 SIGKILL），再把该文件交给 `loadSession` 导入时间线。计时零点是录制器 `ready` 回报的 `readyAt`（`native/recorder.swift` 在开始采集那一刻取时间），不是子进程启动时刻；倒计时也只能以 CLI 报的真实结束时刻为准（CLI 的预检与输入源切换在它自己的倒计时之前），所以收到 CLI 的倒计时报告前显示「准备启动…」，倒计时结束到真正采集之间的空档计时区留空（不显示「准备中」、不显示「录制中 00:00」），两者都不计入录制时长；原生 HUD 也同样只在 `ready` 那一刻才出现（`native/recorder.swift` 的 `prepare` 不显示指示器，`begin` 才 `show()` 并当场校验可见性）。这些事实由 CLI 经继承的 3 号文件描述符（`--progress-fd`）转交，stdout 仍然只有一条结果 JSON；页面按阶段调整轮询间隔（准备中 200 ms、倒计时结束前后按剩余时间），避免 350 ms 的准备窗口落在两次整秒轮询之间。一个工作台同时只允许一个录制；子进程自行退出或崩溃时状态立即变为失败，不会假装仍在录制。停止超时被强杀时 CLI 还没有写出文件，结果会明确报告没有可导入的 flow。
@@ -75,6 +75,6 @@ v2 flow 的 `window` scope 用 `windowKey + windowTitle` 绑定：第一次绑�
 | M2 · 录制与工作台 | 应用筛选、时间线、元素拾取、行为复用与前置条件编辑。用一条录制会话完成整理、撤销和回放 |
 | M3 · Windows 兼容与报告上传 | Windows 原生采集桥、同一 v1 流程格式、报告查看及可选幂等上传。本机保留上传失败的 ZIP |
 
-`design/` 保存六份既有原型，供 M2 复用。桌面协议由内建的 `cuekeeper-capture --driver` 实现；旧的 agent-desktop 适配器仅作为测试/调试的显式后备。
+`design/` 保存六份既有原型，供 M2 复用。桌面协议由内建的 `cuekeeper-capture --driver` 实现。
 
-M3 的 Windows 可行性、与 macOS 的差异、驱动接口改动清单和实机待确认项见 [Windows 适配](windows.md)；首版做到哪一步、文件级实施拆分与稳定标题编辑器验收清单见 [Windows 首版（W1）范围决策](windows-scope.md)。
+Windows 支持尚未开始；当前产品路径是内建 Swift 驱动。
