@@ -866,7 +866,10 @@ class StepRunner {
       throw new Fault('UNSAFE_POINT', 'P2 replay does not accept recorded pointer paths');
     }
     // A password prompt the flow did not declare is an unknown secure interface.
-    if (inputKinds.has(step.kind)) {
+    // The one exception is the explicit cancel/close click the operator recorded
+    // to end that prompt; the password itself is never part of the flow.
+    const secureClick = step.kind === 'click' && step.secure === true;
+    if (inputKinds.has(step.kind) && !secureClick) {
       await this.guardSecureInput();
       if (await this.ctx.systemDialogVisible?.()) {
         throw new Fault('SYSTEM_DIALOG_VISIBLE', 'A macOS system dialog is already visible before automatic input');

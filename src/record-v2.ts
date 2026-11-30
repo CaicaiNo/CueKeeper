@@ -476,6 +476,13 @@ export class GlobalRecording {
   private lastGeneration = 0;
   private generationWindow = new Map<number, string>();
   private secureOpen = false;
+  /** The trigger window a secure click is replayed in. */
+  private secureScope?: WindowScope;
+  /** Safe cancel/close clicks seen inside the secure interval, emitted after it. */
+  private secureClicks: Array<{
+    at: number; scope: WindowScope; target: ClickTarget;
+    button?: 'left' | 'right'; count?: number;
+  }> = [];
   /** Bumped whenever a secure interval opens: reads queued before it are void. */
   private secureEpoch = 0;
   private systemDialogVisible = false;
@@ -786,9 +793,10 @@ export class GlobalRecording {
       // The click that opens a secure interval is not a secret: it is the
       // Installer button that asks for authorization. Record that one control
       // before the interval, so replay has the step that reaches the prompt.
-      // Everything inside the interval (the password, the confirm click) still
-      // belongs to the checkpoint and is never stored.
+      // Inside the interval only an explicit cancel/close button is kept; the
+      // password text and an unidentifiable click still belong to the boundary.
       if (!this.secureOpen && event.kind === 'click') this.recordSecureTriggerClick(event);
+      if (this.secureOpen && event.kind === 'click') this.recordSecureCancelClick(event);
       this.openSecure(event);
       return;
     }
@@ -1064,6 +1072,28 @@ export class GlobalRecording {
     this.push({
       kind: 'click',
       scope,
+      target: { kind: 'element', role, name },
+      ...(event.button === undefined ? {} : { button: event.button }),
+      ...(event.count === undefined ? {} : { count: Math.max(1, Math.min(3, event.count)) }),
+    });
+  }
+
+  /**
+   * A cancel/close button inside the secure interval. The password field and
+   * arbitrary secure content are still ignored; only a named button that ends
+   * the prompt without carrying secret text is kept. The click is emitted after
+   * the interval so replay can reach the same cancellation without a password.
+   */
+  private recordSecureCancelClick(event: Extract<CaptureEvent, { kind: 'click' }>): void {
+    if (!this.secureScope) return;
+    const role = bareRole(nativeLabel(event.owner?.role) ?? '');
+    const name = nativeLabel(event.owner?.name)?.trim();
+    if (!role || !name || editableRole(role)) return;
+    if (!/^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role)) return;
+    if (!/^(取消|cancel|关闭|close)$/i.test(name)) return;
+    this.secureClicks.push({
+      at: event.t,
+      scope: this.secureScope,
       target: { kind: 'element', role, name },
       ...(event.button === undefined ? {} : { button: event.button }),
       ...(event.count === undefined ? {} : { count: Math.max(1, Math.min(3, event.count)) }),
@@ -2732,6 +2762,12 @@ export class GlobalRecording {
     }
     if (this.secureOpen) return;
     this.secureOpen = true;
+    if (!this.secureScope) {
+      const trigger = this.steps.at(-1);
+      if (trigger && 'scope' in trigger && trigger.scope.kind === 'window') {
+        this.secureScope = trigger.scope;
+      }
+    }
     this.endBursts();
     // A secure boundary invalidates whatever control was proven before it, and
     // the prompt can replace what a window showed. Every read queued before the
@@ -2743,12 +2779,25 @@ export class GlobalRecording {
     this.dropTrees();
   }
 
-  /** Closes a secure interval and emits the one checkpoint it becomes. */
+  /** Closes a secure interval: emit its safe click, or the checkpoint it becomes. */
   private closeSecure() {
     this.secureOpen = false;
     this.endBursts();
     this.textAnchor = undefined;
     this.dropTrees();
+    const clicks = this.secureClicks;
+    this.secureClicks = [];
+    this.secureScope = undefined;
+    if (clicks.length) {
+      for (const click of clicks) {
+        this.push({
+          kind: 'click', scope: click.scope, target: click.target, secure: true,
+          ...(click.button === undefined ? {} : { button: click.button }),
+          ...(click.count === undefined ? {} : { count: click.count }),
+        }, click.at);
+      }
+      return;
+    }
     this.pushCheckpoint('secure_input');
   }
 

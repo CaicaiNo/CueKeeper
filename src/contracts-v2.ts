@@ -234,6 +234,9 @@ const stepBase = { id, atMs: stepAtMs };
 const clickStep = object({
   ...stepBase, kind: T.Literal('click'), scope: windowScope, focusAfter,
   target: clickTarget, count: clickCount, button: clickButton,
+  // A click recorded inside a macOS secure interval. It is the explicit
+  // cancel/confirm action that ends the interval, not a password capture.
+  secure: T.Optional(T.Boolean()),
 });
 // `text` is an explicit literal; `input` names a runtime parameter. A step has
 // exactly one of them, which the two closed variants enforce.
