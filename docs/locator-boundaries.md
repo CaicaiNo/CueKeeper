@@ -16,7 +16,7 @@
 
 | 层 | 负责什么 | 典型错误 | 归 locator 吗 | 处理方向 |
 | --- | --- | --- | --- | --- |
-| 权限 / 环境 | TCC、辅助功能、输入监控、驱动存在 | `PERMISSIONS_REQUIRED`、`DESKTOP_DEPENDENCY` | 否 | 授权、重装、修环境 |
+| 权限 / 环境 | TCC、辅助功能、驱动存在 | `PERMISSIONS_REQUIRED`、`DESKTOP_DEPENDENCY` | 否 | 授权、重装、修环境 |
 | App 身份 | 运行实例、bundle path、PID 启动标识 | `APP_NOT_FOUND`、`APP_UNVERIFIED`、`APP_PATH_INVALID`、`APP_AMBIGUOUS` | 否 | 启动/确认实例；不按 bundle id 偷换副本 |
 | 窗口状态 | 窗口是否存在、最小化、Space、标题 | `WINDOW_NOT_FOUND`、`WINDOW_CHANGED` | 部分 | 先准备窗口；标题漂移时才用窗口回退 |
 | 窗口选择 | 同标题多窗口、focused/sole 窗口 | `AMBIGUOUS_TARGET`（窗口） | 部分 | 用本步骤目标证明窗口；否则停 |

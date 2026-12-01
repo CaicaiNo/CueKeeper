@@ -4,13 +4,15 @@ HAOC-108 · 设计评审稿 · 基线 `3ada404`
 
 `cuekeeper record --global` 开启当前 macOS 登录会话的录制。用户可切换 App 和窗口，工作台按实际顺序展示操作。全局 flow 使用 `version: 2`，每步声明作用域，回放按同一顺序验证并执行。归属不明、界面不可验证或涉及敏感数据时，时间线上留下可见的缺口，运行前要求用户处理。HAOC-107 的一键窗口识别继续走 v1。
 
+> **当前实现（2026-12）。** 产品不监听键盘：helper 的 CGEvent tap 只订阅鼠标按键、拖拽、滚轮和指针移动，不需要 Input Monitoring。点击可编辑控件时自动生成 `paste` 占位步骤和输入参数，操作者随后在工作台填写文本，回放通过剪贴板一次粘贴。下文涉及 `text` / `key` 捕获、IME 合并、键盘热键、`values.json` 自动写入和输入监控的段落是旧设计的兼容说明；新录制不会产生这些事件。旧 flow 的 `type` / `key` / `paste` 仍可回放。
+
 ## 1. 捕获与作用域
 
 现有 `native/recorder.swift` 使用会话级 CGEvent tap，按目标 App 和原生窗口过滤事件。`src/record.ts` 固定读取一个窗口，并在焦点变化时切断文本与滚动合并。v2 复用这些边界和输入归一化逻辑，在原生捕获端先判定事件归属，再交给 TypeScript 生成步骤。CGEvent 提供事件时间，AX 与前台通知各自存在可见延迟。[Apple CGEvent](https://developer.apple.com/documentation/coregraphics/cgevent) · [Apple AX 通知](https://developer.apple.com/documentation/applicationservices/carbon_accessibility/notifications)
 
 | 输入 | 归属证据 | 切换规则 |
 | --- | --- | --- |
-| 键盘 | 事件时刻的前台 PID、AX focused window 和 focused element。事件提供目标 PID 时要求一致 | 只接受可证明落到对应窗口的输入。Cmd+Tab 等切换在最终 App 和窗口得到确认后形成导航步骤，候选经过的 App 无步骤 |
+| 键盘 | **不采集。** helper 不订阅键盘事件，也不申请输入监控 | 焦点变化仍由前台通知和窗口证据记录；文本由可编辑控件点击生成的 `paste` 占位表达 |
 | 点击、悬停、滚动 | 从事件点进行原生命中测试，核对 AX owner PID、窗口号、层级与上层遮挡 | 鼠标按下冻结作用域。已证明只激活窗口的点击生成导航。有证据交付给控件的点击保留为点击。无法区分时记缺口，避免回放时预聚焦改变第一次点击的含义 |
 | 点击目标身份 | 命中元素自身有名字或 identifier 就用它；否则按顺序找唯一的证据：最靠近的**可按键祖先**（带 press action 且有名字 / identifier）、覆盖该点的唯一命名后代或兄弟控件（只在 24 pt 内但不覆盖落点不算）、最近的有名字祖先；文件项额外由文件本身命名：`AXFilename`（树的等价物是名称列）优先，其次文件 URL，最后名称列里的文本；日期/大小/种类列以及拼接各列的 row 名称都不是文件身份。Finder 的窗口树在窗口成为当前作用域时预先读一次（30 s 缓存、有界、不占事件流），因为点文件 / 文件夹会在点击自己的读树开始前就导航走，只有点击前的树还留着被点的项 | 只有角色没有名字的点击不是目标：记坐标并告警 `UNTARGETED_FILE_CLICK` / `UNTARGETED_ELEMENT_CLICK`，回放前必须改成有名字的元素；多个命名候选同时成立时不猜，记坐标并报 `CLICK_AMBIGUOUS_CANDIDATES`。回放遇到无名元素目标按 `AMBIGUOUS` 拒绝，不会静默点同角色的其他元素 |
 | 拖拽 | 记录按下和抬起的 owner / window，拖拽期间绑定原窗口 | v2 先支持单窗口内拖拽。跨窗口、跨 App 拖放记 `CROSS_SCOPE_GESTURE` |
@@ -19,9 +21,9 @@ HAOC-108 · 设计评审稿 · 基线 `3ada404`
 `list-windows` 提供 `pid`、`id`、`is_focused` 等字段，按 `pid` 与 `list-apps` 的 `bundle_id` 关联。录制开始与窗口归属冲突时，查询清单并交叉核实原生观察，要求前台 App 下只有一个一致的 focused window。PID 与进程启动标识只在当前会话缓存，进程退出或身份发生变化时失效。清单是查询时刻的状态，不能倒推已经结束的事件。原生 AX 系统级命中可区分叠在普通窗口上的界面。[Apple AX 命中测试](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition) · [Apple 前台应用](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication)
 
 - Tap 回调只采集有限的事件元数据并快速返回。原生观察器为证据分配递增序号与单调时间，记录前后焦点世代、进程实例和窗口身份。队列按序提交，迟到的通知只能确认已有证据。冲突、超时、权限丢失或队列溢出都会切断合并并记缺口，禁止把后一个窗口的快照回填给前一个事件。
-- 录制路径不以「每条事件读一次窗口树」为前提。原生在每条 `text` / `key`（以及 `click`）事件上用 `kAXFocusedUIElementAttribute` 附加聚焦元素的 `role` / `name` / `bounds` / `editable` / `secure`，都是常数时间的单属性读取，不遍历树、不读控件值；secure 控件不带 label。TS 侧正常路径直接用这份证据构造 element target，`read` 调用为 0，字符到步骤的延迟只有内存操作。
+- 录制路径不以「每条事件读一次窗口树」为前提。原生在 `click` 上用 `kAXFocusedUIElementAttribute` 附加聚焦元素的 `role` / `name` / `bounds` / `editable` / `secure`，都是常数时间的单属性读取，不遍历树、不读控件值；secure 控件不带 label。新的键盘路径不存在：TS 侧收到任何遗留 `text` / `key` 事件都只记一次 `KEYBOARD_IGNORED` 并丢弃内容。可编辑点击直接生成 `paste` 占位，`read` 调用通常为 0。
 - 读树只是兜底，且按窗口 + 焦点世代缓存：只有事件没带证据、也还没有 burst / 点击锚点时才读一次（快照预算 3 秒），读到或读不到的结果都缓存给后续字符，失败不级联。驱动在预算内没走完树会回答 `complete:false`，那只是慢，不等于树不可用（改标题、跟随目录、重绘都会重建树），所以只有这种「预算用尽」会重读一次，而且只对不改变屏幕的只读读树（悬停、文本兜底）生效：重试发生在手势之后，点击/滚动/拖拽再读一次可能描述的是手势刚造成的新画面。重试只被接受，当且仅当它仍覆盖该手势的点位；两次读共用一个 4 s 截止时间（含驱动进程余量），落在 8 s 文本积压线以内。首次失败应有的缺口不会被第二次失败降级成「窗口已替换、跳过该步」。`truncated` 与 `identity_unproven` 是树本身的问题，不重试。兜底读取不阻塞事件消费：文本先缓冲，读取在后台完成后再落成 `type` 步骤；读不到聚焦可编辑控件时按 `UNTARGETED_TEXT` 丢弃这几个字符并给警告，不产生 `STALE_CAPTURE` 缺口。队列落后 helper 超过 8 秒的文本统一按 `CAPTURE_BACKLOG` 丢弃，不生成一串缺口；录制开始 500 ms 内没有窗口证据的事件按 `CAPTURE_STARTUP` 丢弃；第一个可重放步骤之前的 `CAPTURE_SCOPE_UNVERIFIED` 缺口同样按 `CAPTURE_STARTUP` 丢弃（它没有可落脚的窗口，任何回放都无法执行），`CROSS_SCOPE_GESTURE`、`CAPTURE_GAP` 与读树失败等证据缺口仍然保留。指针手势（滚动 / 悬停 / 拖拽）仍按 `--window-id` 读快照并核对 owner，读取失败时按缺口处理。
-- 事件 tap 必须与主 run loop 解耦：tap 的 run loop source 装在独立线程上，listen-only 回调只复制事件、投递给主线程，然后立即返回，所以主线程做焦点探测、AppKit 或指示器时不会让系统把 tap 当成超时禁用。主线程处理事件的 AX 工作仍有总预算：指针类（pointer / hover / scroll）120 ms，键盘类 300 ms，每次读取（单属性、hit test、action 列表、enhanced-interface 两次写）拿「剩余时间」作为自己的消息超时，预算用尽后不再发起新读取，目标应用忙时证据退回 Quartz 已证明的窗口层。主线程的焦点探测另有 150 ms 总预算，避免十几次单属性读取累加成接近一秒的阻塞。输出行先入队、由后台串行队列写 stdout，读端落后只拖慢写队列，不会把 `write` 堵在事件处理里。主线程处理超过 250 ms 会以 `TAP_SLOW_CALLBACK` 报一次（前 3 次），带上当时在处理什么（hover / pointer / scroll / key）。系统真的禁用 tap 时，tap 线程先立即重新启用，再把「原因、上一次处理耗时、在处理什么、本会话第几次」投递给主线程写进 `TAP_INTERRUPTED` 警告；聚焦控件读不出来时字符一律不输出（无法证明不是安全输入），整段只报一次 `STALE_CAPTURE`（`detail: text_unverifiable`）；`STALE_CAPTURE`（`detail: tap_interrupted`）仍然保留，因为重新启用只能证明之后可观测，不能证明禁用区间没丢输入。会话定时器保留同一条恢复路径，防止通知没送到时 tap 一直停着。热键 filter 仍是主 run loop 上的 active tap；它被系统禁用时只重新启用并记 `HOTKEY_TAP_RECOVERED`，端口消失时记一次 `HOTKEY_TAP_UNAVAILABLE` 但**不结束录制**——快捷键是便利，不能因为主线程忙就丢掉已采集的流程。hover 和 scroll 是只读事件，不再为每个样本做完整焦点探测，使用会话定时器和激活通知维护的前台状态；否则鼠标移动会持续占用主线程，把后到的键盘事件拖成 `STALE_CAPTURE`（`detail: event_lag`）。
+- 事件 tap 必须与主 run loop 解耦：tap 的 run loop source 装在独立线程上，listen-only 回调只复制事件、投递给主线程，然后立即返回，所以主线程做焦点探测、AppKit 或指示器时不会让系统把 tap 当成超时禁用。主线程处理指针事件的 AX 工作受 120 ms 总预算约束，每次读取（单属性、hit test、action 列表、enhanced-interface 两次写）拿「剩余时间」作为自己的消息超时，预算用尽后不再发起新读取，目标应用忙时证据退回 Quartz 已证明的窗口层。主线程的焦点探测另有 150 ms 总预算。输出行先入队、由后台串行队列写 stdout，读端落后只拖慢写队列，不会把 `write` 堵在事件处理里。主线程处理超过 250 ms 会以 `TAP_SLOW_CALLBACK` 报一次（前 3 次），带上当时在处理什么（hover / pointer / scroll）。系统真的禁用 tap 时，tap 线程先立即重新启用，再把「原因、上一次处理耗时、在处理什么、本会话第几次」投递给主线程写进 `TAP_INTERRUPTED` 警告；`STALE_CAPTURE`（`detail: tap_interrupted`）仍然保留，因为重新启用只能证明之后可观测，不能证明禁用区间没丢输入。会话定时器保留同一条恢复路径，防止通知没送到时 tap 一直停着。**没有键盘 filter、热键 tap 或文字事件**；HUD 的暂停/继续和停止按钮直接驱动会话。hover 和 scroll 是只读事件，使用会话定时器和激活通知维护的前台状态。
 - **同一个窗口的树只读一次**：缓存键是 `app + pid + processInstance + windowNumber`，并记下读取时的窗口标题与窗口根 `bounds`。后续点击、悬停、拖拽、滚动与文本兜底都用这棵树补全 `path/index`，不再读树。失效条件是标题变化、事件点落在缓存 `bounds` 之外（窗口缩小或移动）、缓存 `hitTest` 为空、以及缓存超过 30 s TTL；命中任一条就重读一次并替换缓存。缓存按窗口分别保存，最多 8 个窗口（LRU 淘汰），secure 区间开始与结束时清空；切换焦点本身不让其他窗口的缓存失效。滚动用缓存里的「滚动前」树给自己的步骤命名，用完立刻丢弃，不留给后续事件。点击若把焦点移到缓存树没显示为聚焦的可编辑控件上，这棵树也立即丢弃，避免后续文本兜底沿用旧焦点。
 - 坐标不是主路径：点击目标优先用 helper 的即时命中证据（`role` / `name` / `identifier` / 屏幕 `bounds`）。点击事件附带点击瞬间、属于同一 owner 的 `hit`；当窗口/页面切换让该击暂时是 `decision: gap` 时，TS 端暂存这击，后续输入证明点击已发生时仍按 `hit` 记元素步骤（`CLICK_NAMED_FROM_NATIVE_HIT`）。`hit` 的 bounds 必须覆盖点击点，角色不能是窗口/页面容器，名称与 identifier 至少有一个；只由后续 focus 证明是纯激活时仍只输出导航。hover / scroll 不读取也不携带 `hit`。已经读到的树只用来补全 `path/index`，绝不为了补全再读一次树；文本目标优先用 helper 的聚焦元素证据。只有当任何元素证据都没有时点击才落到 `point`——包括只命中窗口根的空白点击——并且必须带明确警告（`UNTARGETED_ELEMENT_CLICK` / `UNTARGETED_FILE_CLICK` / `NATIVE_POINT_FALLBACK`）。坐标步在工作台时间线上标成「坐标回放 · 需确认」，dry-run 以 `UNSAFE_POINT` 拒绝，必须先改成元素目标才能通过。
 - 录制侧先尽量录准，再谈事后确认。两处补强：
@@ -202,9 +204,9 @@ any failure/cancel → Stop → Release
 
 ## 6. 隐私与运行边界
 
-- `--global` 每次显式开启。首次显示采集范围、数据保存位置、暂停/停止热键、排除应用和敏感输入规则，并在用户确认前保持 tap 停用。持续显示录制状态，暂停立即切断事件管线并清空待合并内容。全局录制默认上限 10 分钟，可显式延长到 60 分钟。下载等无输入时段计入总上限，空闲时不提前关闭会话。会话结束即卸载观察器，文件仅当前用户可访问，默认留在本地。
-- 在解析字符、读取 AX value、创建快照或处理剪贴板之前检查系统 secure input、敏感控件、权限面板及排除规则。敏感或身份不明时拒绝录制内容，丢弃有疑问的待处理 burst，写人工检查点或无内容缺口。回放也拒绝对 secure 控件自动输入或截图，且交接过程无内容日志或临时文件。
-- 全局录制把文本输入建模为定位器和参数名；非安全的普通字段，其原文只写进 flow 同目录的 `<flow>.values.json`（`0600`），用于回放预填，不进 flow、修订、报告、日志、上传包，也不导出到任何交换格式。剪贴板 payload 与 AX value 仍不采集。`record --global --no-input-values` 完全不写该文件；工作台可逐项清除，或在弹窗里勾选「把这次填写的值存为默认」才写入。复制场景由回放时的可信测试数据提供真实内容。全局录制的自动文字采集假定不足以判断普通字段里的 Token 或私聊，因此文档要求不要把密码录进普通输入框；密码与令牌继续走 `SECURE_INPUT` 与人工检查点，不产生 `type` 步骤，也就不会落值。
+- `--global` 每次显式开启。首次显示采集范围、数据保存位置、排除应用和敏感输入规则，并在用户确认前保持 tap 停用。HUD 的暂停/继续和停止按钮是唯一内建控制；产品不注册键盘热键。持续显示录制状态，暂停立即切断事件管线并清空待合并内容。全局录制默认上限 10 分钟，可显式延长到 60 分钟。下载等无输入时段计入总上限，空闲时不提前关闭会话。会话结束即卸载观察器，文件仅当前用户可访问，默认留在本地。
+- 在读取 AX value、创建快照或写入剪贴板之前检查系统 secure input、敏感控件、权限面板及排除规则。键盘事件根本不进入 helper，因此不存在可被读取的按键内容。敏感或身份不明时写人工检查点或无内容缺口。回放也拒绝对 secure 控件自动输入或截图，且交接过程无内容日志或临时文件。
+- 全局录制把文本输入建模为定位器和参数名：点击可编辑控件只记录一个 `paste` 占位，内容由操作者在工作台或 `--inputs` 提供。录制本身不读取键盘、剪贴板或 AX value，因此不会产生 `<flow>.values.json`。旧 flow 的 `type` 值 sidecar 仍可读取和回放；`--no-input-values` 只影响旧路径。密码与令牌继续走 `SECURE_INPUT` 与人工检查点，不产生 `type` 或 `paste` 步骤。
 - 只有明确批准的测试范围可保存原始窗口标题或 AX label，默认优先用结构/稳定标识。隐私数据包含动态标题、通知和菜单项。无法安全产生可重定位信息时记 `PRIVACY_REDACTED`。过滤在调试日志、缓存文件、错误报告、归档与截图写盘之前生效。未经批准的 App 留下缺口，用户可在录制前指定测试范围。
 - 支持边界为同一交互 macOS 登录会话里的普通可访问 App。系统授权只承诺在可验证的检查点让操作者接手。锁屏、跨用户/Fast User Switching、远程桌面内层、IME 候选框逐帧、Mission Control/Space 动画、跨 App 拖放、不可访问控件及未知第三方 surface 均超出承诺。
 
@@ -229,9 +231,9 @@ any failure/cancel → Stop → Release
 
 ### 实机验收计划
 
-仅在后续实现任务取得本 issue 明确同意和时间窗后执行。验证前列明 Accessibility、Input Monitoring 和可选截图路径的 Screen Recording 权限提示，按待授予类别报告预计弹框数及占用时间。同一轮只编译并签名一次。操作者手动授权，验证结束即停止所有本轮进程。
+仅在后续实现任务取得本 issue 明确同意和时间窗后执行。验证前列明 Accessibility 和可选截图路径的 Screen Recording 权限提示，按待授予类别报告预计弹框数及占用时间。同一轮只编译并签名一次。操作者手动授权，验证结束即停止所有本轮进程。**不需要 Input Monitoring。**
 
-- P2 用两个测试 App 和三个预置窗口，录制切换、Unicode 输入、一次复制粘贴及负断言。回放后核对各窗口内容与顺序，再人工切走一次，确认未把输入送往新的前台。
+- P2 用两个测试 App 和三个预置窗口，录制切换、可编辑控件点击生成的 `paste` 占位及负断言。在工作台填写 Unicode 文本后回放，核对各窗口内容与顺序，再人工切走一次，确认未把输入送往新的前台。
 - P3 在完成录制后移动 Dock 或重排图标，核对 bundle ID；切换菜单 owner/系统语言时验证匹配或精确阻塞。验证 Spotlight 应用结果和系统授权弹窗拒绝，记录 OS、驱动版本和第一个失败步骤。
 
 ### 用户回归用例：下载、安装、登录、验证、卸载

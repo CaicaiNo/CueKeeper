@@ -164,7 +164,7 @@ console.log(JSON.stringify({ version: '2.6', command, ok: true, data }));
   const indicator = flags.includes('--no-indicator') ? false : {
     window: 4321, display: 1, level: 25, bounds: [0, 0, 1470, 956],
   };
-  const messages = ready ? [{ kind: 'ready', indicator, hotkeysFiltered: true }, ...events] : events;
+  const messages = ready ? [{ kind: 'ready', indicator, keyboardCaptured: false }, ...events] : events;
   writeFileSync(join(dist, 'cuekeeper-capture'), `#!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -495,7 +495,7 @@ test('record CLI traces mouse events before readiness and maps accepted clicks t
   { skip: process.platform !== 'darwin' }, t => {
     const { code, response, recorded, stderr } = recordFixture(t, [
       { kind: 'click_trace', stage: 'native', event: 'down', id: '100:1', decision: 'filtered', reason: 'before_ready' },
-      { kind: 'ready', indicator: false, hotkeysFiltered: true },
+      { kind: 'ready', indicator: false, keyboardCaptured: false },
       { kind: 'click_trace', stage: 'native', event: 'down', id: '200:2', decision: 'observed', scope: 'activation',
         reason: 'awaiting_release', eventNumber: 2, clickState: 1, suppressed: false },
       { kind: 'click_trace', stage: 'native', event: 'up', id: '250:2', downId: '200:2', decision: 'accepted' },
@@ -583,7 +583,7 @@ test('record CLI rejects helper input with an unsupported click count or mouse b
 test('record CLI rejects a helper that announces ready without indicator verification',
   { skip: process.platform !== 'darwin' }, t => {
     const { code, response, recorded, stderr } = recordFixture(t, [
-      { kind: 'ready', hotkeysFiltered: true }, captureClick,
+      { kind: 'ready', keyboardCaptured: false }, captureClick,
     ], { ready: false });
     assert.equal(code, 2);
     assert.equal(response.error.code, 'INDICATOR_UNCONFIRMED');
@@ -591,33 +591,32 @@ test('record CLI rejects a helper that announces ready without indicator verific
     assert.equal(stderr, '');
   });
 
-test('record CLI rejects readiness from a helper missing hotkey filtering',
+test('record CLI rejects readiness from a helper that did not confirm keyboard is ignored',
   { skip: process.platform !== 'darwin' }, t => {
     const { code, response, recorded, stderr } = recordFixture(t, [
       { kind: 'ready', indicator: { window: 4321, display: 1, level: 25, bounds: [0, 0, 1470, 956] } },
       captureClick,
     ], { ready: false });
     assert.equal(code, 2);
-    assert.equal(response.error.code, 'HOTKEY_FILTER_UNCONFIRMED');
+    assert.equal(response.error.code, 'KEYBOARD_CAPTURE_UNCONFIRMED');
     assert.equal(recorded, undefined);
     assert.equal(stderr, '');
   });
 
-test('record CLI saves buffered text and reports partial capture after input permission loss',
+test('record CLI saves captured actions and reports partial capture after accessibility loss',
   { skip: process.platform !== 'darwin' }, t => {
     const { code, response, recorded, stderr } = recordFixture(t, [
-      captureClick, { kind: 'text', chars: 'Already captured' },
-      { kind: 'error', code: 'INPUT_MONITORING_LOST' },
+      captureClick, captureClick,
+      { kind: 'error', code: 'ACCESSIBILITY_LOST' },
     ], { captureExit: 1, flags: ['--no-indicator', '--sound'] });
     assert.match(stderr, /^Recording for up to 1 seconds/);
     assert.doesNotMatch(stderr, /INDICATOR_READY/);
     assert.equal(code, 1);
     assert.equal(response.ok, false);
-    assert.equal(response.error.code, 'INPUT_MONITORING_LOST');
+    assert.equal(response.error.code, 'ACCESSIBILITY_LOST');
     assert.equal(response.data.partial, true);
     assert.equal(response.data.flowId, recorded.id);
-    assert.deepEqual(recorded.steps.map(step => step.kind), ['click', 'type']);
-    assert.equal(recorded.steps[1].text, 'Already captured');
+    assert.deepEqual(recorded.steps.map(step => step.kind), ['click', 'click']);
   });
 
 test('record CLI flags skipped input and still writes actions received afterward',

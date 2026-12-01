@@ -391,7 +391,7 @@ Document `hit` as click-time, bounded evidence independent of `decision`; state 
 Run:
 
 ```bash
-npm test && npm run build && sh scripts/test-recording-pointer.sh && sh scripts/test-recording-hotkeys.sh
+npm test && npm run build && sh scripts/test-recording-pointer.sh
 ```
 
 Expected: all commands exit 0. Record actual results; do not claim a real-recording pass yet.

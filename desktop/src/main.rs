@@ -139,7 +139,6 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     let request = MenuItemBuilder::with_id("request_permissions", "请求录制权限").build(app)?;
     let accessibility =
         MenuItemBuilder::with_id("open_accessibility", "打开辅助功能设置").build(app)?;
-    let input = MenuItemBuilder::with_id("open_input_monitoring", "打开输入监控设置").build(app)?;
     let show_capture =
         MenuItemBuilder::with_id("show_capture", "在 Finder 中显示 CueKeeper").build(app)?;
     let guide = MenuItemBuilder::with_id("open_guide", "使用引导").build(app)?;
@@ -153,7 +152,6 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .item(&request)
         .item(&show_capture)
         .item(&accessibility)
-        .item(&input)
         .separator()
         .services_with_text("服务")
         .separator()
@@ -200,7 +198,6 @@ fn menu_event(app: &tauri::AppHandle, id: &str) {
         "request_permissions" => request_recorder(app),
         "show_capture" => reveal_app(app),
         "open_accessibility" => permissions::open_pane("accessibility"),
-        "open_input_monitoring" => permissions::open_pane("input-monitoring"),
         "open_guide" => eval(app, "document.getElementById('guide-button')?.click()"),
         "reload" => eval(app, "location.reload()"),
         "open_logs" => {

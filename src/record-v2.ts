@@ -198,6 +198,12 @@ export interface GlobalRecordingOptions {
    * because a click can change or replace the window before its own read runs.
    */
   windowPollMs?: number;
+  /**
+   * Keyboard capture is off: a click on an editable control records a paste
+   * placeholder (input parameter only), so the operator supplies the text and
+   * replay uses the clipboard. Direct tests default to false.
+   */
+  pasteOnEditableClick?: boolean;
   /** Runs one pre-click poll; tests inject a queue so the read is deterministic. */
   schedulePoll?: (task: () => Promise<void>) => void;
 }
@@ -531,6 +537,8 @@ export class GlobalRecording {
   private secureEpoch = 0;
   private systemDialogVisible = false;
   private securityAgentWarned = false;
+  /** A legacy helper sent keyboard events; keep only the first warning. */
+  private keyboardIgnoredWarned = false;
   /**
    * The text of every `type` step, keyed by parameter name. It never enters the
    * flow: `finish()` returns it separately so the CLI can write the sidecar. A
@@ -645,6 +653,7 @@ export class GlobalRecording {
   private snapshotBudgetMs: number;
   private scheduleSettle: (task: () => Promise<void>) => void;
   private windowPollMs: number;
+  private pasteOnEditableClick: boolean;
   private schedulePoll: (task: () => Promise<void>) => void;
   private windowPoll?: { id: string; binding: WindowBinding; epoch: number; running: boolean; stopped: boolean };
   private ended = false;
@@ -677,6 +686,7 @@ export class GlobalRecording {
       timer.unref?.();
     });
     this.windowPollMs = options.windowPollMs ?? 0;
+    this.pasteOnEditableClick = options.pasteOnEditableClick ?? false;
     this.schedulePoll = options.schedulePoll ?? ((task) => {
       const timer = setTimeout(() => { void task(); }, this.windowPollMs);
       timer.unref?.();
@@ -865,9 +875,25 @@ export class GlobalRecording {
         if (this.secureOpen && event.kind === 'click') this.recordSecureClick(event);
         this.openSecure(event);
       }
+      // A secure keyboard event is content even though its characters are not
+      // read: replay still needs the operator at the prompt. Mark it after the
+      // interval opens, and before it closes, so a later cancel/close click
+      // does not erase it.
+      if (event.kind === 'text' || event.kind === 'key') this.secureNeedsCheckpoint = true;
       return;
     }
     if (this.secureOpen) this.closeSecure();
+    // Keyboard capture is off for real recordings. A stale helper that still
+    // emits characters must not put their content into a flow; the editable
+    // click already created the paste placeholder that stands in for them.
+    if (this.pasteOnEditableClick && (event.kind === 'text' || event.kind === 'key')) {
+      if (!this.keyboardIgnoredWarned) {
+        this.keyboardIgnoredWarned = true;
+        this.warn('KEYBOARD_IGNORED',
+          'Keyboard events are not recorded; a text field click creates an input parameter instead');
+      }
+      return;
+    }
     switch (event.kind) {
       case 'focus':
         this.onFocus(event);
@@ -1490,6 +1516,16 @@ export class GlobalRecording {
     // The step limit drops a click without throwing; reporting success here
     // would let the caller believe the press survived.
     if (this.steps.length === before) return false;
+    if (this.pasteOnEditableClick && button === 'left' &&
+        target.kind === 'element' && editableRole(target.role)) {
+      // Keyboard capture is off. This click focuses an editable control; let
+      // the operator supply the text and replay it as one clipboard paste.
+      const input = this.nextInputName();
+      this.inputs.add(input);
+      const pasteBefore = this.steps.length;
+      this.push({ kind: 'paste', scope, target, source: { kind: 'input', input } }, event.t);
+      if (this.steps.length === pasteBefore) this.inputs.delete(input);
+    }
     if (finder && target.kind === 'point' && button === 'left' && count === 1) {
       // The settle read that follows may see the folder the click opened. Keep
       // this step addressable by its destination title if it does.
@@ -3902,7 +3938,7 @@ export async function recordGlobal(
         commandTimeoutMs: budget + snapshotCommandMarginMs,
       });
     },
-    { exclude, windowPollMs },
+    { exclude, windowPollMs, pasteOnEditableClick: true },
   );
   // Every Electron app/window is classified once, when the recording first
   // reaches it. A disabled editor stops the session before its first step is
@@ -3976,9 +4012,10 @@ export async function recordGlobal(
         throw new Fault(code, `Capture helper stopped: ${code}${detail}`, dependency);
       }
       if (data.kind === 'ready' && !ready) {
-        if (data.global !== true || data.hotkeysFiltered !== true) {
+        if (data.global !== true || data.keyboardCaptured !== false) {
           throw new Fault('CAPTURE_PROTOCOL',
-            'Capture helper did not confirm global mode. Rebuild it with npm run build:recorder', true);
+            'Capture helper did not confirm global mode without keyboard capture. ' +
+            'Rebuild it with npm run build:recorder', true);
         }
         if (options.indicator && !indicatorConfirmed(data.indicator)) {
           throw new Fault('INDICATOR_UNCONFIRMED',
@@ -3994,8 +4031,8 @@ export async function recordGlobal(
         options.onReady?.(readyAt);
         await startWatcher();
         process.stderr.write(
-          `Recording globally for up to ${options.seconds} seconds. Ctrl+Option+P pauses or resumes. ` +
-          'Ctrl+Option+X stops and saves.\n');
+          `Recording globally for up to ${options.seconds} seconds. Keyboard input is not read; ` +
+          'clicking a text field adds an input parameter. Stop from the workbench or the indicator.\n');
         continue;
       }
       if (!ready) throw new Fault('CAPTURE_PROTOCOL', 'Input arrived before the helper was ready');

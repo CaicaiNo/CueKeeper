@@ -116,21 +116,6 @@ struct RecordingPointerTests {
         precondition(guardRail.readTimeout(now: ms(5_120)) == nil)
         _ = guardRail.end(now: ms(5_120))
 
-        // A valid but disabled hotkey filter is re-enabled; only a lost port is
-        // unavailable. The recording must not stop just because the shortcuts
-        // were disabled with the main run loop busy.
-        precondition(HotkeyTapHealth.verdict(valid: true, enabled: true) == .healthy)
-        precondition(HotkeyTapHealth.verdict(valid: true, enabled: false) == .reenable)
-        precondition(HotkeyTapHealth.verdict(valid: false, enabled: false) == .unavailable)
-
-        // A run of unclassifiable presses reports one gap, not one per press.
-        var unverifiable = UnverifiableText()
-        precondition(unverifiable.dropped())
-        precondition(!unverifiable.dropped())
-        precondition(!unverifiable.dropped())
-        precondition(unverifiable.isOpen)
-        unverifiable.verified()
-        precondition(unverifiable.dropped())
         return 19
     }
 
@@ -383,7 +368,6 @@ struct RecordingPointerTests {
                                                     targetMatches: finderTarget.matches(ownerPID: finderPID),
                                                     isFocused: true, axOwnerMatches: true)
         let start: UInt64 = 10_000_000_000
-        var lag = GlobalCaptureLag()
         func click(_ pointer: inout RecordingPointer, at ms: UInt64, seen: Int, number: Int64 = 1,
                    count: Int64 = 1, button: Int64 = 0, evidence: GlobalPointerEvidence) -> [String: Any] {
             let point = CGPoint(x: 135, y: 165)
@@ -391,9 +375,6 @@ struct RecordingPointerTests {
                                      eventNumber: number, clickState: count)
             let up = PointerSample(timestamp: down.timestamp + 10_000_000, location: point,
                                    eventNumber: number, clickState: count)
-            let observedAt = start + UInt64(seen) * 1_000_000
-            precondition(!lag.shouldReport(isKeyDown: false, timestamp: down.timestamp, now: observedAt))
-            precondition(!lag.shouldReport(isKeyDown: false, timestamp: up.timestamp, now: observedAt))
             precondition(pointer.press(down, button: button) == .awaitingRelease)
             let (reason, click, _) = pointer.release(up)
             guard reason == .accepted, let click, let t = click.elapsedMilliseconds(since: start) else {
@@ -552,8 +533,6 @@ struct RecordingPointerTests {
         let boundedName = (wideNameEvidence.fields(forClick: true)["hit"] as? [String: Any])?["name"] as? String
         precondition(boundedName != nil && boundedName!.utf16.count <= 256)
 
-        precondition(lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_000_000_000))
-        precondition(!lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_100_000_000))
         return 14
     }
 

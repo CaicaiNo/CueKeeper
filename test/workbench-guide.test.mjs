@@ -77,7 +77,6 @@ test('the workbench serves the guide module and opens the requested settings pan
     ok: false,
     blocking: [
       { id: 'accessibility', label: 'accessibility', status: 'fail', detail: 'not granted for the recorder' },
-      { id: 'input-monitoring', label: 'input monitoring', status: 'fail', detail: 'not granted for the recorder' },
     ],
     nextSteps: ['Open System Settings and enable cuekeeper-capture.'],
     recorderPath,
@@ -101,15 +100,14 @@ test('the workbench serves the guide module and opens the requested settings pan
   assert.match(dialog.textContent, /回放报告/);
   assert.match(dialog.textContent, /需要授权/);
   assert.match(dialog.textContent, /辅助功能/);
-  assert.match(dialog.textContent, /输入监控/);
   assert.match(dialog.textContent, /读取应用窗口和控件/);
-  assert.match(dialog.textContent, /录制键盘和鼠标/);
+  assert.doesNotMatch(dialog.textContent, /输入监控|键盘/);
   assert.doesNotMatch(dialog.textContent, /accessibility|input monitoring/i,
     'the guide uses product words, not raw TCC service names');
   assert.match(dialog.textContent, /CueKeeper\.app/);
   assert.equal(dialog.querySelector('.guide-recorder').querySelector('code').getAttribute('title'), appPath,
     'the recorder row points at the app that owns the grant');
-  assert.match(dialog.textContent, /输入监控通常还要手动添加/);
+  assert.match(dialog.textContent, /只需辅助功能/);
   assert.equal(buttonByText(dialog, '开始录制').disabled, true,
     'the guide does not offer recording while health is blocked');
 
@@ -117,13 +115,6 @@ test('the workbench serves the guide module and opens the requested settings pan
   await sleep(300);
   assert.deepEqual(revealCalls, [true], 'Finder locates CueKeeper before Settings opens');
   assert.deepEqual(settingsCalls, ['accessibility'], 'the guide opens the accessibility pane');
-  const settingsButtons = dialog.querySelectorAll('button')
-    .filter(candidate => candidate.textContent.trim() === '打开设置');
-  settingsButtons[1].click();
-  await sleep(350);
-  assert.deepEqual(revealCalls, [true, true], 'Finder is shown before each settings pane');
-  assert.deepEqual(settingsCalls, ['accessibility', 'input-monitoring'],
-    'the second settings action opens Input Monitoring');
 
   buttonByText(dialog, '复制完整路径').click();
   await sleep(50);
@@ -131,7 +122,7 @@ test('the workbench serves the guide module and opens the requested settings pan
 
   buttonByText(dialog, '在 Finder 中显示 CueKeeper').click();
   await sleep(50);
-  assert.deepEqual(revealCalls, [true, true, true], 'the guide can reveal CueKeeper on demand');
+  assert.deepEqual(revealCalls, [true, true], 'the guide can reveal CueKeeper on demand');
 
   buttonByText(dialog, '请求权限').click();
   await sleep(50);
@@ -149,7 +140,6 @@ test('the guide names CueKeeper as the authorization target in app mode', async 
     ok: false,
     blocking: [
       { id: 'accessibility', label: 'accessibility', status: 'fail', detail: 'not granted for the recorder' },
-      { id: 'input-monitoring', label: 'input monitoring', status: 'fail', detail: 'not granted for the recorder' },
     ],
     nextSteps: ['Open System Settings and enable CueKeeper.'],
     appPath,

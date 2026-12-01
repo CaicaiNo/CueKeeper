@@ -83,7 +83,7 @@ run-directory/
 | `assertion` | 断言未通过 | `expected` / `actual`、截图基线；业务状态是否被上一轮污染 |
 | `locator` | 定位不到 | 窗口标题是否变了、控件是否改名；`WINDOW_NOT_FOUND` 多为应用没开或标题不符 |
 | `focus` | 焦点被抢 | 是否有别的应用抢了前台；`FOCUS_INTERRUPTED` 表示运行期间被人切走 |
-| `permission` | 权限不足 | 辅助功能 / 输入监控 / 安全输入状态；权限变更后重新跑一轮 |
+| `permission` | 权限不足 | 辅助功能 / 安全输入状态；权限变更后重新跑一轮 |
 | `timeout` | 超时 | 应用启动慢、等待条件不成立；看步骤的 `timeoutMs` |
 | `identity` | 应用身份异常 | 同一 bundle 多份副本、路径被替换或升级 |
 | `driver` | 驱动失败 | 桌面驱动版本、进程是否崩溃；看 `message` 原文 |

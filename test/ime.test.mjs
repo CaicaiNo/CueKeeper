@@ -988,7 +988,7 @@ if (process.argv[2] === '--permissions') {
 }
 const seen = Date.now();
 const events = [
-  { kind: 'ready', indicator: false, hotkeysFiltered: true },
+  { kind: 'ready', indicator: false, keyboardCaptured: false },
   { kind: 'click', point: [135, 165] },
   { kind: 'text', chars: 'cu’e' },
 ];

@@ -10,8 +10,8 @@ export interface ReplayIndicator {
 
 /**
  * The blue replay overlay. It is the same capture binary the recorder uses, so
- * it inherits the existing Accessibility and Input Monitoring grants; the
- * binary runs a tiny mode that draws the edge glow and listens for ⌃⌥X.
+ * it inherits the existing Accessibility grant; the binary runs a tiny mode
+ * that draws the edge glow and ends the run from its clickable stop button.
  */
 export function startReplayIndicator(options: {
   onCancel: () => void;

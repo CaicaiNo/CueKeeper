@@ -112,28 +112,15 @@ struct TapGuard {
     }
 }
 
-/// The hotkey filter is a second, active event tap on the main run loop. A busy
-/// main thread can get it disabled; that must not turn a live recording into a
-/// partial flow. A valid port is re-enabled, an invalid one is reported once.
-enum HotkeyTapVerdict: Equatable {
-    case healthy, reenable, unavailable
-}
-
-struct HotkeyTapHealth {
-    static func verdict(valid: Bool, enabled: Bool) -> HotkeyTapVerdict {
-        guard valid else { return .unavailable }
-        return enabled ? .healthy : .reenable
-    }
-}
 
 /// What the focused control's accessibility read proved about content safety.
 ///
 /// There are three outcomes, not two. A control that was read and is not
-/// protected may receive text; a control that names a protected input opens a
+/// protected may be clicked; a control that names a protected input opens a
 /// manual checkpoint with no content; and a control whose role could not be read
-/// is *unknown*. Unknown is not "safe": a secure field whose read timed out looks
-/// exactly like an ordinary control, so content that cannot be proven
-/// non-secure must not leave the helper at all.
+/// is *unknown*. Unknown is not "safe": a secure field whose read timed out
+/// looks exactly like an ordinary control, so a click on it becomes a checkpoint
+/// rather than a blind point.
 struct FocusVerdict: Equatable {
     enum Text: Equatable {
         /// Content may be recorded as a normal text step.
@@ -170,42 +157,7 @@ struct FocusVerdict: Equatable {
 /// A run of keystrokes whose control could not be classified, folded into one
 /// gap instead of one per key. The run — not the individual press — is the
 /// interval whose input the recording could not describe.
-struct UnverifiableText {
-    private var open = false
 
-    /// Whether this dropped press needs the gap. Only the first does.
-    mutating func dropped() -> Bool {
-        guard !open else { return false }
-        open = true
-        return true
-    }
-
-    /// The next press was classified, so the run ended.
-    mutating func verified() {
-        open = false
-    }
-
-    var isOpen: Bool { open }
-}
-
-struct GlobalCaptureLag {
-    private var lastGapAt: UInt64 = 0
-    private var firstEventAt: UInt64 = 0
-
-    mutating func shouldReport(isKeyDown: Bool, timestamp: UInt64, now: UInt64) -> Bool {
-        if firstEventAt == 0 { firstEventAt = now }
-        // Installing the tap replays whatever the system queued meanwhile. Those
-        // events carry old timestamps but nothing was lost, so the first second
-        // of the session is exempt from the late-key rule.
-        guard now > firstEventAt + 1_000_000_000 else { return false }
-        // A late key depends on live focus. Pointer actions carry their own
-        // location and scope evidence, and interruptions are reported separately.
-        guard isKeyDown, timestamp > 0, now > timestamp, now - timestamp > 500_000_000,
-              now > lastGapAt, now - lastGapAt > 2_000_000_000 else { return false }
-        lastGapAt = now
-        return true
-    }
-}
 
 /// Quartz can name the window that received a queued press. If that field is
 /// absent, a live hit is usable only if focus has not advanced past the press.

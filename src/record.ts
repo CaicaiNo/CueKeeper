@@ -648,9 +648,10 @@ export async function record(
         throw new Fault(code, `Capture helper stopped: ${code}${detail}`, dependency);
       }
       if (data.kind === 'ready' && !ready) {
-        if (data.hotkeysFiltered !== true) {
-          throw new Fault('HOTKEY_FILTER_UNCONFIRMED',
-            'Capture helper did not confirm hotkey filtering. Rebuild it with npm run build:recorder', true);
+        if (data.keyboardCaptured !== false) {
+          throw new Fault('KEYBOARD_CAPTURE_UNCONFIRMED',
+            'Capture helper did not confirm that the keyboard is ignored. ' +
+            'Rebuild it with npm run build:recorder', true);
         }
         if (bound) {
           // The helper confirms the same PID and canonical path before the
@@ -666,7 +667,8 @@ export async function record(
         ready = true;
         clearTimeout(startupTimeout);
         sessionTimeout = setTimeout(() => child.kill('SIGKILL'), (seconds + 5) * 1000);
-        process.stderr.write(`Recording for up to ${seconds} seconds. Ctrl+Option+P pauses or resumes. Ctrl+Option+X stops and saves.\n`);
+        process.stderr.write(`Recording for up to ${seconds} seconds. Keyboard input is not read; ` +
+          'this legacy window capture records pointer actions only. Stop from the indicator.\n');
         continue;
       }
       if (!ready) throw new Fault('CAPTURE_PROTOCOL', 'Input arrived before the helper was ready');

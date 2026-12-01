@@ -55,7 +55,7 @@ test('doctor is ready when the unified recorder and workbench files are present'
   const statuses = Object.fromEntries(response.data.checks.map(check => [check.id, check.status]));
   assert.deepEqual(statuses, {
     platform: 'pass', runtime: 'pass', install: 'pass',
-    recorder: 'pass', driver: 'pass', accessibility: 'pass', 'input-monitoring': 'pass',
+    recorder: 'pass', driver: 'pass', accessibility: 'pass',
   });
   assert.deepEqual(response.data.nextSteps, []);
 });
@@ -83,11 +83,11 @@ test('doctor reports a missing recorder without guessing about permissions', () 
   const statuses = Object.fromEntries(response.data.checks.map(check => [check.id, check.status]));
   assert.equal(statuses.recorder, 'fail');
   assert.equal(statuses.accessibility, 'skip');
-  assert.equal(statuses['input-monitoring'], 'skip');
+  assert.equal(statuses['input-monitoring'], undefined);
   assert.ok(response.data.nextSteps.some(step => step.includes('npm run build:recorder')));
 });
 
-test('doctor points at both System Settings panes when permissions are not granted', t => {
+test('doctor points at the Accessibility pane when permission is not granted', t => {
   const root = fixture(t, {
     'cuekeeper-capture': recorderScript(false, false),
   });
@@ -97,10 +97,10 @@ test('doctor points at both System Settings panes when permissions are not grant
   assert.equal(code, 1);
   const statuses = Object.fromEntries(response.data.checks.map(check => [check.id, check.status]));
   assert.equal(statuses.accessibility, 'fail');
-  assert.equal(statuses['input-monitoring'], 'fail');
+  assert.equal(statuses['input-monitoring'], undefined);
   const steps = response.data.nextSteps.join('\n');
   assert.match(steps, /Privacy_Accessibility/);
-  assert.match(steps, /Privacy_ListenEvent/);
+  assert.doesNotMatch(steps, /Privacy_ListenEvent/);
 });
 
 test('doctor flags an incomplete install and an old Node runtime', async t => {

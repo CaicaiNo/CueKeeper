@@ -182,8 +182,8 @@ process.exit(1);
   const captureLog = join(dir, 'capture-args.log');
   writeFileSync(captureLog, '');
   const ready = mode === 'global'
-    ? { kind: 'ready', global: true, hotkeysFiltered: true, indicator: false }
-    : { kind: 'ready', hotkeysFiltered: true, indicator: false };
+    ? { kind: 'ready', global: true, keyboardCaptured: false, indicator: false }
+    : { kind: 'ready', keyboardCaptured: false, indicator: false };
   writeFileSync(capture, `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
@@ -244,11 +244,12 @@ test('global recording stops at an inaccessible Electron editor and keeps the pr
   assert.match(run.stderr, /VS Code 的无障碍编辑器没有开启，录制已停止/);
   assert.match(run.stderr, /--force-renderer-accessibility/);
   assert.ok(run.written, 'the captured prefix must be saved');
-  // The click before the editor survives; the inaccessible window adds no step.
-  assert.deepEqual(JSON.parse(run.written).steps.map(step => step.kind), ['click']);
+  // The click before the editor survives with its paste placeholder; the
+  // inaccessible window adds no step.
+  assert.deepEqual(JSON.parse(run.written).steps.map(step => step.kind), ['click', 'paste']);
 });
 
-test('global recording continues into an Electron editor that exposes its controls', {
+test('global recording enters an accessible Electron editor but ignores its keyboard content', {
   skip: process.platform !== 'darwin',
 }, t => {
   const run = cliFixture(t, {
@@ -259,8 +260,11 @@ test('global recording continues into an Electron editor that exposes its contro
     events: [finderClick, electronEvent('focus', 200), electronEvent('text', 300, vsCode, { chars: 'Zq' })],
   });
   assert.equal(run.code, 0, run.stderr + JSON.stringify(run.response));
-  assert.deepEqual(JSON.parse(run.written).steps.map(step => step.kind), ['click', 'activate_app', 'type']);
-  assert.equal(run.response.data.warnings, undefined);
+  const flow = JSON.parse(run.written);
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'paste', 'activate_app']);
+  assert.deepEqual(flow.inputs, ['text_1']);
+  assert.ok(!run.written.includes('Zq'), 'typed characters never enter the flow');
+  assert.deepEqual(run.response.data.warnings.map(warning => warning.code), ['KEYBOARD_IGNORED']);
 });
 
 test('global recording only treats a named Electron app as Electron', {

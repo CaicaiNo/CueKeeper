@@ -14,12 +14,6 @@ const permissionCopy = {
     status: '未授权',
     pane: 'accessibility',
   },
-  'input-monitoring': {
-    name: '输入监控',
-    why: '录制键盘和鼠标操作。',
-    status: '未授权',
-    pane: 'input-monitoring',
-  },
   recorder: {
     name: '录制器',
     why: 'App 内置的录制器；macOS 把权限算在启动它的 CueKeeper 上。',
@@ -90,7 +84,7 @@ export function createGuide({ dialog, dom, onStart }) {
               : undefined);
         })),
       el('p', { className: 'muted guide-hint' },
-        '点“请求权限”弹出系统授权；输入监控通常还要手动添加。'),
+        '点“请求权限”弹出系统授权；如果录制器不在列表里，请把 CueKeeper 拖进列表。'),
       el('p', { className: 'muted guide-hint' },
         'macOS 把内置录制器的权限算在 CueKeeper 上：点“打开设置”会在 Finder 中选中 CueKeeper，把它拖进列表；或点 ＋ 后按 ⌘⇧G 粘贴复制的路径。'),
       recorderRow());
@@ -211,7 +205,7 @@ export function createGuide({ dialog, dom, onStart }) {
         el('details', { className: 'guide-more' },
           el('summary', {}, '4 步使用流程'),
           el('ol', { className: 'guide-steps' },
-            step('1', '授权录制器', '辅助功能 + 输入监控'),
+            step('1', '授权录制器', '只需辅助功能'),
             step('2', '录制操作', '倒计时 → 操作 → 停止'),
             step('3', '检查流程', 'dry-run 处理黄色步骤'),
             step('4', '回放报告', '实时回放，查看结果')))),

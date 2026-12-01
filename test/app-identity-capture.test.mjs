@@ -97,7 +97,7 @@ console.log(JSON.stringify({ version: '2.6', command, ok: true, data }));
     ? { pid: 999, bundlePath: resolved, windowOwnerPid: 501 }
     : { pid: 501, bundlePath: resolved, windowOwnerPid: 501 };
   const messages = options.ready === false ? [] : [
-    { kind: 'ready', indicator: false, hotkeysFiltered: true, identity: identityLine },
+    { kind: 'ready', indicator: false, keyboardCaptured: false, identity: identityLine },
     ...(options.events ?? []),
   ];
   writeFileSync(capture, `#!/usr/bin/env node

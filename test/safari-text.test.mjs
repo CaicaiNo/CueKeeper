@@ -121,7 +121,7 @@ function stubDesktop(snapshots) {
   };
 }
 
-const ready = { kind: 'ready', indicator: false, hotkeysFiltered: true, identity: null };
+const ready = { kind: 'ready', indicator: false, keyboardCaptured: false, identity: null };
 const options = { seconds: 5, indicator: false, sound: false };
 
 test('record re-reads once so a focus flag that arrives late still records the type', async t => {

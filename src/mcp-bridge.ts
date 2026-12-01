@@ -8,7 +8,7 @@ import { handleMcpMessage } from './mcp-protocol.js';
 
 // The stdio bridge is what an external MCP client launches. It never reads the
 // accessibility tree itself: every tool call is forwarded to the running
-// CueKeeper app, so the app that owns the Accessibility/Input Monitoring grant
+// CueKeeper app, so the app that owns the Accessibility grant
 // remains the process performing desktop work.
 
 interface McpConfig {

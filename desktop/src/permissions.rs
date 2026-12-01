@@ -7,7 +7,6 @@ pub fn open_pane(id: &str) {
     {
         let pane = match id {
             "accessibility" => "Privacy_Accessibility",
-            "input-monitoring" => "Privacy_ListenEvent",
             _ => return,
         };
         let _ = std::process::Command::new("/usr/bin/open")

@@ -57,7 +57,7 @@ export function infoPlist({
   <key>LSMinimumSystemVersion</key>
   <string>${xmlEscape(minimumSystemVersion)}</string>
   <key>NSAccessibilityUsageDescription</key>
-  <string>CueKeeper 需要辅助功能和输入监控来录制与回放桌面操作。</string>
+  <string>CueKeeper 需要辅助功能来点击、读取窗口并粘贴文本。录制不监听键盘。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>

@@ -67,7 +67,7 @@ if (args[0] === '--permissions') {
 }
 const seen = Date.now();
 const messages = [
-  { kind: 'ready', global: true, hotkeysFiltered: true, indicator: false },
+  { kind: 'ready', global: true, keyboardCaptured: false, indicator: false },
   ${JSON.stringify(click)},
 ];
 console.log(messages.map((event, t) => JSON.stringify({ ...event, seen, t })).join('\\n'));

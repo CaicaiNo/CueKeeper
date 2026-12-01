@@ -471,6 +471,43 @@ test('a cancel click inside the secure interval is kept without a password check
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('secure keyboard content forces a checkpoint even when a cancel click is kept', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('secure events must not read a window tree');
+  }, { now: () => NOW });
+  const installer = {
+    app: 'com.apple.installer', pid: 44, processInstance: 1_700_000_000_000,
+    windowNumber: 21, windowTitle: '安装器',
+  };
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, point: [500, 500], count: 1,
+    focusGeneration: 1, secure: false, decision: 'record',
+    owner: { ...installer, role: 'AXButton', name: '安装', pressable: true },
+  }));
+  // A secure text event carries no characters we may keep; it still proves the
+  // operator had to type into the protected surface.
+  await recording.add(parseCaptureEvent({
+    kind: 'text', t: 200, seen: NOW, focusGeneration: 1, secure: true,
+    secureEvidence: ['secure_control'],
+    owner: { ...installer, role: 'AXTextField', name: 'Password', secure: true },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 300, seen: NOW, point: [520, 580], count: 1,
+    focusGeneration: 1, secure: true, decision: 'record',
+    owner: {
+      app: 'com.apple.SecurityAgent', pid: 8, securityAgent: true,
+      role: 'AXButton', name: '取消', pressable: true,
+    },
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'manual_checkpoint', 'click']);
+  assert.equal(flow.steps[1].reason, 'secure_input');
+  assert.equal(flow.steps[1].triggerStepId, 's1');
+  assert.deepEqual(flow.steps[2].target, { kind: 'element', role: 'button', name: '取消' });
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.ok(!JSON.stringify(flow).includes('Password'));
+});
+
 test('an unnamed SecurityAgent click inside the secure interval becomes a checkpoint', async () => {
   const recording = new GlobalRecording(async () => {
     throw new Error('a secure click must not read a window tree');
@@ -805,6 +842,27 @@ test('a menu item click keeps the gap instead of navigating', async () => {
   assert.equal(flow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
   assert.equal(flow.steps.filter(step => step.kind === 'activate_app').length, 1);
   assert.equal(flow.steps.some(step => step.kind === 'click' && step.target.name === '打开'), false);
+});
+
+test('a click on an editable control records a paste placeholder', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('a named field needs no tree read');
+  }, { now: () => NOW, pasteOnEditableClick: true, scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    decision: 'record', point: [200, 200], count: 1,
+    owner: {
+      app: 'com.apple.Safari', pid: 7, processInstance: NOW, windowNumber: 3,
+      windowTitle: 'Page', role: 'AXTextField', name: 'search',
+    },
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'paste']);
+  assert.deepEqual(flow.steps[1].target, { kind: 'element', role: 'textfield', name: 'search' });
+  assert.deepEqual(flow.steps[1].source, { kind: 'input', input: 'text_1' });
+  assert.deepEqual(flow.inputs, ['text_1']);
+  assert.equal(flowV2Check.Check(flow), true);
 });
 
 test('a scroll in another window of the app records its navigation', async () => {
@@ -5192,7 +5250,7 @@ if (args[0] === '--permissions') {
 assert.equal(args[0], '--global');
 const seen = Date.now();
 const messages = [
-  ${JSON.stringify(ready ?? { kind: 'ready', global: true, hotkeysFiltered: true, indicator: false })},
+  ${JSON.stringify(ready ?? { kind: 'ready', global: true, keyboardCaptured: false, indicator: false })},
   ...${JSON.stringify(events)},
 ];
 writeFileSync(1, messages.map((event, t) => JSON.stringify({ ...event, seen, t })).join('\\n') + '\\n');
@@ -5241,9 +5299,8 @@ process.exitCode = ${exit};
   };
 }
 
-test('record --global writes a v2 flow with scopes and no typed content', { skip: process.platform !== 'darwin' }, t => {
+test('record --global writes a v2 flow with scopes and no keyboard content', { skip: process.platform !== 'darwin' }, t => {
   const data = fixture('two-apps-three-windows');
-  // Only the first three windows' earliest events are needed for the CLI pass.
   const secret = `Zq${randomUUID().slice(0, 8)}`;
   const events = [
     data.events[0],
@@ -5260,36 +5317,23 @@ test('record --global writes a v2 flow with scopes and no typed content', { skip
   assert.ok(run.written, 'the CLI must write the flow');
   const flow = JSON.parse(run.written);
   assert.equal(flow.version, 2);
-  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'type', 'activate_app', 'type']);
-  assert.equal(flow.steps[1].input, 'text_1');
-  assert.equal(flow.steps[3].scope.app, 'com.apple.TextEdit');
+  // The editable click owns the input; the characters that followed it are not
+  // read, so they produce no step and no value anywhere.
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'paste', 'activate_app']);
+  assert.deepEqual(flow.inputs, ['text_1']);
+  assert.deepEqual(flow.steps[1].source, { kind: 'input', input: 'text_1' });
   assert.ok(!run.written.includes(secret));
   assert.ok(!run.stderr.includes(secret));
   assert.ok(!JSON.stringify(run.response).includes(secret));
-  // The text exists in exactly one place: the 0600 sidecar next to the flow.
+  assert.equal(run.response.data.inputValues, undefined);
   const sidecarPath = join(dirname(run.output), basename(run.output).replace(/\.json$/, '.values.json'));
-  const sidecar = JSON.parse(readFileSync(sidecarPath, 'utf8'));
-  assert.equal(sidecar.flowId, flow.id);
-  assert.equal(sidecar.version, 1);
-  // One entry per type step: the two bursts are in different windows.
-  assert.equal(sidecar.values.text_1.value, secret);
-  assert.equal(sidecar.values.text_2.value, secret);
-  assert.equal(sidecar.values.text_1.complete, true);
-  assert.deepEqual(sidecar.values.text_1.steps, ['s2']);
-  assert.deepEqual(sidecar.values.text_2.steps, ['s4']);
-  assert.equal(statSync(sidecarPath).mode & 0o777, 0o600);
-  assert.equal(run.response.data.inputValues, 2);
-  // The click's own element evidence and its anchor carry the first text; only
-  // the TextEdit window needs one fallback read. Clicks also schedule one read
-  // of the window they changed, which is what lets the next click in that
-  // window name an element a sheet or page switch would have hidden. Those run
-  // off the event stream and are independent of each other, so a run that ends
-  // before some of them fire does not wait for them; whatever ran is counted.
+  assert.equal(existsSync(sidecarPath), false, 'no keyboard content means no value sidecar');
+  assert.deepEqual(run.response.data.warnings.map(warning => warning.code), ['KEYBOARD_IGNORED']);
+  // The click arrives with named native evidence, so the new flow needs no
+  // window read at all: there is no text burst to target.
   const reads = run.commands.filter(command => command.startsWith('snapshot')).length;
-  assert.ok(reads >= 1, `snapshot commands: ${reads}`);
+  assert.equal(reads, 0, `snapshot commands: ${reads}`);
   assert.equal(run.response.data.snapshotReads, reads);
-  // The stop report says how much of the recording a dry run can accept: one
-  // click, named from the helper's own element evidence, no point fallback.
   assert.deepEqual(run.response.data.clicks, { total: 1, element: 1, point: 0 });
 });
 
@@ -5346,7 +5390,7 @@ test('record --global reports its stages with the helper ready moment', { skip: 
   const readyAt = Date.now() - 1500;
   const run = globalCliFixture(t, {
     events: [data.events[0]], snapshots: data.snapshots, progress: true,
-    ready: { kind: 'ready', global: true, hotkeysFiltered: true, indicator: false, readyAt },
+    ready: { kind: 'ready', global: true, keyboardCaptured: false, indicator: false, readyAt },
   });
   // `JSON.parse(result.stdout)` inside the fixture already proves the result
   // still leaves as one envelope; the stage reports go elsewhere.
@@ -5425,7 +5469,7 @@ test('record --global keeps a partial flow when the helper stops after an event'
   assert.equal(run.response.error.code, 'CAPTURE_FAILED');
   assert.equal(run.response.data.partial, true);
   const flow = JSON.parse(run.written);
-  assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'paste']);
 });
 
 test('record --global switches a Chinese source to ABC and restores it afterwards', {
@@ -5492,7 +5536,7 @@ test('record --global keeps the paused time the helper reports when it stops', {
   });
   assert.equal(run.code, 0, (run.stderr || '') + JSON.stringify(run.response));
   const flow = JSON.parse(run.written);
-  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'activate_app']);
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'paste', 'activate_app']);
   // The closing summary is the only place the paused time comes from.
   assert.equal(flow.pausedMs, 5000);
   assert.match(flow.startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
@@ -5503,7 +5547,7 @@ test('a helper that does not confirm global mode is refused', { skip: process.pl
   const run = globalCliFixture(t, {
     events: [data.events[0]],
     snapshots: data.snapshots,
-    ready: { kind: 'ready', hotkeysFiltered: true, indicator: false },
+    ready: { kind: 'ready', keyboardCaptured: false, indicator: false },
   });
   assert.equal(run.code, 2);
   assert.equal(run.response.ok, false);

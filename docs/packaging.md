@@ -100,12 +100,10 @@ cuekeeper doctor
 
 ## 权限、签名与首次引导
 
-录制需要 **输入监控**（CGEventTap 监听）和 **辅助功能**（读取 AX 树与热键）。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
+录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 是 listen-only，不需要输入监控，产品也不监听键盘。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
 
-- 授权入口：
-  - 辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
-  - 输入监控 `x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent`
-- `doctor` 只打印这两个入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted` / `CGPreflightListenEventAccess`），不会弹框。
+- 授权入口：辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
+- `doctor` 只打印这个入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted`），不会弹框。
 - 重新编译录制器或覆盖安装后，ad-hoc cdhash 变化会被系统当成陌生程序，需要重新授权。分发时保持路径稳定，升级前提醒测试同学准备重新授权。
 - 正式签名与公证需要 Developer ID 证书，另开单处理；本单只保证未签名包可用。
 
@@ -121,7 +119,6 @@ cuekeeper doctor
 | `driver` | `cuekeeper-capture --driver-version` 报 0.1.0 / protocol 1 |
 | `recorder` | 录制器存在且可执行 |
 | `accessibility` | 录制器预检辅助功能 |
-| `input monitoring` | 录制器预检输入监控 |
 
 输出是可复制的纯文本；`--json` 返回同样的结构化结果（`checks[]`、`nextSteps[]`）。退出码 `0` 全部通过，`1` 有检查失败，`2` 参数或运行错误。
 
@@ -158,14 +155,14 @@ npm run app:package
 
 - 外壳：Rust + Tauri 2，macOS 用系统 WKWebView 加载本地工作台，不是 Electron。
 - 包内：`Contents/Resources/cuekeeper/` 放 `runtime/node`、`lib/dist`（含录制器）、`lib/workbench`；启动时由 Rust 启动 Node 工作台并加载 `http://127.0.0.1:17899`。
-- 权限：首次启动由 App 调用 `AXIsProcessTrustedWithOptions` 和 `IOHIDRequestAccess`，系统会把 **CueKeeper** 加入「辅助功能 / 输入监控」并弹窗。录制器是 App 的子进程，继承 App 的 TCC 授权。
+- 权限：首次启动由 App 调用 `AXIsProcessTrustedWithOptions`，系统只会把 **CueKeeper** 加入「辅助功能」并弹窗。录制器是 App 的子进程，继承 App 的 TCC 授权；不需要输入监控。
 - 引导：App 模式下的 `GET /api/record/health` 返回 `appPath`，工作台引导显示「应用」和 `CueKeeper.app`，不再让用户去 Finder 找裸二进制。
 - 生命周期：退出 App 时向 Node 进程组发 `SIGTERM`，让正在录制的 helper 有机会收尾。
 - 日志：`~/Library/Logs/com.cuekeeper.app/workbench.log`；菜单「视图 → 打开日志目录」。
 - 权限请求只会在每次安装后的首次启动自动发起一次；之后用引导或菜单「请求录制权限」，不会每次启动都弹。
 - 引导同时列出 CueKeeper 和内置录制器；如果 macOS 只在辅助功能里列出录制器，用该行的「显示」直接定位 `cuekeeper-capture` 再添加。
 - App 启动 Node 前会把内置 Node 运行时加入 PATH；统一的 `cuekeeper-capture` 就在包内，不依赖 LaunchServices 的 PATH。
-- 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能/输入监控授权；不需要在 Finder 里找二进制。
+- 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能授权；不需要在 Finder 里找二进制。
 
 构建要求：Rust 1.77+（`cargo` 在 PATH 或在 `~/.cargo/bin`）、macOS、Node 22+。参数与目录包类似：`--skip-build`、`--skip-recorder`、`--skip-rust`、`--no-sign`、`--no-zip`、`--out`、`--version`。
 
@@ -237,7 +234,7 @@ release/
 - App 启动 `runtime/node lib/dist/cli.js workbench --port 17899`，窗口加载 `http://127.0.0.1:17899`。
 - 关闭 App 会结束 Node 进程组，录制器随工作台一起停止。
 - 首次启动由 App 启动内置录制器。macOS 把这次权限请求归到负责启动它的 `CueKeeper.app` 上；录制时也是同一条责任链，所以两个隐私列表里的授权对象都是主 App，而不是 `cuekeeper-capture`。
-- 输入监控通常不会自动把 App 加进列表。引导里的「打开设置」会同时打开对应面板，并在 Finder 中选中 `CueKeeper.app`：把它拖进列表即可；也可以点列表下的 ＋ 后按 ⌘⇧G 粘贴「复制」的完整路径。
+- 如果辅助功能列表里没有 CueKeeper，引导里的「打开设置」会打开对应面板，并在 Finder 中选中 `CueKeeper.app`：把它拖进列表即可；也可以点列表下的 ＋ 后按 ⌘⇧G 粘贴「复制」的完整路径。
 - 工作台健康检查把授权对象显示为 `CueKeeper.app`；菜单「CueKeeper → 在 Finder 中显示 CueKeeper」可再次定位。
 - 回放报告的「导出报告」由工作台写入 `~/.cuekeeper/exports/`，并在 Finder 中选中该文件；不再依赖浏览器下载。
 - 日志：`~/Library/Logs/com.cuekeeper.app/workbench.log`；菜单「视图 → 打开日志目录」可直接打开。

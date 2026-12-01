@@ -74,7 +74,7 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--auto-checkpoints] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
   cuekeeper mcp                              (stdio MCP bridge for external AI clients)
   cuekeeper pick --app <bundle-id> --window <title> [--app-path <path>] [--select <ref>] [--snapshot <snapshot.json>] [--json]
-  cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--clipboard] [--trace-clicks] [--json]
+  cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--trace-clicks] [--json]   (pointer-only legacy window capture)
   cuekeeper record --app <bundle-id> [--window <title>] [--out <flow.json>] [--app-path <path>] [--seconds 25] [--countdown 0] [--json]
   cuekeeper record --global [--max-seconds 600] [--exclude <bundle-id,...>] [--physical-only] [--out <flow-v2.json>] [--countdown 3] [--no-input-values] [--json]
   cuekeeper report pack <report.json> --flow <flow.json> --out <report.zip> [--assets <dir>] [--no-upload] [--queue <dir>] [--config <upload.json>] [--json]

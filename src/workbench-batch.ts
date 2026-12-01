@@ -676,8 +676,8 @@ export class BatchRunner {
     };
     this.stopRequested = false;
     // One overlay covers the whole queue: the per-row CLI runs stay silent
-    // (--no-indicator), so the edge does not flash on every workflow. ⌃⌥X on
-    // that overlay stops the batch exactly like the page's stop button.
+    // (--no-indicator), so the edge does not flash on every workflow. Its stop
+    // button stops the batch exactly like the page's stop button.
     try {
       const startIndicator = this.options.startIndicator ??
         ((onCancel: () => void) => startReplayIndicator({ onCancel }));

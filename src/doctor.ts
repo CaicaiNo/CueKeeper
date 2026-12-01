@@ -10,11 +10,9 @@ import { buildInfo } from './version.js';
 import type { BuildInfo } from './version.js';
 import { workbenchAssets } from './workbench-assets.js';
 
-/** System Settings deep links. They are printed, never opened by Cuekeeper. */
+/** System Settings deep link. It is printed, never opened by Cuekeeper. */
 export const accessibilitySettings =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility';
-export const inputMonitoringSettings =
-  'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent';
 
 export const minimumNodeMajor = 22;
 
@@ -53,7 +51,8 @@ export interface DoctorCheck {
 
 export interface Permissions {
   accessibility: boolean;
-  inputMonitoring: boolean;
+  /** Reported by older helpers; recording no longer needs Input Monitoring. */
+  inputMonitoring?: boolean;
 }
 
 export interface DoctorReport {
@@ -92,7 +91,7 @@ export interface RecordHealth {
 }
 
 /** The checks a `record --global` run needs; anything else does not gate it. */
-const recordingGate = new Set(['recorder', 'accessibility', 'input-monitoring']);
+const recordingGate = new Set(['recorder', 'accessibility']);
 
 function defaultRoot() {
   return resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -160,9 +159,12 @@ async function probeRecorder(root: string, run: CommandRunner, env: NodeJS.Proce
   const result = await run(path, ['--permissions'], 5000);
   const payload = parseJsonLine(result.stdout);
   const accessibility = payload?.accessibility;
-  const inputMonitoring = payload?.inputMonitoring;
-  if (result.code === 0 && typeof accessibility === 'boolean' && typeof inputMonitoring === 'boolean') {
-    return { path, present: true, executable: true, permissions: { accessibility, inputMonitoring } };
+  if (result.code === 0 && typeof accessibility === 'boolean') {
+    return {
+      path, present: true, executable: true,
+      permissions: { accessibility, ...(typeof payload?.inputMonitoring === 'boolean' ?
+        { inputMonitoring: payload.inputMonitoring } : {}) },
+    };
   }
   return {
     path, present: true, executable: true,
@@ -181,18 +183,13 @@ async function present(root: string, relative: string) {
   }
 }
 
-function permissionHint(missing: Array<'accessibility' | 'inputMonitoring'>) {
-  const lines = [
+function permissionHint() {
+  return [
     'Open System Settings → Privacy & Security, enable “cuekeeper-capture” (the Cuekeeper recorder),',
     'then quit and rerun the command. macOS attributes the grant to the recorder binary;',
     'replacing that binary can require granting it again.',
-  ];
-  for (const item of missing) {
-    lines.push(item === 'accessibility' ?
-      `  Accessibility:   open "${accessibilitySettings}"` :
-      `  Input Monitoring: open "${inputMonitoringSettings}"`);
-  }
-  return lines.join('\n');
+    `  Accessibility: open "${accessibilitySettings}"`,
+  ].join('\n');
 }
 
 function driverHint() {
@@ -210,20 +207,15 @@ function nextSteps(checks: DoctorCheck[], root: string) {
         'Reinstall the release archive so the packaged files are complete.';
       if (!steps.includes(hint)) steps.push(hint);
     }
-    if (check.hint && !['accessibility', 'input-monitoring'].includes(check.id) && !steps.includes(check.hint)) {
+    if (check.hint && check.id !== 'accessibility' && !steps.includes(check.hint)) {
       steps.push(check.hint);
     }
   }
   if (checks.some(check => check.id === 'driver' && check.status === 'fail')) {
     steps.push(driverHint());
   }
-  if (checks.some(check => ['accessibility', 'input-monitoring'].includes(check.id) && check.status === 'fail')) {
-    const missing: Array<'accessibility' | 'inputMonitoring'> =
-      checks.some(check => check.status === 'fail' && check.id === 'accessibility') ? ['accessibility'] : [];
-    if (checks.some(check => check.id === 'input-monitoring' && check.status === 'fail')) {
-      missing.push('inputMonitoring');
-    }
-    steps.push(permissionHint(missing));
+  if (checks.some(check => check.id === 'accessibility' && check.status === 'fail')) {
+    steps.push(permissionHint());
   }
   if (steps.length) {
     steps.push(`Re-run \`cuekeeper doctor\` after fixing a check; ` +
@@ -286,9 +278,6 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
     checks.push({
       id: 'accessibility', label: 'accessibility', status: 'skip', detail: 'macOS only',
     });
-    checks.push({
-      id: 'input-monitoring', label: 'input monitoring', status: 'skip', detail: 'macOS only',
-    });
   } else {
     const recorder = await probeRecorder(root, run, env);
     checks.push({
@@ -331,13 +320,6 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
       detail: !permissions ? probeDetail ?? 'Recorder unavailable' :
         permissions.accessibility ? 'granted for the recorder' : 'not granted for the recorder',
       ...(permissions && !permissions.accessibility ? { hint: `open "${accessibilitySettings}"` } : {}),
-    });
-    checks.push({
-      id: 'input-monitoring', label: 'input monitoring',
-      status: !permissions ? probeDetail ? 'warn' : 'skip' : permissions.inputMonitoring ? 'pass' : 'fail',
-      detail: !permissions ? probeDetail ?? 'Recorder unavailable' :
-        permissions.inputMonitoring ? 'granted for the recorder' : 'not granted for the recorder',
-      ...(permissions && !permissions.inputMonitoring ? { hint: `open "${inputMonitoringSettings}"` } : {}),
     });
   }
 
@@ -400,17 +382,12 @@ export async function capturePreflight(options: DoctorOptions = {}): Promise<Cap
       message: `The recorder is not executable: ${recorder.path}`,
       hint: 'Restore the executable bit, or reinstall the release archive.',
     });
-  } else if (recorder.permissions) {
-    const missing: Array<'accessibility' | 'inputMonitoring'> = [];
-    if (!recorder.permissions.accessibility) missing.push('accessibility');
-    if (!recorder.permissions.inputMonitoring) missing.push('inputMonitoring');
-    if (missing.length) {
-      issues.push({
-        code: 'PERMISSIONS_REQUIRED',
-        message: 'Recording needs macOS permission for the recorder before it can start.',
-        hint: permissionHint(missing),
-      });
-    }
+  } else if (recorder.permissions && !recorder.permissions.accessibility) {
+    issues.push({
+      code: 'PERMISSIONS_REQUIRED',
+      message: 'Recording needs Accessibility permission for the recorder before it can start.',
+      hint: permissionHint(),
+    });
   }
   return { recorder: recorder.path, ...(recorder.permissions ? { permissions: recorder.permissions } : {}), issues };
 }

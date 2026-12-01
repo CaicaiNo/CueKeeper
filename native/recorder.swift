@@ -46,12 +46,8 @@ final class Capture {
     private let physicalOnly: Bool
     private let ownPID = Int64(ProcessInfo.processInfo.processIdentifier)
     private var tap: CFMachPort?
-    private var hotkeyTap: CFMachPort?
-    private var hotkeyTapFaulted = false
-    private var hotkeys = RecordingHotkeys()
     private var pointer = RecordingPointer()
     private var hover = HoverRecorder()
-    private var stopReleaseDeadline: TimeInterval?
     private var pauseBoundaryPending = false
     private var seconds: TimeInterval = 0
     private var readyNotBefore: TimeInterval = 0
@@ -80,9 +76,7 @@ final class Capture {
     private var focusChangedAtNs: UInt64 = 0
     // The pointer evidence frozen on mouse-down; release uses it unchanged.
     private var pendingPointEvidence: GlobalPointerEvidence?
-    private var captureLag = GlobalCaptureLag()
     private var tapGuard = TapGuard()
-    private var unverifiableText = UnverifiableText()
     private let writer = LineWriter()
     private var systemDialogVisible = false
     private var automationDropped = 0
@@ -415,14 +409,14 @@ final class Capture {
         // Focus changes while paused update evidence but never become steps.
         noteFocus(pid: frontmost.processIdentifier, app: app, window: window?.number,
                   title: window?.title, instance: instance,
-                  report: pausedAt == nil && stopReleaseDeadline == nil)
+                  report: pausedAt == nil)
         return frontmost
     }
 
     private func refreshSystemDialog() {
         // Finish an in-flight pointer action first. It may be what opened
         // the dialog, even if its button-up is still in the event queue.
-        guard global, started != nil, !stopped, pausedAt == nil, stopReleaseDeadline == nil,
+        guard global, started != nil, !stopped, pausedAt == nil,
               pendingPointEvidence == nil, let visible = SystemDialog.isVisible(),
               visible != systemDialogVisible else { return }
         systemDialogVisible = visible
@@ -937,14 +931,12 @@ final class Capture {
         }
     }
 
-    func prepare(tap: CFMachPort, hotkeyTap: CFMachPort, seconds: TimeInterval) {
+    func prepare(tap: CFMachPort, seconds: TimeInterval) {
         self.tap = tap
-        self.hotkeyTap = hotkeyTap
         self.seconds = seconds
         // Nothing is on screen yet. The HUD is created in `begin`, in the same
         // moment capture starts, so the tap warm-up cannot look like a running
-        // recording. The taps still settle here, before READY.
-        CGEvent.tapEnable(tap: hotkeyTap, enable: true)
+        // recording. The tap settles here, before READY.
         CGEvent.tapEnable(tap: tap, enable: true)
         let now = ProcessInfo.processInfo.systemUptime
         readyNotBefore = now + 0.35
@@ -958,10 +950,7 @@ final class Capture {
     /// runs without the indicator it promised.
     @discardableResult
     private func begin() -> Bool {
-        guard !stopped, let tap, hotkeyTap != nil else { return true }
-        // Shortcuts are a convenience; a disabled filter must not turn a live
-        // capture into a partial flow. Re-enable it and continue.
-        recoverHotkeyTap()
+        guard !stopped, let tap else { return true }
         guard CFMachPortIsValid(tap), CGEvent.tapIsEnabled(tap: tap) else {
             stop("TAP_UNAVAILABLE", detail: "The input event tap did not enable")
             return true
@@ -988,9 +977,8 @@ final class Capture {
         }
         var indicatorEvidence: Any = false
         if let indicator {
-            // The plate's icon buttons are real controls. They drive the same
-            // pause/stop state as the hotkeys, so a mouse and a chord never
-            // disagree about the session.
+            // The plate's icon buttons are real controls. They are the only
+            // pause/stop control; the helper listens to no keyboard.
             indicator.onPause = { [weak self] in
                 guard let self else { return }
                 self.togglePause()
@@ -1025,7 +1013,7 @@ final class Capture {
         let readyAt = Int((Date().timeIntervalSince1970 * 1000).rounded())
         let deadline = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.stopReleaseDeadline == nil else { return }
+                guard let self else { return }
                 self.stop()
             }
         }
@@ -1034,8 +1022,10 @@ final class Capture {
         updateIndicator()
         playCue()
         traceMouseLifecycle("ready")
+        // `keyboardCaptured` is the protocol fact the CLI checks: the helper
+        // never listens to the keyboard, so text is not part of a recording.
         var ready: [String: Any] = ["kind": "ready", "indicator": indicatorEvidence,
-                                    "hotkeysFiltered": true, "global": global, "readyAt": readyAt]
+                                    "keyboardCaptured": false, "global": global, "readyAt": readyAt]
         ready["identity"] = identity
         emit(ready)
         refreshSystemDialog()
@@ -1079,7 +1069,7 @@ final class Capture {
 
     @discardableResult
     func refreshFocus() -> NSRunningApplication? {
-        guard started != nil, !stopped, stopReleaseDeadline == nil else { return nil }
+        guard started != nil, !stopped else { return nil }
         if global { return refreshGlobalFocus() }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let target = pid.map { frontmost?.processIdentifier == $0 ? frontmost : nil }
@@ -1095,42 +1085,13 @@ final class Capture {
         return target
     }
 
-    /// The hotkey filter is an active tap on the main run loop. If the system
-    /// disables it (a busy main thread can do that), re-enable it and keep
-    /// recording; losing pause/stop shortcuts is not a reason to discard the
-    /// capture. A lost port is reported once and the session continues.
-    private func recoverHotkeyTap() {
-        guard let hotkeyTap else { return }
-        switch HotkeyTapHealth.verdict(valid: CFMachPortIsValid(hotkeyTap),
-                                       enabled: CGEvent.tapIsEnabled(tap: hotkeyTap)) {
-        case .healthy:
-            hotkeyTapFaulted = false
-        case .reenable:
-            CGEvent.tapEnable(tap: hotkeyTap, enable: true)
-            if !hotkeyTapFaulted {
-                hotkeyTapFaulted = true
-                warn("HOTKEY_TAP_RECOVERED",
-                     detail: "The recording hotkey filter was disabled and has been re-enabled; stop from the workbench if it fails again")
-            }
-        case .unavailable:
-            if !hotkeyTapFaulted {
-                hotkeyTapFaulted = true
-                warn("HOTKEY_TAP_UNAVAILABLE",
-                     detail: "The recording hotkey filter is gone; the recording continues without pause/stop shortcuts")
-            }
-        }
-    }
 
     func checkSession() {
-        guard !stopped, let tap, self.hotkeyTap != nil else { return }
+        guard !stopped, let tap else { return }
         if started == nil {
             let now = ProcessInfo.processInfo.systemUptime
             guard now >= readyNotBefore else { return }
             _ = begin()
-            return
-        }
-        if let deadline = stopReleaseDeadline, ProcessInfo.processInfo.systemUptime >= deadline {
-            stop()
             return
         }
         // Once a recording is bound to one instance, losing that instance or
@@ -1146,17 +1107,11 @@ final class Capture {
                 return
             }
         }
-        guard CGPreflightListenEventAccess() else {
-            if global { emitGap("CAPTURE_GAP", detail: "input_monitoring_lost") }
-            stop("INPUT_MONITORING_LOST")
-            return
-        }
         guard AXIsProcessTrusted() else {
             if global { emitGap("CAPTURE_GAP", detail: "accessibility_lost") }
             stop("ACCESSIBILITY_LOST")
             return
         }
-        recoverHotkeyTap()
         guard CFMachPortIsValid(tap) else { stop("TAP_UNAVAILABLE"); return }
         // A tap the callback notification could not repair (it never arrived, or
         // the system disabled it again at once) is still repaired here; the gap
@@ -1204,27 +1159,6 @@ final class Capture {
         emit(["kind": "boundary"])
     }
 
-    func consumeHotkey(_ type: CGEventType, _ event: CGEvent) -> Bool {
-        guard started != nil, !stopped, type == .keyDown || type == .keyUp else { return false }
-        let flags = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
-        let action = hotkeys.route(
-            code: Int(event.getIntegerValueField(.keyboardEventKeycode)),
-            down: type == .keyDown, matchesChord: flags == [.maskControl, .maskAlternate],
-            repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        )
-        switch action {
-        case .togglePause:
-            if stopReleaseDeadline == nil { togglePause() }
-        case .requestStop:
-            // Stop accepting actions immediately. Keep filtering until key-up, with a bounded fallback.
-            if stopReleaseDeadline == nil { stopReleaseDeadline = ProcessInfo.processInfo.systemUptime + 0.75 }
-        case .releaseStop:
-            stopReleaseDeadline = ProcessInfo.processInfo.systemUptime
-        case .forward, .consume:
-            break
-        }
-        return action.consumesEvent
-    }
 
     /// Times one tap callback. macOS disables a tap whose callback overruns its
     /// budget, and the disable arrives as another callback of this same tap, so
@@ -1232,9 +1166,9 @@ final class Capture {
     /// callback is a warning (nothing was lost yet), a disabled tap is a gap.
     func handleTapEvent(_ type: CGEventType, _ event: CGEvent) {
         let operation = Self.operationName(type)
-        // Mouse evidence can be recovered from the window tree afterwards;
-        // keyboard evidence cannot, so only pointer-family callbacks get the
-        // tighter budget that keeps the system from disabling the tap.
+        // Pointer and wheel evidence can be recovered from the window tree
+        // afterwards, so callbacks get the tighter budget that keeps the system
+        // from disabling the tap.
         let budget = operation == "pointer" || operation == "hover" || operation == "scroll"
             ? TapGuard.pointerBudgetMs : TapGuard.workBudgetMs
         tapGuard.begin(operation, now: DispatchTime.now().uptimeNanoseconds, budgetMs: budget)
@@ -1251,7 +1185,6 @@ final class Capture {
              .leftMouseUp, .rightMouseUp, .otherMouseUp,
              .leftMouseDragged, .rightMouseDragged: return "pointer"
         case .scrollWheel: return "scroll"
-        case .keyDown, .keyUp: return "key"
         default: return "event"
         }
     }
@@ -1304,14 +1237,14 @@ final class Capture {
             return
         }
         switch type {
-        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
             refreshSystemDialog()
         default:
             break
         }
         if systemDialogVisible {
             switch type {
-            case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
                 if systemDialogDropped == 0 {
                     warn("SYSTEM_DIALOG_INPUT_IGNORED",
                          detail: "a macOS system dialog was visible; input sent to it is not recorded")
@@ -1322,16 +1255,11 @@ final class Capture {
             }
             return
         }
-        if global, started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil,
-           captureLag.shouldReport(isKeyDown: type == .keyDown, timestamp: event.timestamp,
-                                   now: DispatchTime.now().uptimeNanoseconds) {
-            emitGap("STALE_CAPTURE", detail: "event_lag")
-        }
         if type == .mouseMoved {
             receiveHover(event)
             return
         }
-        // Any button, wheel or key action ends the current dwell; a later move
+        // Any button or wheel action ends the current dwell; a later move
         // starts a new one.
         hover.reset()
         switch type {
@@ -1350,159 +1278,8 @@ final class Capture {
         default:
             break
         }
-        guard started != nil, !stopped, stopReleaseDeadline == nil else { return }
-        flushPauseBoundary()
-        let hotkeyFlags = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
-        let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-        let repeating = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        // Cmd+Tab (including reverse app cycling) belongs to the system app switcher.
-        if type == .keyDown && code == 48 && hotkeyFlags.subtracting(.maskShift) == .maskCommand {
-            emit(["kind": "boundary"])
-            return
-        }
-
-        guard pausedAt == nil else { return }
-        let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
-        guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
-              !isPostedByAutomation(event) else { return }
-        var frontmost: NSRunningApplication?
-        if type == .keyDown {
-            guard let active = refreshFocus() else { return }
-            frontmost = active
-            if global {
-                _ = checkSecureInput()
-            } else {
-                guard !checkSecureInput() else { return }
-            }
-            guard destination <= 0 || destination == Int64(active.processIdentifier) else { return }
-        } else {
-            // Scope unsupported pointer input to the selected window.
-            guard let primary = NSScreen.screens.first else { return }
-            let point = NSPoint(x: event.location.x, y: primary.frame.maxY - event.location.y)
-            guard indicator?.covers(point) != true else {
-                emit(["kind": "boundary"])
-                return
-            }
-            let hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
-            if global {
-                guard hit > 0, hit == focusWindowNumber else {
-                    emit(["kind": "boundary"])
-                    return
-                }
-            } else {
-                guard hit == window else {
-                    emit(["kind": "boundary"])
-                    return
-                }
-            }
-        }
-        if repeating { warn("KEY_REPEAT"); return }
-        guard registerEvent() else { return }
-        let t = elapsedMs()
-        let seen = Int(Date().timeIntervalSince1970 * 1000)
-        guard type == .keyDown else { warn("UNSUPPORTED_EVENT"); return }
-
-        let flags: [(CGEventFlags, String)] = [
-            (.maskCommand, "meta"), (.maskControl, "ctrl"), (.maskAlternate, "alt"), (.maskShift, "shift")
-        ]
-        let modifiers = flags.compactMap { flag, name in event.flags.contains(flag) ? name : nil }
-        // One focused-element read serves the secure check and the evidence
-        // attached to whatever this keystroke becomes.
-        let keyFocus = global ? focusElementEvidence(frontmost) : nil
-        // Secure content is never read. One secure event opens the interval; the
-        // helper reports why it was secure and the TypeScript engine folds the
-        // interval into one manual checkpoint without keeping any content.
-        if global {
-            let secureControl = keyFocus?.secure ?? false
-            if secureInput || secureControl {
-                var evidence: [String] = []
-                if secureInput { evidence.append("system_secure_input") }
-                if secureControl { evidence.append("secure_control") }
-                var payload: [String: Any] = [
-                    "kind": "text", "secure": true, "secureEvidence": evidence,
-                    "t": t, "seen": seen,
-                ]
-                addFocusEvidence(&payload, focus: keyFocus)
-                // addFocusEvidence copies only the system-wide flag; a protected
-                // control stays secure even when that flag is false.
-                payload["secure"] = true
-                emit(payload)
-                return
-            }
-        }
-        let special = namedKeys[code]
-        if special == nil || special == "space" {
-            if modifiers.isEmpty || modifiers == ["shift"] {
-                var buffer = [UniChar](repeating: 0, count: 16)
-                var length = 0
-                event.keyboardGetUnicodeString(maxStringLength: buffer.count,
-                                             actualStringLength: &length, unicodeString: &buffer)
-                if length > 0 && length <= buffer.count {
-                    let chars = String(decoding: buffer.prefix(length), as: UTF16.self)
-                    // IME commits and other Unicode text reach the tap as a
-                    // printable string. Control characters stay unsupported.
-                    let printable = chars.unicodeScalars.allSatisfy { scalar in
-                        scalar.value >= 32 && scalar.value != 127 &&
-                            !(scalar.value >= 0x80 && scalar.value <= 0x9f)
-                    }
-                    if printable {
-                        // Text that cannot be proven non-secure never leaves the
-                        // helper. A secure field whose role read timed out is
-                        // indistinguishable from an ordinary control, so an
-                        // unread control means no characters — the run is
-                        // reported once as a gap instead of typed into the flow.
-                        guard !global || keyFocus?.classified == true else {
-                            dropUnverifiableText()
-                            return
-                        }
-                        unverifiableText.verified()
-                        let ime = chars.unicodeScalars.contains { $0.value > 126 }
-                        var payload: [String: Any] = [
-                            "kind": "text", "chars": chars,
-                            "t": t, "seen": seen,
-                        ]
-                        if ime { payload["ime"] = true }
-                        if global { addFocusEvidence(&payload, focus: keyFocus) }
-                        emit(payload)
-                        return
-                    }
-                }
-                warn("UNSUPPORTED_TEXT")
-                return
-            }
-        }
-        guard let key = special ?? ansiKeys[code] else { warn("UNSUPPORTED_KEY"); return }
-        // A paste is content too: the engine reads the clipboard when it sees
-        // this key. An unclassified control must not turn into a paste step.
-        if global, modifiers.contains("meta"), key == "v", keyFocus?.classified != true {
-            dropUnverifiableText()
-            return
-        }
-        unverifiableText.verified()
-        var payload: [String: Any] = ["kind": "key", "key": key, "modifiers": modifiers, "t": t, "seen": seen]
-        if global { addFocusEvidence(&payload, focus: keyFocus) }
-        emit(payload)
     }
 
-    /// Drops one press whose control could not be classified and reports the run
-    /// once. The gap blocks replay because the recording cannot say what was
-    /// typed or which control received it; a warning alone would not.
-    private func dropUnverifiableText() {
-        warn("TEXT_UNVERIFIABLE")
-        if unverifiableText.dropped() { emitGap("STALE_CAPTURE", detail: "text_unverifiable") }
-    }
-
-    /** Adds the front window's evidence to a key/text payload. */
-    private func addFocusEvidence(_ payload: inout [String: Any], focus: FocusRead? = nil) {
-        payload["focusGeneration"] = focusGeneration
-        payload["secure"] = secureInput
-        let owner = focusOwner()
-        if !owner.isEmpty { payload["owner"] = owner }
-        // The focused element is read here, once per event, with attribute
-        // calls only: the TypeScript side can then name the typing target
-        // without reading the window tree.
-        if let fields = (focus ?? focusElementEvidence()).fields { payload["focus"] = fields }
-    }
 
     private func focusOwner() -> [String: Any] {
         var owner: [String: Any] = [:]
@@ -1540,7 +1317,7 @@ final class Capture {
 
     private func receivePointer(_ type: CGEventType, _ event: CGEvent, eventKind: PointerObservation.Event) {
         let phase: PointerObservation.Phase
-        if stopped || stopReleaseDeadline != nil { phase = .stopping }
+        if stopped { phase = .stopping }
         else if started == nil { phase = .preparing }
         else if pausedAt != nil { phase = .paused }
         else { phase = .recording }
@@ -1709,7 +1486,7 @@ final class Capture {
     /// An unpressed move becomes a hover step only after the pointer settles in
     /// one small area. The tracker ignores every shorter pass.
     private func receiveHover(_ event: CGEvent) {
-        guard started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil else {
+        guard started != nil, !stopped, pausedAt == nil else {
             hover.reset()
             return
         }
@@ -1752,7 +1529,7 @@ final class Capture {
     /// Called from the session timer: a pointer that stopped moving sends no
     /// further samples, so its dwell would otherwise never be reported.
     private func flushHover() {
-        guard !systemDialogVisible, started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil,
+        guard !systemDialogVisible, started != nil, !stopped, pausedAt == nil,
               targetIsFrontmost, let primary = NSScreen.screens.first else {
             hover.reset()
             return
@@ -1784,7 +1561,7 @@ final class Capture {
     /// Wheel input is scoped to the selected window and recorded as line deltas,
     /// which replay posts back through the driver's wheel command.
     private func receiveScroll(_ event: CGEvent) {
-        guard started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil else { return }
+        guard started != nil, !stopped, pausedAt == nil else { return }
         flushPauseBoundary()
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
         guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
@@ -1852,18 +1629,6 @@ private extension Int64 {
 
 // ANSI virtual key codes are used only for physical shortcut keys. Printable
 // text comes from the event's Unicode payload and preserves capitalization.
-let ansiKeys: [Int: String] = [
-    0:"a", 1:"s", 2:"d", 3:"f", 4:"h", 5:"g", 6:"z", 7:"x", 8:"c", 9:"v",
-    11:"b", 12:"q", 13:"w", 14:"e", 15:"r", 16:"y", 17:"t", 18:"1", 19:"2",
-    20:"3", 21:"4", 22:"6", 23:"5", 25:"9", 26:"7", 28:"8", 29:"0", 31:"o",
-    32:"u", 34:"i", 35:"p", 37:"l", 38:"j", 40:"k", 45:"n", 46:"m"
-]
-let namedKeys: [Int: String] = [
-    36:"return", 48:"tab", 49:"space", 51:"backspace", 53:"escape",
-    96:"f5", 97:"f6", 98:"f7", 99:"f3", 100:"f8", 101:"f9", 103:"f11", 109:"f10",
-    111:"f12", 115:"home", 116:"pageup", 117:"forwarddelete", 118:"f4", 119:"end",
-    120:"f2", 121:"pagedown", 122:"f1", 123:"left", 124:"right", 125:"down", 126:"up"
-]
 
 
 @MainActor
@@ -1874,7 +1639,7 @@ private enum ReplayIndicatorMode {
         application.finishLaunching()
         let indicator = RecordingIndicator(mode: .replay)
         // The replay HUD exposes the one control that matters: a clickable end
-        // button. It emits the same cancel event as ⌃⌥X.
+        // button. The helper listens to no keyboard.
         indicator.onStop = {
             FileHandle.standardOutput.write(Data("{\"event\":\"cancel\"}\n".utf8))
             exit(0)
@@ -1883,8 +1648,7 @@ private enum ReplayIndicatorMode {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
         indicator.update(elapsed: 0, paused: false, starting: false)
-        let hotkey = installHotkey()
-        FileHandle.standardOutput.write(Data("{\"event\":\"ready\",\"hotkey\":\(hotkey)}\n".utf8))
+        FileHandle.standardOutput.write(Data("{\"event\":\"ready\"}\n".utf8))
         signal(SIGTERM) { _ in exit(0) }
         signal(SIGINT) { _ in exit(0) }
         let start = Date()
@@ -1899,30 +1663,6 @@ private enum ReplayIndicatorMode {
         application.run()
     }
 
-    /// ⌃⌥X cancels the replay; the chord comes from the recording controls.
-    private static func installHotkey() -> Bool {
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: 1 << CGEventType.keyDown.rawValue,
-            callback: { _, type, event, _ in
-                if type == .keyDown,
-                   event.getIntegerValueField(.keyboardEventKeycode) == 7,
-                   event.flags.contains([.maskControl, .maskAlternate]) {
-                    FileHandle.standardOutput.write(Data("{\"event\":\"cancel\"}\n".utf8))
-                    exit(0)
-                }
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: nil
-        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            return false
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        return CGEvent.tapIsEnabled(tap: tap)
-    }
 }
 
 /// The listen-only event tap owns a run loop on its own thread. Its callback
@@ -1987,8 +1727,8 @@ struct RecorderCommand {
     static func main() {
         let args = CommandLine.arguments
         // Replay's persistent desktop driver shares this binary: one code
-        // signature, one Accessibility/Input Monitoring grant, and the same
-        // bundle path as the recorder. Its run loop stays alive while it waits
+        // signature, one Accessibility grant, and the same bundle path as the
+        // recorder. Its run loop stays alive while it waits
         // for commands so NSWorkspace's activation notifications stay current.
         if args.count == 2, args[1] == "--driver" {
             runDriver()
@@ -2004,15 +1744,14 @@ struct RecorderCommand {
         if args.count == 2, args[1] == "--request-permissions" {
             let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             let accessibility = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
-            let inputMonitoring = CGRequestListenEventAccess()
-            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":\(inputMonitoring)}")
+            // Keyboard capture is off; only Accessibility is requested.
+            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false}")
             exit(0)
         }
         // Read-only TCC preflight for `cuekeeper doctor`; it never prompts.
         if args.count == 2, args[1] == "--permissions" {
             let accessibility = AXIsProcessTrusted()
-            let inputMonitoring = CGPreflightListenEventAccess()
-            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":\(inputMonitoring)}")
+            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false}")
             exit(0)
         }
         // Read-only secure input probe for replay hand-off verification. It
@@ -2026,8 +1765,8 @@ struct RecorderCommand {
             print("{\"visible\":\(visible)}")
             exit(0)
         }
-        // Replay overlay: edge particles in blue, cancelled only by ⌃⌥X.
-        // It shares this binary so it reuses the recorder's TCC grants.
+        // Replay overlay: edge particles in blue, ended from its own button.
+        // It shares this binary so it reuses the recorder's TCC grant.
         if args.count == 2, args[1] == "--replay-indicator" {
             ReplayIndicatorMode.run()
             return
@@ -2092,38 +1831,16 @@ struct RecorderCommand {
                               sound: switches.contains("--sound"),
                               traceClicks: switches.contains("--trace-clicks"),
                               physicalOnly: switches.contains("--physical-only"))
-        guard CGPreflightListenEventAccess() else {
-            capture.emit(["kind": "error", "code": "INPUT_MONITORING_REQUIRED"])
-            exit(2)
-        }
         guard AXIsProcessTrusted() else {
             capture.emit(["kind": "error", "code": "ACCESSIBILITY_REQUIRED",
-                          "detail": "Recording hotkeys require Accessibility access for this helper"])
+                          "detail": "Recording element input requires Accessibility access for this helper"])
             exit(2)
         }
         var observedTypes: [CGEventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
                                             .otherMouseDown, .leftMouseDragged, .rightMouseDragged,
-                                            .keyDown, .scrollWheel, .mouseMoved]
+                                            .scrollWheel, .mouseMoved]
         if switches.contains("--trace-clicks") { observedTypes += [.otherMouseUp] }
         let mask = observedTypes.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        let context = Unmanaged.passUnretained(capture).toOpaque()
-        let hotkeyMask = (CGEventMask(1) << CGEventType.keyDown.rawValue) |
-                         (CGEventMask(1) << CGEventType.keyUp.rawValue)
-        guard let hotkeyTap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: hotkeyMask, callback: { _, type, event, context in
-                guard let context else { return Unmanaged.passUnretained(event) }
-                let consumed = MainActor.assumeIsolated {
-                    Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue().consumeHotkey(type, event)
-                }
-                return consumed ? nil : Unmanaged.passUnretained(event)
-            }, userInfo: context
-        ), let hotkeySource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, hotkeyTap, 0) else {
-            capture.emit(["kind": "error", "code": "HOTKEY_TAP_UNAVAILABLE",
-                          "detail": "Could not create the recording hotkey filter"])
-            exit(2)
-        }
-        CGEvent.tapEnable(tap: hotkeyTap, enable: false)
         let tapBridge = EventTapBridge(capture: capture)
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
@@ -2150,7 +1867,6 @@ struct RecorderCommand {
             }, userInfo: Unmanaged.passUnretained(tapBridge).toOpaque()
         ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             capture.emit(["kind": "error", "code": "TAP_UNAVAILABLE"])
-            CFMachPortInvalidate(hotkeyTap)
             exit(2)
         }
         CGEvent.tapEnable(tap: tap, enable: false)
@@ -2159,11 +1875,9 @@ struct RecorderCommand {
         guard application.setActivationPolicy(.accessory) else {
             capture.emit(["kind": "error", "code": "CAPTURE_APPKIT_SETUP", "detail": "Could not set accessory activation policy"])
             CFMachPortInvalidate(tap)
-            CFMachPortInvalidate(hotkeyTap)
             exit(2)
         }
         NSWindow.allowsAutomaticWindowTabbing = false
-        let loop = CFRunLoopGetMain()
         let workspace = NSWorkspace.shared.notificationCenter
         let screens = NotificationCenter.default
         let focusObserver = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
@@ -2178,8 +1892,7 @@ struct RecorderCommand {
             MainActor.assumeIsolated { capture.checkSession() }
         }
         DispatchQueue.main.async {
-            CFRunLoopAddSource(loop, hotkeySource, .commonModes)
-            capture.prepare(tap: tap, hotkeyTap: hotkeyTap, seconds: seconds)
+            capture.prepare(tap: tap, seconds: seconds)
             RunLoop.main.add(tick, forMode: .common)
         }
         application.run()
@@ -2188,10 +1901,7 @@ struct RecorderCommand {
         screens.removeObserver(screenObserver)
         tapBridge.stop()
         CGEvent.tapEnable(tap: tap, enable: false)
-        CGEvent.tapEnable(tap: hotkeyTap, enable: false)
-        CFRunLoopRemoveSource(loop, hotkeySource, .commonModes)
         CFMachPortInvalidate(tap)
-        CFMachPortInvalidate(hotkeyTap)
         capture.closeIndicator()
         capture.flushOutput()
         exit(capture.failed ? 1 : 0)

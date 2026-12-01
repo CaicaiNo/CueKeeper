@@ -232,7 +232,7 @@ test('record pipes hover and Cmd+V into one flow, with clipboard content only on
   const seen = Date.now();
   writeFileSync(helper, `#!/usr/bin/env node
 const rows = [
-  { kind: 'ready', indicator: false, hotkeysFiltered: true, identity: null },
+  { kind: 'ready', indicator: false, keyboardCaptured: false, identity: null },
   { kind: 'hover', point: [420, 319], dwellMs: 320, t: 120, seen: ${seen} },
   { kind: 'key', key: 'v', modifiers: ['meta'], t: 900, seen: ${seen} },
 ];

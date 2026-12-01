@@ -377,30 +377,18 @@ private final class IndicatorControlPanel: NSPanel {
         let buttonY: CGFloat = 10
         if mode == .recording {
             let pause = makeButton(symbol: "pause.fill", tint: .white,
-                                   tooltip: "暂停（⌃⌥P）", action: #selector(pausePressed))
+                                   tooltip: "暂停", action: #selector(pausePressed))
             pause.frame = NSRect(x: 0, y: buttonY, width: 24, height: 24)
             view.addSubview(pause)
-            view.addSubview(shortcutLabel("⌃⌥P", x: 0, width: 24))
             pauseButton = pause
         }
         let stop = makeButton(symbol: "stop.fill", tint: accent,
-                              tooltip: mode == .replay ? "结束回放（⌃⌥X）" : "停止录制（⌃⌥X）",
+                              tooltip: mode == .replay ? "结束回放" : "停止录制",
                               action: #selector(stopPressed))
         let stopX: CGFloat = mode == .recording ? 30 : 0
         stop.frame = NSRect(x: stopX, y: buttonY, width: 24, height: 24)
         view.addSubview(stop)
-        view.addSubview(shortcutLabel("⌃⌥X", x: stopX, width: 24))
         stopButton = stop
-    }
-
-    private func shortcutLabel(_ text: String, x: CGFloat, width: CGFloat) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
-        label.textColor = NSColor.white.withAlphaComponent(0.62)
-        label.alignment = .center
-        label.lineBreakMode = .byClipping
-        label.frame = NSRect(x: x, y: 0, width: width, height: 9)
-        return label
     }
 
     private func makeButton(symbol: String, tint: NSColor, tooltip: String,
@@ -422,7 +410,7 @@ private final class IndicatorControlPanel: NSPanel {
     func update(paused: Bool) {
         guard let pauseButton else { return }
         let symbol = paused ? "play.fill" : "pause.fill"
-        let tooltip = paused ? "继续（⌃⌥P）" : "暂停（⌃⌥P）"
+        let tooltip = paused ? "继续" : "暂停"
         pauseButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
         pauseButton.toolTip = tooltip
     }

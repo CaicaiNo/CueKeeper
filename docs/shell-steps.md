@@ -8,7 +8,7 @@ CLI、工作台、录制器和桌面适配器都以启动 CueKeeper 的非 root 
 
 准备测试夹具、清理测试目录、启动用户级服务和发送测试 API 请求都用用户态。确有需要时，可将重启一个专用系统级测试服务、重置一个由 root 管理的测试夹具作为固定任务委托给管理员。系统级服务须由现有服务管理器接管生命周期。流程用显式步骤启停服务，失败停止后也要由环境自身清理测试状态。首版无需远程执行、容器编排或新增运行时依赖。
 
-CueKeeper 整体使用 root 会让导入的命令、测试工作台和桌面适配器都获得管理员能力，还可能把报告、缓存和测试文件写成 root 属主。macOS 按应用或二进制身份管理 Accessibility、输入监控等隐私权限，UID 0 无法代替相应的授权或登录用户的图形会话。拒绝整机 root 模式。[Apple Accessibility 帮助](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) · [Apple PPPC 文档](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)
+CueKeeper 整体使用 root 会让导入的命令、测试工作台和桌面适配器都获得管理员能力，还可能把报告、缓存和测试文件写成 root 属主。macOS 按应用或二进制身份管理 Accessibility 等隐私权限，UID 0 无法代替相应的授权或登录用户的图形会话。拒绝整机 root 模式。[Apple Accessibility 帮助](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) · [Apple PPPC 文档](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)
 
 ## Flow 契约
 

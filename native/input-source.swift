@@ -1,7 +1,7 @@
 // Read and select macOS text input sources through the Carbon TIS API.
 //
 // The helper only lists sources, reports the current one and selects one by ID;
-// it never types, opens a window or asks for Accessibility/Input Monitoring.
+// it never types, opens a window or asks for Accessibility.
 // Every command prints one JSON envelope: { ok: true, data } or
 // { ok: false, error: { code, message } }.
 import Foundation

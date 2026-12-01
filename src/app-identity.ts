@@ -110,7 +110,7 @@ function helperPath() {
 
 /**
  * Calls the native helper. The helper prints one JSON envelope per invocation
- * and never asks for Accessibility or Input Monitoring: it only reads
+ * and never asks for Accessibility: it only reads
  * NSRunningApplication, CGWindowList and the bundle on disk.
  */
 export function nativeIdentityProbe(executable = helperPath()): IdentityProbe {

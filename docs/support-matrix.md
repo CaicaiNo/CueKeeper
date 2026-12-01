@@ -62,14 +62,16 @@
 
 ## 键盘与文本
 
+**新录制不监听键盘。** 全局 v2 录制点击可编辑控件时只生成 `paste` 占位步骤和输入参数，文字由操作者在工作台或 `--inputs` 提供。下表保留旧 flow 的回放能力，以及兼容路径的行为说明；新 helper 不再产生 `type` / `key` 步骤，也不读取剪贴板或输入法。
+
 | 操作 | 录制 | 回放 | 离线测试 | 真机状态 | 错误码 |
 | --- | --- | --- | --- | --- | --- |
-| ASCII 文本输入 | 支持。按焦点可编辑控件与 2 s 时间间隔合并为 `type`；焦点标记迟滞时（Safari 常见）先延迟约 80 ms 重读一次快照，仍无焦点则回退到最近一次左键点击的可编辑控件，并要求该控件自身的 value/text 已包含本次输入的字符 | 支持。驱动 `type <ref> --stdin`，文本不进 argv；headed 回放带 `--headed`，无头回放不带。默认不碰输入法（不读 TIS、不切换、不恢复），需要自动切换时加 `--input-source-switch` | `test/cuekeeper.test.mjs`（录制 click/type/key）、`test/safari-text.test.mjs`（延迟重读、点击回退、值证据、保护/非可编辑拒绝）、`test/type-headed.test.mjs`（headed/无头参数、错误码保留）、`test/ime.test.mjs`（默认零 TIS 调用、开启后的切换/恢复） | 未验证 → HAOC-76/87 | `UNSAFE_TEXT_TARGET`（录制：无焦点且无可用点击回退、或控件值未显示输入）、`SECURE_INPUT`（录制）、`UNSAFE_TARGET`（回放：安全控件或无 ref）、`TARGET_NOT_READY`（窗口切换后首次输入，目标在就绪预算内不可证明：起步 1.5 s，按读取耗时自适应，上限 4 s）；开启守卫后另见 `IME_*` |
-| Chrome / Chromium 页面文本输入 | 支持。与 ASCII 文本输入同一路径，目标为 web 可编辑控件 | 支持，走 headed 注入：`run --headed` 下驱动 `type <ref> --headed --stdin`，文本仍只走 stdin。无头路径对 web 内容会失败，不静默降级 | `test/type-headed.test.mjs`（headed 参数、stdin 文本、`ACTION_FAILED` 原样保留且不重试） | 修复前真机已复现 `ACTION_FAILED`；修复后的真机回放待 HAOC-87（需先获批时间窗） | `ACTION_FAILED`（web 内容走无头注入时）、`UNSAFE_TARGET` |
-| 快捷键 / 特殊键 | 支持。ANSI 可打印键与方向键、F1–F12、修饰键组合；按住重复只记一次并报 `KEY_REPEAT` | 支持。驱动 `press <combo> --window-id`；窗口切换后首次按键先证明窗口 `bounds` 稳定 | `test/cuekeeper.test.mjs`、`test/recording-hotkeys` | 未验证 → HAOC-76/87 | `UNSUPPORTED_KEY`（录制警告）、`UNSUPPORTED_EVENT`（录制警告）、`KEY_REPEAT`（录制警告）、`TARGET_NOT_READY`（切换后窗口在就绪预算内不稳定：起步 1.5 s，按读取耗时自适应，上限 4 s） |
-| 复制 Cmd+C | 支持。录为 `key: meta+c`；即使开启 `--clipboard` 也不在按键瞬间读取复制结果，内容由后续 Cmd+V 固化 | 支持。驱动 `press meta+c` | `test/cuekeeper.test.mjs`（快捷键路径）、`test/input-ii.test.mjs`（Cmd+V 固化） | 未验证 → HAOC-76/87（真实复制选区） | `UNSUPPORTED_KEY`（录制警告，非 ANSI 键）、`UNSAFE_TEXT_TARGET`（仅文本输入路径） |
-| 粘贴（文本剪贴板） | 默认关闭，只记 `key: meta+v`。`record --clipboard` 显式开启后，在 Cmd+V 时读取 pasteboard：只有 ≤4000 字符的纯文本会固化为 `kind: "paste"`，目标取当时唯一聚焦的可编辑、非安全控件；图片 / 文件 URL / 超长 / 含 NUL / 读失败 / 无安全目标都保留快捷键并给警告 | 支持。先 `focus <ref>`，再 `clipboard-set --stdin` 写入记录文本，最后 `press meta+v --window-id`；不把文本放进 argv | `test/input-ii.test.mjs`（录制固化、默认关闭、各类回退、回放调用、适配器参数、内容不进报告 / viewer） | 未验证 → HAOC-76/87（真实 Cmd+V、富文本、图片/文件粘贴、剪贴板所有权） | `CLIPBOARD_UNSUPPORTED_TYPE`、`CLIPBOARD_TOO_LARGE`、`CLIPBOARD_INVALID_TEXT`、`CLIPBOARD_READ_FAILED`、`UNSAFE_CLIPBOARD_TARGET`（录制警告）、`UNSAFE_TARGET`（回放：非可编辑或安全控件） |
-| 中文 / 非 ASCII（IME 提交文本） | 部分。只记录提交后的 Unicode 文本，记为 `type` 并带 `ime: true`，同时报 `IME_COMPOSITION_UNSUPPORTED`；组合中间态、候选框与逐键物理输入不记录 | 支持文本插入：驱动 `type <ref> --stdin` 写入 Unicode；不重放拼音/候选框，需要物理按键的自绘输入框不支持 | `test/input-ii.test.mjs`（录制合并、IME 标记、回放 Unicode） | 未验证 → HAOC-76/87（中文输入法、候选选择、终端 / 自绘控件） | `IME_COMPOSITION_UNSUPPORTED`（录制警告）、`UNSUPPORTED_TEXT`（仍有不可打印字符时）、`UNSAFE_TEXT_TARGET`、`SECURE_INPUT` |
+| ASCII 文本输入 | **新录制不采集。** 点击可编辑控件生成 `paste` 占位 + 输入参数；旧 flow 的 `type` 仍可回放 | 支持旧 `type`。驱动 `type <ref> --stdin`，文本不进 argv；headed 回放带 `--headed`，无头回放不带 | `test/record-v2.test.mjs`（可编辑点击占位、键盘事件忽略）、`test/run-v2.test.mjs`（旧 `type` 回放）、`test/safari-text.test.mjs`（旧路径兼容） | 新路径离线通过；真实粘贴待验收 | `INPUT_MISSING`（新 `paste` 占位未填值）、`UNSAFE_TARGET`（回放：安全控件或无 ref） |
+| Chrome / Chromium 页面文本输入 | **新录制不采集。** 点击页面可编辑控件生成 `paste` 占位；旧 flow 的 `type` 仍可回放 | 新路径先 `focus <ref>` 再 `press meta+v`；旧 `type` 走 headed 注入 | `test/record-v2.test.mjs`、`test/run-v2.test.mjs`、`test/type-headed.test.mjs`（旧路径） | 新粘贴路径待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`、`ACTION_FAILED`（旧 `type`） |
+| 快捷键 / 特殊键 | **新录制不采集。** helper 不监听键盘；旧 flow 的 `key` 仍可回放 | 支持旧 `key`。驱动 `press <combo> --window-id` | `test/cuekeeper.test.mjs`（旧路径）、`test/no-keyboard.test.mjs`（新 helper 无键盘 tap） | 新 helper 离线/构建通过 | `KEYBOARD_CAPTURE_UNCONFIRMED`（helper 未声明忽略键盘）、`TARGET_NOT_READY`（旧 `key` 回放） |
+| 复制 Cmd+C | **新录制不采集。** 旧 flow 可回放 `key: meta+c` | 支持旧 `key`。驱动 `press meta+c` | `test/cuekeeper.test.mjs`（旧路径）、`test/input-ii.test.mjs`（旧粘贴固化） | 旧路径待真机验收 | 无新增 |
+| 粘贴（可编辑控件） | **主路径。** 点击可编辑控件自动生成 `paste` 占位和输入参数（`text_1`…）；不读取键盘或剪贴板 | 先 `focus <ref>`，再 `clipboard-set --stdin` 写入本次输入，最后 `press meta+v --window-id`；文本不进 argv | `test/record-v2.test.mjs`（占位、忽略键盘、无 sidecar）、`test/run-v2.test.mjs`（focus → clipboard → Cmd+V）、`test/input-ii.test.mjs`（旧剪贴板路径） | 待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`（安全或非可编辑） |
+| 中文 / 非 ASCII（IME 提交文本） | **新录制不采集。** 点击可编辑控件生成 `paste` 占位；文本经剪贴板写入 | 新路径支持任意 Unicode 文本；旧 `type` 仍可用 `type --stdin` | `test/record-v2.test.mjs`、`test/run-v2.test.mjs`、`test/input-ii.test.mjs`（旧路径） | 待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET` |
 
 ### 浏览器文本输入的已知限制
 
@@ -102,7 +104,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | 中键 / 其它鼠标键 | 跳过，报 `UNSUPPORTED_CLICK` / `UNSUPPORTED_EVENT` 警告 | `button` 只接受 `left` / `right`，其它值 schema 拒绝 | 后续单 |
 | 四击及以上 | 按三击记录，报 `MULTI_CLICK_TRUNCATED` 警告 | `count` 上限为 3，更大的值 schema 拒绝 | 本单边界 |
 | 非文本剪贴板（图片 / 文件 URL / 富文本） | 开启 `--clipboard` 也只读取纯文本；其它类型保留 Cmd+V 快捷键并报 `CLIPBOARD_UNSUPPORTED_TYPE` | `paste` 只承载文本；回放读当时系统剪贴板 | HAOC-94 边界 / 后续单 |
-| IME 候选框、marked text 逐帧过程与逐键物理输入 | 只记提交后的 Unicode 文本，标 `ime: true` 并报 `IME_COMPOSITION_UNSUPPORTED` | `type` 只做文本插入，不重放组合过程 | HAOC-87 |
+| IME 候选框、marked text 逐帧过程与逐键物理输入 | 新录制不监听键盘；点击可编辑控件只生成 `paste` 占位 | 文本经剪贴板整体粘贴，不重放组合过程；旧 `type` 只做文本插入 | HAOC-87 |
 | 滚轮惯性 / 动量复刻 | 只合并并记录实际 delta | 按记录值重放，不复刻惯性 | HAOC-87 |
 | 多显示器 / 缩放 / 负坐标落点 | 记录当前屏幕逻辑点 | 只保证同一显示布局；布局变化可能失败 | HAOC-76/87 |
 | 游戏 / 远程桌面场景 | — | 不承诺 | 不在范围 |
@@ -181,12 +183,9 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | `CAPTURE_STARTUP` | 录制开头（第一个可重放步骤之前）没有窗口证据的事件——500 ms 内无窗口的事件，以及任何时刻开头的 `CAPTURE_SCOPE_UNVERIFIED` 缺口——被当作启动噪音丢弃 | 是（录制警告） |
 | `SNAPSHOT_UNAVAILABLE` | 指针手势的兜底读树失败，该手势记缺口。只有「预算用尽」（驱动 `complete:false`）且是只读手势（悬停 / 文本兜底）才会重试一次，两次合计受 4 s 截止时间约束；`truncated` / `identity_unproven` 不重试，第二次读失败时保留第一次失败应有的缺口 | 是（录制警告 + 缺口） |
 | `SNAPSHOT_SLOW_READ` | 第一次读用尽驱动观测预算（`complete:false`，窗口在改标题/加载目录/重绘），重试读到完整树且仍覆盖该手势的点位；步骤保留，不产生缺口 | 是（录制警告） |
-| `TAP_SLOW_CALLBACK` | 主线程处理一条事件耗时 ≥250 ms。系统 tap 回调本身已移到独立线程并立即返回，不再受主线程阻塞影响；指针类事件的 AX 工作受 120 ms 总预算约束，键盘类 300 ms，单次读取上限 0.1 s，输出写入移到后台队列；只是诊断，不产生缺口 | 是（录制警告，前 3 次） |
-| `HOTKEY_TAP_RECOVERED` | 录制热键 filter 被系统禁用（主线程繁忙常见），已重新启用；录制继续，暂停/停止快捷键可能短暂失效 | 是（录制警告） |
-| `HOTKEY_TAP_UNAVAILABLE` | 录制热键 filter 端口已消失，无法重新启用；录制继续，但暂停/停止快捷键不可用，需要从工作台或 CLI 停止 | 是（录制警告），不结束录制 |
-| `TEXT_UNVERIFIABLE` | 聚焦控件读不出来（AX 超时/预算用尽），无法证明它不是安全输入：字符不输出，整段只报一次 `STALE_CAPTURE`（`detail: text_unverifiable`） | 是（录制警告 + 缺口） |
+| `TAP_SLOW_CALLBACK` | 主线程处理一条事件耗时 ≥250 ms。系统 tap 回调本身已移到独立线程并立即返回；指针类 AX 工作受 120 ms 总预算约束，单次读取上限 0.1 s；只是诊断，不产生缺口 | 是（录制警告，前 3 次） |
+| `KEYBOARD_IGNORED` | 旧 helper 仍送来键盘事件；新录制忽略其内容和步骤，可编辑点击生成的占位步骤负责文本 | 是（录制警告，一次） |
 | `TAP_INTERRUPTED` | 系统禁用了 tap（回调过慢或用户态禁用）：立刻重新启用，间隔内输入无法证明未丢，因此保留 `STALE_CAPTURE` 缺口；detail 带原因、上一次回调耗时与在处理什么 | 是（录制警告 + 缺口） |
-| `IME_COMPOSITION_UNSUPPORTED` | 录到 IME 提交的 Unicode 文本；组合过程不重放 | 是（录制警告），文本本身会入 flow |
 | `OUTSIDE_WINDOW` | 点击或滚动落在录制开始时的目标窗口之外 | 否，录制失败 |
 | `WINDOW_CHANGED` / `WINDOW_MISMATCH` / `WINDOW_NOT_FOUND` | 回放时窗口 ID、标题或前台状态与绑定的窗口不一致 | 否，不会点错窗口 |
 
