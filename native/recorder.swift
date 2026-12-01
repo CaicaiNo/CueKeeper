@@ -424,7 +424,8 @@ final class Capture {
      * pointer. A missing or conflicting owner is reported as a gap; the
      * TypeScript engine never fills it in from another window's snapshot.
      */
-    private func pointerEvidence(point: CGPoint, target: GlobalPointerTarget) -> GlobalPointerEvidence {
+    private func pointerEvidence(point: CGPoint, target: GlobalPointerTarget,
+                                 forClick: Bool = false) -> GlobalPointerEvidence {
         let stackWindow = target.window
         var stackPid: Int32?
         var stackApp: String?
@@ -499,7 +500,10 @@ final class Capture {
                         let identity = selection?.identity
                         role = identity?.role ?? hitRole
                         name = identity?.name
-                        if var identity = selection?.identity, let element = selection?.element {
+                        // Identity and geometry are click evidence only. Hover
+                        // and scroll events never emit a hit, so three extra AX
+                        // reads per pointer sample would only spend the budget.
+                        if var identity = selection?.identity, let element = selection?.element, forClick {
                             identity.identifier = axString(element, "AXIdentifier")
                             if let position = axPoint(element, kAXPositionAttribute as String),
                                let size = axSize(element, kAXSizeAttribute as String) {
@@ -1520,7 +1524,7 @@ final class Capture {
                     destination: targetPID.flatMap { $0 > 0 ? $0 : nil },
                     predatesFocus: sample.timestamp > 0 && sample.timestamp < focusChangedAtNs
                 )
-                pendingPointEvidence = pointerEvidence(point: sample.location, target: target)
+                pendingPointEvidence = pointerEvidence(point: sample.location, target: target, forClick: true)
             }
         case .unmatchedUp where type == .leftMouseUp || type == .rightMouseUp:
             (reason, click, drag) = pointer.release(sample, modifiers: modifierNames(modifiers))

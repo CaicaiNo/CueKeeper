@@ -159,6 +159,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | `HOVER_SCREEN_FALLBACK` | 元素型悬停的窗口/元素已不能证明（四类解析失败）且该步保留了录制点，改按屏幕坐标移动指针；报告 `deliveredVia: "screen_point"`，message 带原始错误码 | 否，降级成功；指针只移动与停留 |
 | `UNTARGETED_FILE_CLICK` | 全局录制里 Finder 的点击没命中任何有名字的文件项，或点击打开了文件夹、事后读到的已是另一个标题的窗口；事件标题也已是目的目录、无法区分点击前后画面时同样保留坐标；启动 500 ms 内的首次点击也不会被启动检查提前改写旧标题（同坐标可能压着另一个文件，不能据此命名） | 是（录制警告），回放前需改成有名字的元素 |
 | `CLICK_NAMED_FROM_CACHED_TREE` | 点击改变了窗口（Finder 跟随目录、页面切换），点击自己的读树已经看不到被点的控件，改用录制先前为该窗口读到的树命名 | 是（录制警告），步骤是元素目标 |
+| `CLICK_NAMED_FROM_NATIVE_HIT` | 窗口切换/替换期间点击暂时是作用域缺口，但 helper 在点击瞬间命中了同一 app/进程/窗口内、bounds 覆盖点击点的命名控件；后续输入证明点击已发生后按该控件记元素步骤 | 是（录制警告），步骤是元素目标 |
 | `CLICK_NAMED_BY_PRESSABLE_ANCESTOR` | 命中点是匿名容器，最近的可按键祖先带名字或 identifier；步骤改按该祖先按键 | 是（录制警告），回放目标更准确 |
 | `CLICK_NAMED_BY_NEARBY_CONTROL` | 命中点是匿名容器，只有一个**可操作**（有 action ref 或 press action）且有名字 / identifier 的后代或兄弟控件，且其 bounds **覆盖落点**；步骤改按该控件。只在 24 pt 内但不覆盖落点、或 `hidden` 的控件/静态标签不算目标 | 是（录制警告），回放目标更准确 |
 | `CLICK_AMBIGUOUS_CANDIDATES` | 匿名命中点附近有多个可操作的命名候选，或多个候选覆盖落点，无法证明点击的是哪一个；保留坐标，不挑第一个，也不再退到更大的命名父级 | 是（录制警告），回放前需改成元素 |

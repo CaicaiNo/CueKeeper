@@ -497,6 +497,41 @@ struct RecordingPointerTests {
         missingGeometry.hit = unpositionedHit
         precondition(missingGeometry.fields(forClick: true)["hit"] == nil)
 
+        // Malformed AX geometry is dropped before it can reach the strict
+        // protocol parser: NaN would trap the integer conversion, and a zero or
+        // out-of-range frame would make the parser reject the whole event line.
+        func invalidGeometry(_ bounds: CGRect) -> GlobalPointerEvidence {
+            var evidence = installerEvidence
+            var hit = installerHit
+            hit.bounds = bounds
+            evidence.hit = hit
+            return evidence
+        }
+        let invalidFrames = [
+            CGRect(origin: CGPoint(x: .nan, y: 440), size: CGSize(width: 108, height: 66)),
+            CGRect(origin: CGPoint(x: 850, y: .infinity), size: CGSize(width: 108, height: 66)),
+            CGRect(origin: CGPoint(x: 850, y: 440), size: CGSize(width: 0, height: 66)),
+            CGRect(origin: CGPoint(x: 850, y: 440), size: CGSize(width: 108, height: -3)),
+            CGRect(origin: CGPoint(x: 100_001, y: 440), size: CGSize(width: 108, height: 66)),
+            CGRect(origin: CGPoint(x: 850, y: 440), size: CGSize(width: 100_001, height: 66)),
+        ]
+        for frame in invalidFrames {
+            precondition(invalidGeometry(frame).fields(forClick: true)["hit"] == nil)
+        }
+        var longRole = installerHit
+        longRole.role = String(repeating: "A", count: 129)
+        var longRoleEvidence = installerEvidence
+        longRoleEvidence.hit = longRole
+        precondition(longRoleEvidence.fields(forClick: true)["hit"] == nil)
+
+        // A non-BMP name is cut by UTF-16 units, the unit the protocol counts.
+        var wideName = installerHit
+        wideName.name = String(repeating: "😀", count: 200)
+        var wideNameEvidence = installerEvidence
+        wideNameEvidence.hit = wideName
+        let boundedName = (wideNameEvidence.fields(forClick: true)["hit"] as? [String: Any])?["name"] as? String
+        precondition(boundedName != nil && boundedName!.utf16.count <= 256)
+
         precondition(lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_000_000_000))
         precondition(!lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_100_000_000))
         return 14

@@ -3242,8 +3242,136 @@ test('a named Installer button survives its window replacement', async () => {
 
   const flow = recording.finish();
   assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'focus_window', 'click', 'click']);
-  assert.deepEqual(flow.steps[2].target, { kind: 'element', role: 'button', name: '同意' });
+  assert.deepEqual(flow.steps[2].target, {
+    kind: 'element', role: 'button', name: '同意', identifier: 'agree',
+  });
   assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+});
+
+// The native hit is only an address when the event itself proves the control:
+// same window, a frame covering the point, and a name or identifier.
+test('native hit evidence only names a control the click itself proves', async () => {
+  const installer = {
+    app: 'com.apple.installer', pid: 300, processInstance: NOW,
+    windowNumber: 51, windowTitle: '安装aTrust',
+  };
+  const record = async hit => {
+    const recording = new GlobalRecording(async () => assert.fail('no window tree expected'), { now: () => NOW });
+    await recording.add(parseCaptureEvent({
+      kind: 'click', t: 100, seen: NOW + 100, focusGeneration: 1, secure: false,
+      point: [904, 473], count: 1, decision: 'record',
+      owner: { ...installer, role: 'AXButton', name: '继续' },
+    }));
+    await recording.add(parseCaptureEvent({
+      kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
+      point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+      owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+      ...(hit ? { hit } : {}),
+    }));
+    await recording.add(parseCaptureEvent({
+      kind: 'focus', t: 210, seen: NOW + 210, focusGeneration: 2, secure: false,
+      owner: { ...installer, windowNumber: 52 },
+    }));
+    return recording.finish();
+  };
+
+  // A frame that does not cover the click point proves nothing about the point.
+  const outside = await record({ role: 'AXButton', name: '同意', bounds: [100, 100, 20, 20] });
+  assert.deepEqual(outside.steps[2].target, { kind: 'point', point: [904, 473] });
+
+  // A bare role cannot address one control.
+  const anonymous = await record({ role: 'AXButton', bounds: [850, 440, 108, 66] });
+  assert.deepEqual(anonymous.steps[2].target, { kind: 'point', point: [904, 473] });
+
+  // An identifier alone is a usable address for a control with no label.
+  const identified = await record({ role: 'AXButton', identifier: 'agree', bounds: [850, 440, 108, 66] });
+  assert.deepEqual(identified.steps[2].target, {
+    kind: 'element', role: 'button', identifier: 'agree',
+  });
+
+  // Without a hit, the next generation's focus still proves only activation.
+  const recording = new GlobalRecording(async () => assert.fail('no window tree expected'), { now: () => NOW });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW + 100, focusGeneration: 1, secure: false,
+    point: [904, 473], decision: 'record',
+    owner: { ...installer, role: 'AXButton', name: '继续' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
+    point: [904, 473], decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 210, seen: NOW + 210, focusGeneration: 3, secure: false,
+    owner: { ...installer, windowNumber: 52 },
+  }));
+  const activation = recording.finish();
+  assert.deepEqual(activation.steps.map(step => step.kind), ['click', 'focus_window']);
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'));
+});
+
+// The full Installer path: a named click survives the replacement window, the
+// authorization trigger stays before the secure interval, the cancel stays
+// inside it, and a genuinely blank click is still a point with its warning.
+test('the Installer authorization sequence keeps every named click', async () => {
+  const recording = new GlobalRecording(async () => assert.fail('named clicks need no tree read'), { now: () => NOW });
+  const installer = {
+    app: 'com.apple.installer', pid: 300, processInstance: NOW,
+    windowNumber: 51, windowTitle: '安装aTrust',
+  };
+  const click = (t, extra = {}) => parseCaptureEvent({
+    kind: 'click', t, seen: NOW + t, focusGeneration: 1, secure: false,
+    point: [904, 473], count: 1, decision: 'record', ...extra,
+  });
+  await recording.add(click(100, { owner: { ...installer, role: 'AXButton', name: '继续' } }));
+  await recording.add(click(200, {
+    focusGeneration: 2, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+    hit: { role: 'AXButton', name: '同意', identifier: 'agree', bounds: [850, 440, 108, 66] },
+  }));
+  await recording.add(click(300, {
+    focusGeneration: 2, secure: true,
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '安装' },
+  }));
+  await recording.add(click(400, {
+    focusGeneration: 2, secure: true,
+    owner: {
+      app: 'com.apple.SecurityAgent', pid: 8, securityAgent: true,
+      role: 'AXButton', name: '取消',
+    },
+  }));
+  await recording.add(click(500, {
+    focusGeneration: 3,
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '关闭' },
+  }));
+  // A real blank area: the window is proved but no control is under the point.
+  await recording.add(click(600, {
+    focusGeneration: 3, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: { ...installer, windowNumber: 52 },
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind),
+    ['click', 'focus_window', 'click', 'click', 'click', 'click', 'click']);
+  assert.deepEqual(flow.steps.map(step => step.target), [
+    { kind: 'element', role: 'button', name: '继续' },
+    undefined,
+    { kind: 'element', role: 'button', name: '同意', identifier: 'agree' },
+    { kind: 'element', role: 'button', name: '安装' },
+    { kind: 'element', role: 'button', name: '取消' },
+    { kind: 'element', role: 'button', name: '关闭' },
+    { kind: 'point', point: [904, 473] },
+  ]);
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.doesNotThrow(() => parseFlowV2(flow));
+  const codes = recording.captureWarnings.map(warning => warning.code);
+  assert.ok(codes.includes('CLICK_NAMED_FROM_NATIVE_HIT'));
+  assert.ok(codes.includes('CLICK_UNPROVEN'));
+  assert.ok(!codes.includes('CAPTURE_SCOPE_UNVERIFIED'));
+  // No secure content is stored: only the explicit cancel click is kept.
+  assert.equal(flow.steps[4].secure, true);
+  assert.ok(!JSON.stringify(flow).includes('password'));
 });
 
 // The second press of a double click names the control the first press could
@@ -4768,6 +4896,27 @@ test('capture protocol rejects a malformed global event', () => {
   });
   assert.equal(valid.kind, 'click');
   assert.equal(valid.point[0], 10);
+  // A native hit is address evidence, so its frame and identity are bounded
+  // exactly like focus evidence, and the error names the hit field.
+  const hitClick = hit => ({
+    kind: 'click', t: 1, seen: 1, focusGeneration: 1, secure: false, point: [1, 1], hit,
+  });
+  assert.throws(() => parseCaptureEvent(hitClick({
+    role: 'AXButton', name: 'x', bounds: [0, 0, 100_001, 10],
+  })), /hit\.bounds width/);
+  assert.throws(() => parseCaptureEvent(hitClick({
+    role: 'AXButton', name: 'x', identifier: '   ', bounds: [0, 0, 10, 10],
+  })), /hit\.identifier/);
+  assert.throws(() => parseCaptureEvent(hitClick({
+    role: '   ', name: 'x', bounds: [0, 0, 10, 10],
+  })), /hit\.role/);
+  // Whitespace is trimmed and a blank name is not stored as an identity.
+  const normalized = parseCaptureEvent(hitClick({
+    role: ' AXButton ', name: '  ', identifier: ' agree ', bounds: [0, 0, 10, 10],
+  }));
+  assert.deepEqual(normalized.hit, {
+    role: 'AXButton', identifier: 'agree', bounds: [0, 0, 10, 10],
+  });
   // Secure evidence names why an event was refused, without carrying content.
   const secure = parseCaptureEvent({
     kind: 'text', t: 2, seen: 2, focusGeneration: 3, secure: true,

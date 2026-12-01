@@ -218,14 +218,14 @@ function secureEvidence(value: unknown): SecureEvidence[] | undefined {
   return [...new Set(value)] as SecureEvidence[];
 }
 
-function bounds(value: unknown): CaptureBounds {
-  if (!Array.isArray(value) || value.length !== 4) fail('focus.bounds must be x, y, width, height');
+function bounds(value: unknown, label = 'focus.bounds'): CaptureBounds {
+  if (!Array.isArray(value) || value.length !== 4) fail(`${label} must be x, y, width, height`);
   const [x, y, width, height] = value;
   return [
-    integer(x, 'focus.bounds x', -100_000, 100_000),
-    integer(y, 'focus.bounds y', -100_000, 100_000),
-    integer(width, 'focus.bounds width', 1, 100_000),
-    integer(height, 'focus.bounds height', 1, 100_000),
+    integer(x, `${label} x`, -100_000, 100_000),
+    integer(y, `${label} y`, -100_000, 100_000),
+    integer(width, `${label} width`, 1, 100_000),
+    integer(height, `${label} height`, 1, 100_000),
   ];
 }
 
@@ -256,21 +256,29 @@ function focusEvidence(value: unknown): CaptureFocus {
 function hitEvidence(value: unknown): CaptureHit | undefined {
   if (value === undefined) return undefined;
   const input = object(value);
-  if (typeof input.role !== 'string' || !input.role || input.role.length > 128) {
-    fail('hit.role must be a short string');
+  const role = typeof input.role === 'string' ? input.role.trim() : '';
+  if (!role || role.length > 128) fail('hit.role must be a short string');
+  let name: string | undefined;
+  if (input.name !== undefined) {
+    if (typeof input.name !== 'string' || input.name.length > 256) {
+      fail('hit.name must be a short string');
+    }
+    const trimmed = input.name.trim();
+    if (trimmed) name = trimmed;
   }
-  if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 256)) {
-    fail('hit.name must be a short string');
-  }
-  if (input.identifier !== undefined &&
-      (typeof input.identifier !== 'string' || !input.identifier || input.identifier.length > 512)) {
-    fail('hit.identifier must be a short non-empty string');
+  let identifier: string | undefined;
+  if (input.identifier !== undefined) {
+    if (typeof input.identifier !== 'string' || !input.identifier.trim() ||
+        input.identifier.length > 512) {
+      fail('hit.identifier must be a short non-empty string');
+    }
+    identifier = input.identifier.trim();
   }
   return {
-    role: input.role,
-    ...(input.name === undefined ? {} : { name: input.name }),
-    ...(input.identifier === undefined ? {} : { identifier: input.identifier }),
-    bounds: bounds(input.bounds),
+    role,
+    ...(name === undefined ? {} : { name }),
+    ...(identifier === undefined ? {} : { identifier }),
+    bounds: bounds(input.bounds, 'hit.bounds'),
   };
 }
 

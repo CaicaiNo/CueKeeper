@@ -220,19 +220,44 @@ struct GlobalPointerEvidence {
         "AXWindow", "AXSheet", "AXGroup", "AXScrollArea", "AXLayoutArea", "AXSplitGroup", "AXUnknown",
     ]
 
+    /// The protocol's size limits count UTF-16 units; a Swift `prefix` counts
+    /// graphemes and could still be too long for a non-BMP name.
+    private func boundedUTF16(_ value: String?, _ limit: Int) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        if value.utf16.count <= limit { return value }
+        var result = ""
+        var used = 0
+        for character in value {
+            let length = String(character).utf16.count
+            if used + length > limit { break }
+            result.append(character)
+            used += length
+        }
+        return result.isEmpty ? nil : result
+    }
+
     private func hitFields() -> [String: Any]? {
         guard axOwnerMatches == true, targetMatches, secureEvidence.isEmpty,
-              let hit, let bounds = hit.bounds,
-              bounds.size.width > 0, bounds.size.height > 0 else { return nil }
+              let hit, !hit.role.isEmpty, hit.role.utf16.count <= 128,
+              let bounds = hit.bounds else { return nil }
+        let x = bounds.origin.x.rounded()
+        let y = bounds.origin.y.rounded()
+        let width = bounds.size.width.rounded()
+        let height = bounds.size.height.rounded()
+        // AX can answer NaN, an infinity, or a frame far outside any screen.
+        // Such a value must be dropped here: emitting it would make the strict
+        // TypeScript parser reject the whole line and abort the recording.
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+              abs(x) <= 100_000, abs(y) <= 100_000,
+              width >= 1, width <= 100_000, height >= 1, height <= 100_000 else {
+            return nil
+        }
         var fields: [String: Any] = [
             "role": hit.role,
-            "bounds": [Int(bounds.origin.x.rounded()), Int(bounds.origin.y.rounded()),
-                       Int(bounds.size.width.rounded()), Int(bounds.size.height.rounded())],
+            "bounds": [Int(x), Int(y), Int(width), Int(height)],
         ]
-        if let name = hit.name, !name.isEmpty { fields["name"] = String(name.prefix(256)) }
-        if let identifier = hit.identifier, !identifier.isEmpty {
-            fields["identifier"] = String(identifier.prefix(512))
-        }
+        if let name = boundedUTF16(hit.name, 256) { fields["name"] = name }
+        if let identifier = boundedUTF16(hit.identifier, 512) { fields["identifier"] = identifier }
         return fields
     }
 

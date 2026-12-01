@@ -6,7 +6,7 @@ import { defaultCheckpointTimeoutMs, flowV2Check } from './contracts-v2.js';
 import type { FlowV2, StepV2, WindowScope } from './contracts-v2.js';
 import { appPathsFor } from './apps.js';
 import { parseCaptureEvent } from './capture-protocol.js';
-import type { CaptureEvent, CaptureFocus, CaptureGapCode } from './capture-protocol.js';
+import type { CaptureEvent, CaptureFocus, CaptureGapCode, CaptureHit } from './capture-protocol.js';
 import type { Desktop } from './desktop.js';
 import {
   ElectronAccessibilityGuard, electronAccessibilityCode, electronAccessibilityHint,
@@ -255,6 +255,11 @@ type HeldClick = {
   where: string;
   point: Point;
   binding: WindowBinding;
+  /**
+   * The exact control the helper hit at click time, when its owner and frame
+   * prove it. The focus that settles the press never rewrites this target.
+   */
+  target?: ElementLocator;
 };
 
 function nearPoint(a: Point, b: Point) {
@@ -290,6 +295,13 @@ function nativeLabel(value: unknown) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed && trimmed.length <= 256 ? trimmed : undefined;
+}
+
+/** An accessibility identifier may be longer than a control's label. */
+function nativeIdentifier(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 512 ? trimmed : undefined;
 }
 
 /**
@@ -981,6 +993,7 @@ export class GlobalRecording {
         where: where || 'an unnamed control',
         point: event.point,
         binding,
+        target: this.hitTarget(binding, event),
       };
       return;
     }
@@ -1413,6 +1426,37 @@ export class GlobalRecording {
     this.warn('NATIVE_ELEMENT_FALLBACK',
       'A click was kept from the helper\'s element evidence because the window tree did not name the element');
     return { kind: 'element', role: snapshotRole(role), name };
+  }
+
+  /**
+   * The control the helper hit at the moment of the click, when the event
+   * itself proves the address: the same app, process and window as the binding,
+   * no secure evidence, and a frame that covers the click point. A role alone
+   * or an anonymous container cannot address one control, so those stay on the
+   * conservative point/activation paths.
+   */
+  private hitTarget(
+    binding: WindowBinding,
+    event: Extract<CaptureEvent, { kind: 'click' }>,
+  ): ElementLocator | undefined {
+    const hit: CaptureHit | undefined = event.hit;
+    const owner = event.owner;
+    if (!hit || event.secure || event.focus?.secure || owner?.securityAgent) return undefined;
+    if (!owner?.app || owner.pid === undefined || owner.windowNumber === undefined) return undefined;
+    if (binding.app !== owner.app || binding.pid !== owner.pid) return undefined;
+    if (binding.windowNumber !== owner.windowNumber) return undefined;
+    if ((binding.processInstance ?? 0) !== (owner.processInstance ?? 0)) return undefined;
+    const [x, y, width, height] = hit.bounds;
+    if (!contains({ x, y, width, height }, event.point)) return undefined;
+    const role = snapshotRole(hit.role);
+    const name = nativeLabel(hit.name);
+    const identifier = nativeIdentifier(hit.identifier);
+    if (scopeRoles.has(role) || (!name && !identifier)) return undefined;
+    return {
+      kind: 'element', role,
+      ...(name === undefined ? {} : { name }),
+      ...(identifier === undefined ? {} : { identifier }),
+    };
   }
 
   /**
@@ -3208,6 +3252,34 @@ export class GlobalRecording {
   }
 
   /**
+   * Enriches a click-time native identity with the path or index a pre-click
+   * tree gives the same control. The native identity is never replaced: the
+   * resolved node must have the same role and name/identifier and still cover
+   * the point the press landed on. A later tree is never consulted.
+   */
+  private completeHeldFromCache(
+    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>, target: ElementLocator,
+  ): ElementLocator | undefined {
+    const snapshot = this.preClickTree(binding, event).snapshot;
+    if (!snapshot) return undefined;
+    let located: Located;
+    try {
+      located = resolve(snapshot, target);
+    } catch {
+      return undefined;
+    }
+    if (!located.node.bounds || !contains(located.node.bounds, event.point)) return undefined;
+    if (located.node.role !== target.role) return undefined;
+    if (target.identifier !== undefined) {
+      if (located.node.identifier !== target.identifier) return undefined;
+    } else {
+      const names = elementNames(snapshot.tree);
+      if ((names.get(located.node) ?? '') !== (target.name ?? '')) return undefined;
+    }
+    return toLocator(snapshot, located);
+  }
+
+  /**
    * Drops a reused tree that was read before the click moved focus inside this
    * window: the text that follows has no focus evidence, and the old tree would
    * name the control the caret just left.
@@ -3361,22 +3433,37 @@ export class GlobalRecording {
       });
       return;
     }
-    // The trees already read are all this click can be named from; the click
-    // itself happened before any of them, and reading again now would describe
-    // the screen the following event changed.
-    const settled = this.settledLookup(pending.binding, {
-      point: pending.point, seen: pending.seen,
-    } as Extract<CaptureEvent, { kind: 'click' }>, { cache: false });
+    // Without a native target, the trees already read are all this click can be
+    // named from; the click itself happened before any of them, and reading
+    // again now would describe the screen the following event changed.
+    const settled = pending.target
+      ? undefined
+      : this.settledLookup(pending.binding, {
+        point: pending.point, seen: pending.seen,
+      } as Extract<CaptureEvent, { kind: 'click' }>, { cache: false });
     this.ensureScope(pending.binding);
-    if (settled.nothing) {
+    if (settled?.nothing) {
       this.warn('CLICK_UNPROVEN',
         `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element and held nothing clickable, so it was not recorded`);
       return;
     }
-    const target: ClickTarget = settled.target ?? { kind: 'point', point: pending.point };
-    if (!settled.target) {
-      this.warn('CLICK_UNPROVEN',
-        `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element; it is kept at its screen point and must be edited into an element before replay`);
+    let target: ClickTarget;
+    if (pending.target) {
+      // The helper named the control before the window changed. A pre-click
+      // tree may add the path or index the same control needs, but it never
+      // replaces the identity the click itself proved.
+      const click = {
+        point: pending.point, seen: pending.seen, t: pending.at,
+      } as Extract<CaptureEvent, { kind: 'click' }>;
+      target = this.completeHeldFromCache(pending.binding, click, pending.target) ?? pending.target;
+      this.warn('CLICK_NAMED_FROM_NATIVE_HIT',
+        'A click across a window change kept the control the helper hit at click time');
+    } else {
+      target = settled?.target ?? { kind: 'point', point: pending.point };
+      if (!settled?.target) {
+        this.warn('CLICK_UNPROVEN',
+          `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element; it is kept at its screen point and must be edited into an element before replay`);
+      }
     }
     const scope = this.windowScope(pending.binding);
     const before = this.steps.length;
