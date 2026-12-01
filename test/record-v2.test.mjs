@@ -3217,7 +3217,7 @@ test('a named Installer button survives its window replacement', async () => {
     owner: { ...installer, role: 'AXButton', name: '继续' },
   }));
   await recording.add(parseCaptureEvent({
-    kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false,
+    kind: 'click', t: 200, seen: NOW, focusGeneration: 2, secure: false,
     point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
   }));
