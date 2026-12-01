@@ -1230,7 +1230,7 @@ final class Capture {
         let seen = tapGuard.noteSlowCallback()
         guard seen <= 3 else { return }
         warn("TAP_SLOW_CALLBACK",
-             detail: "\(tapGuard.operation) held the tap callback for \(ms) ms; the system disables the tap near 1000 ms")
+             detail: "\(tapGuard.operation) processing on the main thread took \(ms) ms; the system tap callback itself returned immediately")
     }
 
     /// A tap the system disabled. Re-enabling from the notification itself keeps
@@ -1873,6 +1873,62 @@ private enum ReplayIndicatorMode {
     }
 }
 
+/// The listen-only event tap owns a run loop on its own thread. Its callback
+/// only copies the event and hands it to the main actor, so a busy main run
+/// loop (focus probes, AppKit, the indicator) can never leave the tap
+/// unserviced and make macOS disable it.
+final class EventTapBridge: @unchecked Sendable {
+    /// The Capture lives for the whole process; the tap only forwards to it.
+    let capturePointer: UnsafeMutableRawPointer
+    private let lock = NSLock()
+    private var tapPort: CFMachPort?
+    private var runLoop: CFRunLoop?
+    private let ready = DispatchSemaphore(value: 0)
+
+    init(capture: Capture) {
+        capturePointer = Unmanaged.passUnretained(capture).toOpaque()
+    }
+
+    func start(tap: CFMachPort, source: CFRunLoopSource) {
+        lock.lock()
+        tapPort = tap
+        lock.unlock()
+        let thread = Thread { [weak self] in
+            guard let self else { return }
+            let loop = CFRunLoopGetCurrent()
+            self.lock.lock()
+            self.runLoop = loop
+            self.lock.unlock()
+            CFRunLoopAddSource(loop, source, .commonModes)
+            self.ready.signal()
+            CFRunLoopRun()
+        }
+        thread.name = "cuekeeper.capture.tap"
+        thread.start()
+        // The tap is enabled by `Capture.prepare` on main only after the source
+        // is attached, so no event can arrive before its run loop services it.
+        _ = ready.wait(timeout: .now() + 1)
+    }
+
+    func reenable() {
+        lock.lock()
+        let tap = tapPort
+        lock.unlock()
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        let loop = runLoop
+        let tap = tapPort
+        lock.unlock()
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let loop { CFRunLoopStop(loop) }
+    }
+}
+
 @main
 struct RecorderCommand {
     @MainActor
@@ -2016,22 +2072,37 @@ struct RecorderCommand {
             exit(2)
         }
         CGEvent.tapEnable(tap: hotkeyTap, enable: false)
+        let tapBridge = EventTapBridge(capture: capture)
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
             eventsOfInterest: mask, callback: { _, type, event, context in
-                if let context {
+                guard let context else { return Unmanaged.passUnretained(event) }
+                let bridge = Unmanaged<EventTapBridge>.fromOpaque(context).takeUnretainedValue()
+                // Re-enable on the tap thread before main sees the notice; a
+                // blocked main thread must not keep the tap off.
+                let disabled = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
+                if disabled { bridge.reenable() }
+                // The handler only needs the type for a disable notice, so a
+                // copy failure there must not swallow the recovery.
+                guard let copy = event.copy() ?? (disabled ? CGEvent(source: nil) : nil) else {
+                    return Unmanaged.passUnretained(event)
+                }
+                let capturePointer = bridge.capturePointer
+                DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue().handleTapEvent(type, event)
+                        Unmanaged<Capture>.fromOpaque(capturePointer).takeUnretainedValue()
+                            .handleTapEvent(type, copy)
                     }
                 }
                 return Unmanaged.passUnretained(event)
-            }, userInfo: context
+            }, userInfo: Unmanaged.passUnretained(tapBridge).toOpaque()
         ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             capture.emit(["kind": "error", "code": "TAP_UNAVAILABLE"])
             CFMachPortInvalidate(hotkeyTap)
             exit(2)
         }
         CGEvent.tapEnable(tap: tap, enable: false)
+        tapBridge.start(tap: tap, source: source)
         let application = NSApplication.shared
         guard application.setActivationPolicy(.accessory) else {
             capture.emit(["kind": "error", "code": "CAPTURE_APPKIT_SETUP", "detail": "Could not set accessory activation policy"])
@@ -2056,7 +2127,6 @@ struct RecorderCommand {
         }
         DispatchQueue.main.async {
             CFRunLoopAddSource(loop, hotkeySource, .commonModes)
-            CFRunLoopAddSource(loop, source, .commonModes)
             capture.prepare(tap: tap, hotkeyTap: hotkeyTap, seconds: seconds)
             RunLoop.main.add(tick, forMode: .common)
         }
@@ -2064,9 +2134,9 @@ struct RecorderCommand {
         tick.invalidate()
         workspace.removeObserver(focusObserver)
         screens.removeObserver(screenObserver)
+        tapBridge.stop()
         CGEvent.tapEnable(tap: tap, enable: false)
         CGEvent.tapEnable(tap: hotkeyTap, enable: false)
-        CFRunLoopRemoveSource(loop, source, .commonModes)
         CFRunLoopRemoveSource(loop, hotkeySource, .commonModes)
         CFMachPortInvalidate(tap)
         CFMachPortInvalidate(hotkeyTap)
