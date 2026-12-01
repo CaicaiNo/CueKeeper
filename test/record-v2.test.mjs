@@ -807,6 +807,39 @@ test('a menu item click keeps the gap instead of navigating', async () => {
   assert.equal(flow.steps.some(step => step.kind === 'click' && step.target.name === '打开'), false);
 });
 
+test('a scroll in another window of the app records its navigation', async () => {
+  const tree = (title, id) => ({
+    windowId: `w-${id}`,
+    tree: {
+      role: 'window', name: title, bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], children: [{
+        role: 'scrollarea', name: '', bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], children: [{
+          role: 'row', name: 'row', bounds: { x: 0, y: 200, width: 400, height: 200 }, states: [], children: [],
+        }],
+      }],
+    },
+  });
+  const snapshots = new Map([[11, tree('图片', 11)], [12, tree('下载', 12)]]);
+  const recording = new GlobalRecording(async window => structuredClone(snapshots.get(window.windowNumber)), {
+    now: () => NOW,
+  });
+  const owner = (number, title) => ({
+    app: 'com.apple.finder', pid: 100, processInstance: NOW, windowNumber: number, windowTitle: title,
+  });
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 100, seen: NOW, focusGeneration: 1, secure: false, owner: owner(11, '图片'),
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'scroll', t: 200, seen: NOW, focusGeneration: 1, secure: false, decision: 'record',
+    point: [200, 300], deltaX: 0, deltaY: -3, owner: owner(12, '下载'),
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['focus_window', 'scroll']);
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+  assert.equal(flow.steps[0].scope.windowKey, 'finder-2');
+  assert.equal(flow.steps[1].scope.windowTitle, '下载');
+});
+
 test('unowned scrolls and keys still block', async () => {
   const data = afterPause();
   const [finderFocus, finderClick, recovered, sameWindowClick] = data.events;

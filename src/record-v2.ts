@@ -2247,7 +2247,7 @@ export class GlobalRecording {
       this.pushGap(event.gapCode ?? 'CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
-    if (!this.claim(event, binding)) return;
+    if (!this.claim(event, binding, { replace: true })) return;
     this.ensureScope(binding);
     const burst = this.scrollBurst;
     const scope = this.windowScope(binding);
@@ -3161,14 +3161,21 @@ export class GlobalRecording {
    * Records which window an event at this focus generation named. Two different
    * windows on the same generation is conflicting evidence, never a preference.
    */
-  private claim(event: CaptureEvent, binding: WindowBinding): boolean {
+  private claim(
+    event: CaptureEvent, binding: WindowBinding, { replace = false }: { replace?: boolean } = {},
+  ): boolean {
     const generation = event.focusGeneration;
     this.lastGeneration = Math.max(this.lastGeneration, generation);
     const id = this.bindingId(binding);
     const used = this.generationWindow.get(generation);
     if (used && used !== id) {
-      this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
-      return false;
+      if (!replace) {
+        this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
+        return false;
+      }
+      // A pointer scroll carries the window it really moved. If another window
+      // in the same generation was recorded first, the scroll's own window is
+      // the stronger evidence; ensureScope below records the navigation.
     }
     this.generationWindow.set(generation, id);
     return true;
