@@ -139,6 +139,8 @@ function fakeWorld(options = {}) {
     async listAllWindows() {
       return state.windows.map(window => ({
         id: window.id, title: window.title, processInstance: window.pid, pid: window.pid,
+        app: window.app,
+        ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
         isFocused: window.id === state.focused,
         ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
       }));
@@ -5207,6 +5209,31 @@ test('Installer page replacement during AXPress is accepted for the next step', 
   assert.equal(result.delivery, 'delivered_unverified');
   assert.match(result.message ?? '', /Installer replaced the page/);
   assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
+});
+
+test('a secure point clicks the focused SecurityAgent dialog when its bounds are unusable', async t => {
+  const agent = securityAgentWindow();
+  // Touch ID surfaces expose no secure field; the CGWindow bounds are too.
+  agent.data.tree.children = agent.data.tree.children.filter(node => node.role !== 'textfield');
+  const world = installerWorld(t, {
+    windows: [installerWindow(), agent],
+    focused: 'w-190',
+    headed: true,
+  });
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-point', name: 'Secure point',
+    appPaths: { [installerApp]: installerPath },
+    steps: [{
+      id: 'secure-cancel', kind: 'click', secure: true,
+      scope: { kind: 'window', app: installerApp, windowKey: 'installer-1', windowTitle: '安装aTrust' },
+      target: { kind: 'point', point: [100, 100] },
+    }],
+  });
+  const report = await world.run(flow, { secureInputActive: async () => true });
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world.world, 'clickScreen'), [['clickScreen', [100, 100], 'left']]);
+  assert.match(entry(report, 'secure-cancel').message ?? '', /CGWindow bounds are not usable/);
 });
 
 test('a recorded secure cancel presses the system authorization window', async t => {

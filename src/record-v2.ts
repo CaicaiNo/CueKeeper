@@ -520,6 +520,13 @@ export class GlobalRecording {
     at: number; scope: WindowScope; target: ClickTarget;
     button?: 'left' | 'right'; count?: number;
   }> = [];
+  /**
+   * The interval contained a click that is not a proved cancel/close (an
+   * unnamed SecurityAgent point, a password field, a confirm). Its secret
+   * content was not recorded, so replay needs an explicit checkpoint rather
+   * than a blind point click.
+   */
+  private secureNeedsCheckpoint = false;
   /** Bumped whenever a secure interval opens: reads queued before it are void. */
   private secureEpoch = 0;
   private systemDialogVisible = false;
@@ -1209,15 +1216,17 @@ export class GlobalRecording {
     // A named cancel/close button can be replayed as an element. The system
     // authorization surface often reports only the point; keep that point so
     // the operator can still see and replay the cancel action.
-    const target: ClickTarget | undefined =
-      role && name && !editableRole(role) &&
-        /^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role) &&
-        /^(取消|cancel|关闭|close)$/i.test(name)
-        ? { kind: 'element', role, name }
-        : event.owner?.securityAgent
-          ? { kind: 'point', point: event.point }
-          : undefined;
-    if (!target) return;
+    const cancel = role && name && !editableRole(role) &&
+      /^(button|toolbar button|menu button|pop up button|popupbutton)$/.test(role) &&
+      /^(取消|cancel|关闭|close)$/i.test(name);
+    // Only a named cancel/close is a content-free action. An unnamed
+    // SecurityAgent point may be the password field or a confirm; replaying it
+    // blindly cannot enter the password, so the interval becomes a checkpoint.
+    if (!cancel) {
+      this.secureNeedsCheckpoint = true;
+      return;
+    }
+    const target: ClickTarget = { kind: 'element', role: role!, name: name! };
     this.secureClicks.push({
       at: event.t,
       scope: this.secureScope,
@@ -3006,6 +3015,7 @@ export class GlobalRecording {
     }
     if (this.secureOpen) return;
     this.secureOpen = true;
+    this.secureNeedsCheckpoint = false;
     if (!this.secureScope) {
       const trigger = this.steps.at(-1);
       if (trigger && 'scope' in trigger && trigger.scope.kind === 'window') {
@@ -3033,6 +3043,13 @@ export class GlobalRecording {
     const clicks = this.secureClicks;
     this.secureClicks = [];
     this.secureScope = undefined;
+    const checkpoint = this.secureNeedsCheckpoint;
+    this.secureNeedsCheckpoint = false;
+    if (checkpoint) {
+      // The password field/confirm was part of the interval; keep the
+      // checkpoint even when a later cancel click is also retained.
+      this.pushCheckpoint('secure_input');
+    }
     if (clicks.length) {
       for (const click of clicks) {
         this.push({
@@ -3043,7 +3060,7 @@ export class GlobalRecording {
       }
       return;
     }
-    this.pushCheckpoint('secure_input');
+    if (!checkpoint) this.pushCheckpoint('secure_input');
   }
 
   /**

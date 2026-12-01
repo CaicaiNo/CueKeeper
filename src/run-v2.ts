@@ -401,6 +401,10 @@ const hoverDwellFloorMs = 400;
  */
 const hoverScreenFallbackCodes = new Set([
   'WINDOW_NOT_FOUND', 'WINDOW_CHANGED', 'AMBIGUOUS_TARGET', 'NOT_FOUND',
+  // A read-only hover does not own the foreground. A system authorization
+  // sheet can legitimately cover it; move to the recorded screen point, never
+  // click and never raise the window.
+  'HOVER_NOT_FOREGROUND',
 ]);
 
 /**
@@ -2098,6 +2102,7 @@ class StepRunner {
     const binding = await this.resolver.resolveWindow(step.scope, undefined, {
       fallbackToActivated: true,
     });
+    try {
     const before = await this.resolver.snapshot(binding);
     const origin = before.tree.bounds;
     if (!origin) {
@@ -2155,6 +2160,21 @@ class StepRunner {
     if (!notes.length) return result;
     const note = notes.join('; ');
     return { ...result, message: outcome.message ? `${outcome.message}; ${note}` : note };
+    } catch (error) {
+      const fault = toFault(error);
+      // A recorded window move is preparation, not a target the next step
+      // depends on: the recorded window may have been replaced while the flow
+      // starts elsewhere. Later element steps prove their own window.
+      if (['WINDOW_NOT_FOUND', 'WINDOW_CHANGED', 'UNSAFE_POINT', 'WINDOW_POSITION']
+        .includes(fault.code)) {
+        return {
+          delivery: 'delivered_unverified',
+          message: 'the recorded window was gone or unreadable; the window move was skipped; ' +
+            'later steps use the current window',
+        };
+      }
+      throw error;
+    }
   }
 
   private async clickWithRecovery(
@@ -2308,6 +2328,12 @@ class StepRunner {
    * trusted system surface. This is the fallback for Touch ID / confirm-only
    * dialogs that expose no secure text field for findSecureDialog.
    */
+  /** Whether a screen point lies on a connected display. */
+  private async pointOnDisplay(point: Point): Promise<boolean> {
+    const displays = await this.desktop.listDisplays().catch(() => []);
+    return displays.some(display => contains(display.bounds, point));
+  }
+
   private async authorizationWindowAt(point: Point): Promise<WindowInfo | undefined> {
     const windows = await this.desktop.listAllWindows().catch(() => []);
     const hits = windows.filter(window => window.bounds !== undefined &&
@@ -2415,6 +2441,20 @@ class StepRunner {
         const focused = await this.desktop.focusedWindow?.().catch(() => undefined);
         if (focused?.bounds && contains(focused.bounds, point)) {
           return click(`the system dialog "${focused.title || '(untitled)'}" (${focused.id})`);
+        }
+        // SecurityAgent's CGWindow bounds can be a 500×500 placeholder (the
+        // real sheet is drawn by the window server), so the point cannot be
+        // proved inside it geometrically. A focused SecurityAgent window plus
+        // secure input is the dialog proof; the point is the recorded
+        // content-free action on that dialog.
+        const apps = await this.desktop.listApps(2000).catch(() => []);
+        const app = focused?.pid === undefined
+          ? undefined : apps.find(item => item.pid === focused.pid)?.bundleId;
+        const trustedAgent = app === 'com.apple.SecurityAgent' ||
+          /securityagent|authoriz|coreservices/i.test(`${focused?.appName ?? ''} ${focused?.title ?? ''}`);
+        if (focused && trustedAgent && await this.pointOnDisplay(point)) {
+          return click(`the focused system dialog "${focused.title || '(untitled)'}" (${focused.id}); ` +
+            'its CGWindow bounds are not usable for a point proof');
         }
       }
       if (this.secureCancelIntent(step) && performance.now() >= escapeAt) {
@@ -2834,6 +2874,18 @@ class StepRunner {
       // still fails: those say the desktop changed, not that the locator did.
       if (!(error instanceof Fault) || !hoverScreenFallbackCodes.has(error.code) || recordedPoint === undefined) {
         throw error;
+      }
+      if (error.code === 'HOVER_NOT_FOREGROUND') {
+        // A lost foreground is usually an operator switch and still stops. The
+        // exception is a system authorization sheet covering the read-only
+        // hover window during Installer; the hover may move to its point.
+        const focused = await this.desktop.focusedWindow?.().catch(() => undefined);
+        const apps = await this.desktop.listApps(2000).catch(() => []);
+        const app = focused?.pid === undefined
+          ? undefined : apps.find(item => item.pid === focused.pid)?.bundleId;
+        const trusted = app === 'com.apple.SecurityAgent' ||
+          /securityagent|authoriz|coreservices/i.test(`${focused?.appName ?? ''} ${focused?.title ?? ''}`);
+        if (!trusted) throw error;
       }
       const outcome = await this.screenHover(recordedPoint, durationMs);
       return {

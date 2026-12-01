@@ -471,7 +471,7 @@ test('a cancel click inside the secure interval is kept without a password check
   assert.equal(flowV2Check.Check(flow), true);
 });
 
-test('an unnamed SecurityAgent click inside the secure interval is kept as a point', async () => {
+test('an unnamed SecurityAgent click inside the secure interval becomes a checkpoint', async () => {
   const recording = new GlobalRecording(async () => {
     throw new Error('a secure click must not read a window tree');
   }, { now: () => NOW });
@@ -489,10 +489,13 @@ test('an unnamed SecurityAgent click inside the secure interval is kept as a poi
     owner: { app: 'com.apple.SecurityAgent', pid: 8, securityAgent: true },
   }));
   const flow = recording.finish();
-  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'click']);
-  assert.equal(flow.steps.some(step => step.kind === 'manual_checkpoint'), false);
-  assert.deepEqual(flow.steps[1].target, { kind: 'point', point: [520, 580] });
-  assert.equal(flow.steps[1].secure, true);
+  // The unnamed point may be the password field or the confirm button. Nothing
+  // secret was recorded, so replay must ask for a checkpoint instead of
+  // clicking the point blindly.
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'manual_checkpoint']);
+  assert.equal(flow.steps[1].kind, 'manual_checkpoint');
+  assert.equal(flow.steps[1].reason, 'secure_input');
+  assert.equal(flow.steps[1].triggerStepId, 's1');
   assert.equal(flowV2Check.Check(flow), true);
 });
 
