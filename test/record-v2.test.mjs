@@ -3201,6 +3201,42 @@ test('a click that cannot be proven is recorded at its point when the next event
   assert.doesNotThrow(() => parseFlowV2(flow));
 });
 
+// Installer replaces its window between pages. A named button in the new
+// window must survive the focus that follows, rather than fall back to a point.
+test('a named Installer button survives its window replacement', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('a named button needs no tree read');
+  }, { now: () => NOW });
+  const installer = {
+    app: 'com.apple.installer', pid: 300, processInstance: NOW,
+    windowNumber: 51, windowTitle: '安装aTrust',
+  };
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    point: [904, 473], count: 1, decision: 'record',
+    owner: { ...installer, role: 'AXButton', name: '继续' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false,
+    point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 210, seen: NOW, focusGeneration: 2, secure: false,
+    owner: { ...installer, windowNumber: 52 },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 300, seen: NOW, focusGeneration: 2, secure: false,
+    point: [904, 473], count: 1, decision: 'record',
+    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '安装' },
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'focus_window', 'click', 'click']);
+  assert.deepEqual(flow.steps[2].target, { kind: 'element', role: 'button', name: '同意' });
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+});
+
 // The second press of a double click names the control the first press could
 // only place; the merged step must keep the element, not the point.
 test('a double click upgrades a held point click to the control it names', async () => {
