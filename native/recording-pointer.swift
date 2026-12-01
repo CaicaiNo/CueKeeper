@@ -112,6 +112,20 @@ struct TapGuard {
     }
 }
 
+/// The hotkey filter is a second, active event tap on the main run loop. A busy
+/// main thread can get it disabled; that must not turn a live recording into a
+/// partial flow. A valid port is re-enabled, an invalid one is reported once.
+enum HotkeyTapVerdict: Equatable {
+    case healthy, reenable, unavailable
+}
+
+struct HotkeyTapHealth {
+    static func verdict(valid: Bool, enabled: Bool) -> HotkeyTapVerdict {
+        guard valid else { return .unavailable }
+        return enabled ? .healthy : .reenable
+    }
+}
+
 /// What the focused control's accessibility read proved about content safety.
 ///
 /// There are three outcomes, not two. A control that was read and is not

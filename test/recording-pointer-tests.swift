@@ -116,6 +116,13 @@ struct RecordingPointerTests {
         precondition(guardRail.readTimeout(now: ms(5_120)) == nil)
         _ = guardRail.end(now: ms(5_120))
 
+        // A valid but disabled hotkey filter is re-enabled; only a lost port is
+        // unavailable. The recording must not stop just because the shortcuts
+        // were disabled with the main run loop busy.
+        precondition(HotkeyTapHealth.verdict(valid: true, enabled: true) == .healthy)
+        precondition(HotkeyTapHealth.verdict(valid: true, enabled: false) == .reenable)
+        precondition(HotkeyTapHealth.verdict(valid: false, enabled: false) == .unavailable)
+
         // A run of unclassifiable presses reports one gap, not one per press.
         var unverifiable = UnverifiableText()
         precondition(unverifiable.dropped())

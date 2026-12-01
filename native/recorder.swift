@@ -47,6 +47,7 @@ final class Capture {
     private let ownPID = Int64(ProcessInfo.processInfo.processIdentifier)
     private var tap: CFMachPort?
     private var hotkeyTap: CFMachPort?
+    private var hotkeyTapFaulted = false
     private var hotkeys = RecordingHotkeys()
     private var pointer = RecordingPointer()
     private var hover = HoverRecorder()
@@ -945,11 +946,10 @@ final class Capture {
     /// runs without the indicator it promised.
     @discardableResult
     private func begin() -> Bool {
-        guard !stopped, let tap, let hotkeyTap else { return true }
-        guard CFMachPortIsValid(hotkeyTap), CGEvent.tapIsEnabled(tap: hotkeyTap) else {
-            stop("HOTKEY_TAP_UNAVAILABLE", detail: "The recording hotkey filter did not enable")
-            return true
-        }
+        guard !stopped, let tap, hotkeyTap != nil else { return true }
+        // Shortcuts are a convenience; a disabled filter must not turn a live
+        // capture into a partial flow. Re-enable it and continue.
+        recoverHotkeyTap()
         guard CFMachPortIsValid(tap), CGEvent.tapIsEnabled(tap: tap) else {
             stop("TAP_UNAVAILABLE", detail: "The input event tap did not enable")
             return true
@@ -1083,8 +1083,34 @@ final class Capture {
         return target
     }
 
+    /// The hotkey filter is an active tap on the main run loop. If the system
+    /// disables it (a busy main thread can do that), re-enable it and keep
+    /// recording; losing pause/stop shortcuts is not a reason to discard the
+    /// capture. A lost port is reported once and the session continues.
+    private func recoverHotkeyTap() {
+        guard let hotkeyTap else { return }
+        switch HotkeyTapHealth.verdict(valid: CFMachPortIsValid(hotkeyTap),
+                                       enabled: CGEvent.tapIsEnabled(tap: hotkeyTap)) {
+        case .healthy:
+            hotkeyTapFaulted = false
+        case .reenable:
+            CGEvent.tapEnable(tap: hotkeyTap, enable: true)
+            if !hotkeyTapFaulted {
+                hotkeyTapFaulted = true
+                warn("HOTKEY_TAP_RECOVERED",
+                     detail: "The recording hotkey filter was disabled and has been re-enabled; stop from the workbench if it fails again")
+            }
+        case .unavailable:
+            if !hotkeyTapFaulted {
+                hotkeyTapFaulted = true
+                warn("HOTKEY_TAP_UNAVAILABLE",
+                     detail: "The recording hotkey filter is gone; the recording continues without pause/stop shortcuts")
+            }
+        }
+    }
+
     func checkSession() {
-        guard !stopped, let tap, let hotkeyTap else { return }
+        guard !stopped, let tap, self.hotkeyTap != nil else { return }
         if started == nil {
             let now = ProcessInfo.processInfo.systemUptime
             guard now >= readyNotBefore else { return }
@@ -1118,10 +1144,7 @@ final class Capture {
             stop("ACCESSIBILITY_LOST")
             return
         }
-        guard CFMachPortIsValid(hotkeyTap), CGEvent.tapIsEnabled(tap: hotkeyTap) else {
-            stop("HOTKEY_TAP_UNAVAILABLE", detail: "The recording hotkey filter became unavailable")
-            return
-        }
+        recoverHotkeyTap()
         guard CFMachPortIsValid(tap) else { stop("TAP_UNAVAILABLE"); return }
         // A tap the callback notification could not repair (it never arrived, or
         // the system disabled it again at once) is still repaired here; the gap
@@ -1673,7 +1696,10 @@ final class Capture {
             hover.reset()
             return
         }
-        guard refreshFocus() != nil, let primary = NSScreen.screens.first else {
+        // Hover is read-only. A full focus probe on every mouse move spends the
+        // main-thread budget for nothing; the session timer and the activation
+        // notification already keep `targetIsFrontmost` current.
+        guard targetIsFrontmost, let primary = NSScreen.screens.first else {
             hover.reset()
             return
         }
@@ -1739,7 +1765,9 @@ final class Capture {
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
         guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
               !isPostedByAutomation(event) else { return }
-        guard refreshFocus() != nil else { return }
+        // Scroll is read-only too; the cached foreground state is enough and
+        // avoids an AX focus probe on the event stream.
+        guard targetIsFrontmost else { return }
         guard let primary = NSScreen.screens.first else { return }
         let point = NSPoint(x: event.location.x, y: primary.frame.maxY - event.location.y)
         guard indicator?.covers(point) != true else {
