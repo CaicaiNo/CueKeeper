@@ -134,12 +134,12 @@ function fakeWorld(options = {}) {
     },
     async focusedWindow() {
       const window = byId(state.focused);
-      return window ? { id: window.id, title: window.title, pid: window.pid } : undefined;
+      return window ? { id: window.id, title: window.title, pid: window.pid, bundleId: window.app } : undefined;
     },
     async listAllWindows() {
       return state.windows.map(window => ({
         id: window.id, title: window.title, processInstance: window.pid, pid: window.pid,
-        app: window.app,
+        app: window.app, bundleId: window.app,
         ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
         isFocused: window.id === state.focused,
         ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
@@ -5270,3 +5270,41 @@ test('an unreadable system authorization window is cancelled with Escape', async
   assert.deepEqual(callsOf(world.world, 'press'), [['press', 'escape', 'w-190']]);
   assert.match(entry(report, 'agree').message ?? '', /pressed Escape/);
 });
+
+test('the recording UI taking the foreground does not interrupt a click', async t => {
+  const clicks = [];
+  const { world, run } = harness(t, {
+    headed: true,
+    windows: [windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']] })],
+    focused: 'w-21',
+    hooks: {
+      click(state, ref) {
+        clicks.push(ref);
+        if (clicks.length !== 1) return;
+        // The workbench window comes forward between the two clicks.
+        state.windows.push({
+          id: 'w-run', app: 'com.cuekeeper.app', pid: 999, title: 'CueKeeper',
+          data: envelope('w-run', 'CueKeeper', []),
+        });
+        state.focused = 'w-run';
+      },
+    },
+  });
+  const flow = parseFlowV2({
+    version: 2, id: 'runner-focus', name: 'Runner focus',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'first', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: 'Continue' },
+    }, {
+      id: 'second', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: 'Continue' },
+    }],
+  });
+  const report = await run(flow);
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w21:e9', '@w21:e9']);
+  assert.equal(world.state.focused, 'w-21', 'the step window is brought back in front');
+});
+

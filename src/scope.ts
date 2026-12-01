@@ -19,6 +19,8 @@ const slowSnapshotThresholdMs = 1_500;
 const slowSnapshotTimeoutMs = 4_000;
 /** Apps whose list is known to expose thousands of refreshing cells. */
 const primaryColumnApps = new Set(['com.apple.ActivityMonitor']);
+/** The recording UI itself: its own window is never an operator focus steal. */
+const runnerBundleId = 'com.cuekeeper.app';
 
 /** The recorded window title no longer names a window of the app. */
 export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal' | 'target';
@@ -695,6 +697,12 @@ export class ScopeResolver {
     // command it was waiting for issued by a read that landed afterwards.
     signal?.throwIfAborted();
     live?.();
+    if (this.isRunnerWindow(focused) && binding.app !== runnerBundleId) {
+      // The workbench/indicator is the recording UI, not an operator takeover.
+      // Bring the step's window back instead of stopping the run.
+      await this.focus(binding, signal, live);
+      return;
+    }
     if (focused?.id === binding.windowId) {
       this.expectForeground(binding.windowId);
       return;
@@ -732,6 +740,10 @@ export class ScopeResolver {
         live?.();
         await sleep(this.focusPollMs, undefined, { signal });
         const again = await this.observedForeground();
+        if (this.isRunnerWindow(again) && binding.app !== runnerBundleId) {
+          await this.focus(binding, signal, live);
+          return;
+        }
         if (again?.id === binding.windowId) {
           this.expectForeground(binding.windowId);
           return;
@@ -767,6 +779,13 @@ export class ScopeResolver {
    * without `is_focused`, or one that names another window, stops the step
    * instead of raising it.
    */
+  private isRunnerWindow(window: WindowInfo | undefined): boolean {
+    if (!window) return false;
+    return window.bundleId === runnerBundleId ||
+      (window.appName ?? '').trim().toLowerCase() === 'cuekeeper' ||
+      (window.title ?? '').trim().toLowerCase() === 'cuekeeper';
+  }
+
   async requireForeground(binding: WindowBinding): Promise<void> {
     this.signal.throwIfAborted();
     const focused = await this.observedForeground();

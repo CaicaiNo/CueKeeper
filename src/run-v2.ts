@@ -2883,8 +2883,8 @@ class StepRunner {
         const apps = await this.desktop.listApps(2000).catch(() => []);
         const app = focused?.pid === undefined
           ? undefined : apps.find(item => item.pid === focused.pid)?.bundleId;
-        const trusted = app === 'com.apple.SecurityAgent' ||
-          /securityagent|authoriz|coreservices/i.test(`${focused?.appName ?? ''} ${focused?.title ?? ''}`);
+        const trusted = app === 'com.apple.SecurityAgent' || app === 'com.cuekeeper.app' ||
+          /securityagent|authoriz|coreservices|cuekeeper/i.test(`${focused?.appName ?? ''} ${focused?.title ?? ''}`);
         if (!trusted) throw error;
       }
       const outcome = await this.screenHover(recordedPoint, durationMs);
