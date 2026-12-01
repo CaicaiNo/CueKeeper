@@ -1712,9 +1712,31 @@ export class GlobalRecording {
     event: Extract<CaptureEvent, { kind: 'click' }>,
     snapshot: Snapshot,
   ): ClickTarget {
-    const observed = displayTitle(windowTitleOf(snapshot));
+    const observed = windowTitleOf(snapshot);
+    const observedLabel = observed ? displayTitle(observed) : '';
+    const hit = this.contentHit(snapshot, event.point);
+    const identity = hit ? clickIdentity(snapshot.tree, hit) : undefined;
+    const identityName = identity ? elementNames(snapshot.tree).get(identity.node) : undefined;
+    // Sidebar and path chrome survive the navigation. If the point still names
+    // the destination item there, it is the control the click pressed, and its
+    // path remains a valid address in the parent window.
+    if (identity && identityName && observedLabel && identityName === observedLabel &&
+        !scopeRoles.has(identity.node.role)) {
+      this.warn('CLICK_NAMED_FROM_FINDER_NAVIGATION',
+        `The Finder window navigated to "${observedLabel}"; the click kept the "${identityName}" item still under its point`);
+      return toLocator(snapshot, identity);
+    }
+    // Left-clicking a folder (sidebar or content) navigates into it, so the new
+    // window title is the clicked folder's name. Keep the row family by that
+    // name instead of a bare point; replay presses it from the parent window.
+    if (observedLabel && observedLabel !== '(untitled)' &&
+        observedLabel !== displayTitle(binding.title)) {
+      this.warn('CLICK_NAMED_FROM_FINDER_NAVIGATION',
+        `The Finder window navigated to "${observedLabel}", so the click is kept as the "${observedLabel}" folder item`);
+      return { kind: 'element', role: 'row', name: observedLabel };
+    }
     this.warn('UNTARGETED_FILE_CLICK',
-      `A Finder click hit no named file item (the window read after it is titled "${observed}", not "${displayTitle(binding.title)}": ` +
+      `A Finder click hit no named file item (the window read after it is titled "${observedLabel}", not "${displayTitle(binding.title)}": ` +
       'the click opened a folder before its tree could be read, so only the point it landed on is left); ' +
       'it is kept at its screen point and must be edited into a named element before replay');
     return this.pointTarget('UNTARGETED_FILE_CLICK', event.point);

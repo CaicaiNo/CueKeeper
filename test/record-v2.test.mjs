@@ -6005,16 +6005,18 @@ test('a long tree title is stored as a display title and cannot abort the record
   assert.equal(flowV2Check.Check(flow), true);
 });
 
-test('a Finder click whose read only sees the navigated window keeps its point and says so', async () => {
+test('a Finder navigation click is named from the folder it opened', async () => {
   const recording = new GlobalRecording(async () => structuredClone(finderNavigatedWindow()), { now: () => NOW });
 
   await recording.add(parseCaptureEvent(finderClick([259, 367], '图片', 100)));
   const flow = recording.finish();
 
-  // The new directory holds a file under the same point; with no tree from
-  // before the click there is nothing that proves which file was clicked.
-  assert.deepEqual(flow.steps[0].target, { kind: 'point', point: [259, 367] });
-  assert.ok(recording.captureWarnings.some(warning => warning.code === 'UNTARGETED_FILE_CLICK'));
+  // The new directory holds a file under the same point, so the file is not
+  // the target. The window title is the folder the click opened, which is the
+  // item replay presses from the parent window.
+  assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'row', name: '下载' });
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_NAMED_FROM_FINDER_NAVIGATION'));
+  assert.doesNotThrow(() => resolve(finderBrowserWindow(), flow.steps[0].target));
   assert.equal(flow.steps.some(step => step.kind === 'gap'), false, 'a point never becomes a gap');
 });
 
