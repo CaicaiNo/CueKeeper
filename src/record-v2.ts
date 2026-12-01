@@ -324,7 +324,9 @@ function nativeLabel(value: unknown) {
 function nativeIdentifier(value: unknown) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  return trimmed && trimmed.length <= 512 ? trimmed : undefined;
+  // AppKit's "_NS:…" identifiers are assigned per window/layout and are not a
+  // stable address for a later replay; the recorded name is the control.
+  return trimmed && trimmed.length <= 512 && !/^_NS:/.test(trimmed) ? trimmed : undefined;
 }
 
 /**
