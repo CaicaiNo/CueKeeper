@@ -3985,6 +3985,39 @@ test('cached cell evidence is enriched to the row role actually present', async 
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a Finder click uses the tree polled before it', async () => {
+  const settles = [];
+  const polls = [];
+  const recording = new GlobalRecording(async () => structuredClone(finderBrowserWindow()), {
+    now: () => NOW, finderPollMs: 100,
+    scheduleSettle: task => { settles.push(task); },
+    schedulePoll: task => { polls.push(task); },
+  });
+  await recording.add(parseCaptureEvent(finderFocus('图片')));
+  await settles.shift()();
+  // The first click starts the poll for the next one; the poll reads the screen
+  // after the click before the second click can arrive.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 50, seen: NOW, focusGeneration: 1, secure: false,
+    point: [259, 367], decision: 'record',
+    owner: { ...FINDER_OWNER, windowNumber: 11, windowTitle: '图片', role: 'AXGroup' },
+  }));
+  while (settles.length) await settles.shift()();
+  await polls.shift()();
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW + 50, focusGeneration: 1, secure: false,
+    point: [259, 367], decision: 'record',
+    owner: { ...FINDER_OWNER, windowNumber: 11, windowTitle: '图片', role: 'AXCell', name: '下载' },
+  }));
+
+  const flow = recording.finish();
+  const target = flow.steps.at(-1).target;
+  assert.equal(target.role, 'treeitem');
+  assert.equal(target.name, '下载');
+  assert.ok(target.path);
+  assert.doesNotThrow(() => resolve(finderBrowserWindow(), target));
+});
+
 test('a Finder native label is enriched from the settle tree before it', async () => {
   const queued = [];
   const recording = new GlobalRecording(async () => structuredClone(finderBrowserWindow()), {
@@ -5289,7 +5322,9 @@ test('record --global names a click after its window retitled', { skip: process.
   assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'treeitem', name: 'manifest.json', path: [ 'window', 'outline', 'treeitem', 'treeitem' ] });
   // A retitle is not a capture failure: no gap and no unavailable-read warning.
   assert.equal(run.response.data.warnings, undefined);
-  assert.equal(run.response.data.snapshotReads, 2);
+  // The two fallback reads, plus any Finder pre-click poll that landed before
+  // the helper stopped; the poll is intentionally read-ahead, not a fallback.
+  assert.ok(run.response.data.snapshotReads >= 2);
 });
 
 test('record --global keeps a partial flow when the helper stops after an event', { skip: process.platform !== 'darwin' }, t => {
