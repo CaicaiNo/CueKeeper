@@ -3212,21 +3212,21 @@ test('a named Installer button survives its window replacement', async () => {
     windowNumber: 51, windowTitle: '安装aTrust',
   };
   await recording.add(parseCaptureEvent({
-    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    kind: 'click', t: 100, seen: NOW + 100, focusGeneration: 1, secure: false,
     point: [904, 473], count: 1, decision: 'record',
     owner: { ...installer, role: 'AXButton', name: '继续' },
   }));
   await recording.add(parseCaptureEvent({
-    kind: 'click', t: 200, seen: NOW, focusGeneration: 2, secure: false,
+    kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
     point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
   }));
   await recording.add(parseCaptureEvent({
-    kind: 'focus', t: 210, seen: NOW, focusGeneration: 2, secure: false,
+    kind: 'focus', t: 210, seen: NOW + 210, focusGeneration: 2, secure: false,
     owner: { ...installer, windowNumber: 52 },
   }));
   await recording.add(parseCaptureEvent({
-    kind: 'click', t: 300, seen: NOW, focusGeneration: 2, secure: false,
+    kind: 'click', t: 300, seen: NOW + 300, focusGeneration: 2, secure: false,
     point: [904, 473], count: 1, decision: 'record',
     owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '安装' },
   }));
