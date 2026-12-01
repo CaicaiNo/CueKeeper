@@ -110,6 +110,8 @@ function fakeWorld(options = {}) {
   const desktop = {
     async snapshotWindow(windowId) {
       state.calls.push(['snapshotWindow', windowId]);
+      const fail = state.hooks.snapshotWindow?.(state, windowId);
+      if (fail) throw fail;
       const window = byId(windowId);
       if (!window) throw new Fault('WINDOW_NOT_FOUND', 'no such window');
       return parseSnapshot(window.data, { app: '', window: window.title });
@@ -132,24 +134,27 @@ function fakeWorld(options = {}) {
     },
     async focusedWindow() {
       const window = byId(state.focused);
-      return window ? { id: window.id, title: window.title } : undefined;
+      return window ? { id: window.id, title: window.title, pid: window.pid } : undefined;
     },
     async listAllWindows() {
       return state.windows.map(window => ({
-        id: window.id, title: window.title, processInstance: window.pid,
+        id: window.id, title: window.title, processInstance: window.pid, pid: window.pid,
         isFocused: window.id === state.focused,
         ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
       }));
     },
     async listWindows(app) { return inventoryOf(app); },
-    async listApps() { return []; },
+    async listApps() {
+      return [...state.apps.entries()].flatMap(([bundleId, instances]) =>
+        instances.map(instance => ({ pid: instance.pid, bundleId })));
+    },
     async property(node, property) {
       if (property === 'visible') return true;
       return node[property] ?? node.value ?? node.name ?? '';
     },
-    async click(ref) {
+    async click(ref, options = {}) {
       state.calls.push(['click', ref]);
-      const fail = state.hooks.click?.(state, ref);
+      const fail = state.hooks.click?.(state, ref, options);
       if (fail) throw fail;
       return delivered('click');
     },
@@ -1154,6 +1159,9 @@ test('an unplanned secure input stops an automatic step before it types', async 
 // point. It must stay a step that can be replayed as physical input.
 const finderApp = 'com.apple.finder';
 const finderPath = '/System/Library/CoreServices/Finder.app';
+const installerApp = 'com.apple.installer';
+const installerPath = '/System/Library/CoreServices/Installer.app';
+const securityAgentApp = 'com.apple.SecurityAgent';
 const finderScope = { kind: 'window', app: finderApp, windowKey: 'finder', windowTitle: 'Finder' };
 
 function pointClickFlow(point = [200, 200]) {
@@ -1177,6 +1185,206 @@ function finderWorld(t, extra = {}) {
     ...extra,
   });
 }
+
+function installerWorld(t, extra = {}) {
+  return harness(t, {
+    apps: {
+      [installerApp]: [{ pid: 800, startedAt: '800.1', bundleId: installerApp, bundlePath: installerPath }],
+      [securityAgentApp]: [{ pid: 900, startedAt: '900.1', bundleId: securityAgentApp }],
+    },
+    focused: 'w-180',
+    readBundleId: { [installerPath]: installerApp },
+    ...extra,
+  });
+}
+
+/** One Installer window with a stable button name and an internal identifier. */
+function installerWindow(id = 'w-180', title = '安装aTrust', buttons = [
+  { name: '同意', ref_id: `@${id.replace('-', '')}:e1` },
+  // The identifier moves with AppKit layout; the name is the stable address.
+  { name: '取消', ref_id: `@${id.replace('-', '')}:e2`, identifier: '_NS:168' },
+]) {
+  return {
+    id, app: installerApp, pid: 800, title,
+    data: {
+      complete: true,
+      window: { id, title },
+      tree: {
+        role: 'window', name: title, bounds: { x: 100, y: 100, width: 700, height: 420 }, children: buttons.map((button, index) => ({
+          role: 'button', name: button.name, ref_id: button.ref_id,
+          ...(button.identifier === undefined ? {} : { identifier: button.identifier }),
+          bounds: { x: 120 + index * 180, y: 420, width: 140, height: 32 },
+          available_actions: ['AXPress'], states: [],
+        })),
+      },
+    },
+  };
+}
+
+/** The system authorization sheet: its own window, no password fields read. */
+function securityAgentWindow(id = 'w-190') {
+  return {
+    id, app: securityAgentApp, pid: 900, title: '未命名',
+    data: {
+      complete: true,
+      window: { id, title: '未命名' },
+      tree: {
+        role: 'window', name: '未命名', bounds: { x: 400, y: 300, width: 500, height: 240 }, children: [{
+          role: 'button', name: '取消', ref_id: `@${id.replace('-', '')}:e1`,
+          bounds: { x: 540, y: 470, width: 120, height: 32 }, available_actions: ['AXPress'], states: [],
+        }],
+      },
+    },
+  };
+}
+
+function finderRowFlow() {
+  return parseFlowV2({
+    version: 2, id: 'finder-row-open', name: 'Finder row open',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'open-pkg', kind: 'click', count: 2,
+      scope: { kind: 'window', app: finderApp, windowKey: 'downloads', windowTitle: '下载' },
+      target: { kind: 'element', role: 'row', name: 'aTrustInstaller.pkg' },
+    }],
+  });
+}
+
+function installerButtonFlow(target, { secure = false } = {}) {
+  return parseFlowV2({
+    version: 2, id: 'installer-button', name: 'Installer button',
+    appPaths: { [installerApp]: installerPath },
+    steps: [{
+      id: 'agree', kind: 'click',
+      scope: { kind: 'window', app: installerApp, windowKey: 'installer-1', windowTitle: '安装aTrust' },
+      target: { kind: 'element', role: 'button', ...target },
+      ...(secure ? { secure: true } : {}),
+    }],
+  });
+}
+
+/** Finder list row: the file name is the first cell, the row centre is a date. */
+function finderPkgWindow(id = 'w-99') {
+  return {
+    id, app: finderApp, pid: 700, title: '下载',
+    data: {
+      complete: true,
+      window: { id, title: '下载' },
+      tree: {
+        role: 'window', name: '下载', bounds: { x: 100, y: 100, width: 800, height: 600 }, children: [{
+          role: 'outline', name: '列表视图', ref_id: `@${id.replace('-', '')}:e1`,
+          bounds: { x: 110, y: 130, width: 780, height: 460 }, children: [{
+            role: 'row', ref_id: `@${id.replace('-', '')}:e2`,
+            bounds: { x: 110, y: 140, width: 780, height: 24 }, children: [{
+              role: 'cell', ref_id: `@${id.replace('-', '')}:e3`,
+              bounds: { x: 120, y: 140, width: 320, height: 24 }, available_actions: ['AXOpen'], children: [{
+                role: 'textfield', value: 'aTrustInstaller.pkg', ref_id: `@${id.replace('-', '')}:e4`,
+                bounds: { x: 140, y: 142, width: 180, height: 20 }, available_actions: ['AXOpen'], states: [],
+              }],
+            }, {
+              role: 'cell', ref_id: `@${id.replace('-', '')}:e5`,
+              bounds: { x: 500, y: 140, width: 300, height: 24 }, children: [{
+                role: 'statictext', value: '今天 10:00', ref_id: `@${id.replace('-', '')}:e6`,
+                bounds: { x: 520, y: 142, width: 100, height: 20 }, states: [],
+              }],
+            }],
+          }],
+        }],
+      },
+    },
+  };
+}
+
+test('a Finder file double-click presses its name cell, not the row centre', async t => {
+  const clicks = [];
+  const world = finderWorld(t, {
+    headed: true,
+    windows: [finderPkgWindow()],
+    focused: 'w-99',
+    hooks: {
+      click(_state, ref, options) { clicks.push({ ref, options }); },
+    },
+  });
+  const report = await world.run(finderRowFlow());
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0].ref, '@w99:e4', 'the name textfield is pressed, not the date column');
+  assert.equal(clicks[0].options.count, 2);
+  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
+});
+
+test('an internal _NS identifier cannot redirect a named button', async t => {
+  const clicks = [];
+  const world = installerWorld(t, {
+    windows: [installerWindow()],
+    focused: 'w-180',
+    hooks: {
+      click(_state, ref) { clicks.push(ref); },
+    },
+  });
+  // The recorded identifier now belongs to 取消; the recorded name is 同意.
+  const report = await world.run(installerButtonFlow({ name: '同意', identifier: '_NS:168' }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w180:e1'], 'the name selected 同意, not the _NS:168 取消 button');
+});
+
+test('Installer page replacement during AXPress is accepted for the next step', async t => {
+  const world = installerWorld(t, {
+    windows: [installerWindow()],
+    focused: 'w-180',
+    hooks: {
+      click(state) {
+        state.windows[0].data.tree.children = state.windows[0].data.tree.children
+          .filter(node => node.name !== '同意');
+        return new DesktopFault('ACTION_FAILED', 'click', 'the operation was aborted');
+      },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '同意' }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const result = entry(report, 'agree');
+  assert.equal(result.delivery, 'delivered_unverified');
+  assert.match(result.message ?? '', /Installer replaced the page/);
+  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
+});
+
+test('a recorded secure cancel presses the system authorization window', async t => {
+  const clicks = [];
+  const world = installerWorld(t, {
+    windows: [installerWindow(), securityAgentWindow()],
+    focused: 'w-190',
+    hooks: {
+      click(_state, ref) { clicks.push(ref); },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w190:e1']);
+  assert.match(entry(report, 'agree').message ?? '', /system authorization window w-190/);
+});
+
+test('an unreadable system authorization window is cancelled with Escape', async t => {
+  const world = installerWorld(t, {
+    windows: [installerWindow(), securityAgentWindow()],
+    focused: 'w-190',
+    hooks: {
+      snapshotWindow(_state, windowId) {
+        if (windowId === 'w-190') {
+          return new Fault('WINDOW_NOT_FOUND', 'window w-190 has no accessibility element');
+        }
+      },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world.world, 'press'), [['press', 'escape', 'w-190']]);
+  assert.match(entry(report, 'agree').message ?? '', /Escape/);
+});
 
 test('a recorded point click replays as physical input only when headed', async t => {
   const plain = finderWorld(t);
@@ -3889,8 +4097,8 @@ test('HAOC-207 review 4: the operator taking the foreground during the proof sen
     const snapshot = await real(id);
     if (id === 'w-21') {
       reads += 1;
-      // Between the two reads the operator switches to the draft window.
-      if (reads === 1) world.state.focused = 'w-22';
+      // Between the two reads the operator switches to another app's window.
+      if (reads === 1) world.state.focused = 'w-99';
     }
     return snapshot;
   };
