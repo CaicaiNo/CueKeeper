@@ -34,6 +34,14 @@ export type CapturePoint = [number, number];
 /** A rectangle in Quartz screen coordinates: x, y, width, height. */
 export type CaptureBounds = [number, number, number, number];
 
+/** The exact element and frame AX returned for a click, independent of scope. */
+export interface CaptureHit {
+  role: string;
+  name?: string;
+  identifier?: string;
+  bounds: CaptureBounds;
+}
+
 /**
  * What the helper read from the accessibility focused element at event time.
  * These are single-attribute reads, never a tree walk: they exist so a text or
@@ -101,7 +109,7 @@ interface CaptureEventBase {
 
 export type CaptureEvent =
   | (CaptureEventBase & {
-    kind: 'click'; point: CapturePoint; count?: number; button?: 'left' | 'right';
+    kind: 'click'; point: CapturePoint; count?: number; button?: 'left' | 'right'; hit?: CaptureHit;
   })
   | (CaptureEventBase & {
     kind: 'scroll'; point: CapturePoint; deltaX: number; deltaY: number;
@@ -245,6 +253,27 @@ function focusEvidence(value: unknown): CaptureFocus {
   return parsed;
 }
 
+function hitEvidence(value: unknown): CaptureHit | undefined {
+  if (value === undefined) return undefined;
+  const input = object(value);
+  if (typeof input.role !== 'string' || !input.role || input.role.length > 128) {
+    fail('hit.role must be a short string');
+  }
+  if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 256)) {
+    fail('hit.name must be a short string');
+  }
+  if (input.identifier !== undefined &&
+      (typeof input.identifier !== 'string' || !input.identifier || input.identifier.length > 512)) {
+    fail('hit.identifier must be a short non-empty string');
+  }
+  return {
+    role: input.role,
+    ...(input.name === undefined ? {} : { name: input.name }),
+    ...(input.identifier === undefined ? {} : { identifier: input.identifier }),
+    bounds: bounds(input.bounds),
+  };
+}
+
 /**
  * Validates one helper line. Text content is accepted but never stored by the
  * engine; it exists only so the helper can describe a printable event.
@@ -279,6 +308,7 @@ export function parseCaptureEvent(value: unknown): CaptureEvent {
         ...base, kind: 'click', point: point(input.point, 'point'),
         ...(count === undefined ? {} : { count }),
         ...(button === undefined ? {} : { button }),
+        ...(input.hit === undefined ? {} : { hit: hitEvidence(input.hit) }),
       };
     }
     case 'scroll': {

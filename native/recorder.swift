@@ -453,6 +453,7 @@ final class Capture {
         var windowTitle = isFocused ? (focusTitle ?? stackTitle) : stackTitle
         var pressable = false
         var menuAction = false
+        var pointerHit: PointerIdentity?
         // A menu is its own Quartz window with no relation to the window the
         // user clicked in. Its item still names the action the user chose, and
         // the action belongs to the app window that was in use when it opened.
@@ -494,9 +495,18 @@ final class Capture {
                             menuAction = true
                         }
                     } else {
-                        let identity = pointerIdentity(hit)
+                        let selection = pointerIdentitySelection(hit)
+                        let identity = selection?.identity
                         role = identity?.role ?? hitRole
                         name = identity?.name
+                        if var identity = selection?.identity, let element = selection?.element {
+                            identity.identifier = axString(element, "AXIdentifier")
+                            if let position = axPoint(element, kAXPositionAttribute as String),
+                               let size = axSize(element, kAXSizeAttribute as String) {
+                                identity.bounds = CGRect(origin: position, size: size)
+                            }
+                            pointerHit = identity
+                        }
                     }
                     if windowTitle?.isEmpty != false, let axWindow = axElement(hit, kAXWindowAttribute as String) {
                         windowTitle = axString(axWindow, kAXTitleAttribute as String) ?? windowTitle
@@ -522,7 +532,7 @@ final class Capture {
         if secureControl(role: hitRole, subrole: subrole) { secureEvidence.append("secure_control") }
         return GlobalPointerEvidence(owner: owner, focusGeneration: focusGeneration, secureEvidence: secureEvidence,
                                      targetMatches: targetMatches, isFocused: isFocused,
-                                     axOwnerMatches: axOwnerMatches, menuAction: menuAction)
+                                     axOwnerMatches: axOwnerMatches, menuAction: menuAction, hit: pointerHit)
     }
 
     /**
@@ -569,15 +579,15 @@ final class Capture {
      * names a file on an enclosing cell or row, or on the static text label
      * named by its value; the field under the pointer is often anonymous.
      */
-    private func pointerIdentity(_ hit: AXUIElement) -> PointerIdentity? {
+    private func pointerIdentitySelection(_ hit: AXUIElement) -> (identity: PointerIdentity, element: AXUIElement)? {
         // A file item is named by its file, not by the columns its row shows.
-        if let identity = fileItemIdentity(hit) { return identity }
+        if let selection = fileItemIdentity(hit) { return selection }
         // Prefer the element that actually accepts the press. Finder's sidebar
         // item is a named static text inside a clickable tree item; recording
         // the label alone makes the replay walk up again and again.
         var probe: AXUIElement? = hit
         var level = 0
-        var best: (rank: Int, identity: PointerIdentity)?
+        var best: (rank: Int, identity: PointerIdentity, element: AXUIElement)?
         let traceIdentity = ProcessInfo.processInfo.environment["CUEKEEPER_TRACE_IDENTITY"] == "1"
         while let current = probe, level < 6 {
             let currentRole = axString(current, kAXRoleAttribute as String)
@@ -609,20 +619,21 @@ final class Capture {
                 default: rank = 2
                 }
                 if best == nil || rank > best!.rank {
-                    best = (rank, PointerIdentity(role: currentRole, name: name))
+                    best = (rank, PointerIdentity(role: currentRole, name: name), current)
                 }
             }
             probe = axElement(current, kAXParentAttribute as String)
             level += 1
         }
-        if let best { return best.identity }
+        if let best { return (best.identity, best.element) }
         let role = axString(hit, kAXRoleAttribute as String)
         let element = PointerElement(role: role, name: pointerName(hit, role: role))
         // The common case is a named hit; do not touch its ancestry then.
         if let name = element.name, !name.isEmpty {
-            return PointerIdentityResolver.resolve(hit: element, ancestors: [])
+            return PointerIdentityResolver.resolve(hit: element, ancestors: []).map { ($0, hit) }
         }
         var ancestors: [PointerElement] = []
+        var namedAncestor: AXUIElement?
         var node = axElement(hit, kAXParentAttribute as String)
         var depth = 0
         while let current = node, depth < 6 {
@@ -633,12 +644,13 @@ final class Capture {
             ancestors.append(ancestor)
             if let name = ancestor.name, !name.isEmpty,
                let role = ancestor.role, PointerIdentityResolver.itemRoles.contains(role) {
+                namedAncestor = current
                 break
             }
             node = axElement(current, kAXParentAttribute as String)
             depth += 1
         }
-        return PointerIdentityResolver.resolve(hit: element, ancestors: ancestors)
+        return PointerIdentityResolver.resolve(hit: element, ancestors: ancestors).map { ($0, namedAncestor ?? hit) }
     }
 
     /**
@@ -650,7 +662,7 @@ final class Capture {
      * field in the row's first (name) column. Nothing else names the item: a
      * row without a file keeps whatever proof the generic path has.
      */
-    private func fileItemIdentity(_ hit: AXUIElement) -> PointerIdentity? {
+    private func fileItemIdentity(_ hit: AXUIElement) -> (identity: PointerIdentity, element: AXUIElement)? {
         var node: AXUIElement? = hit
         var row: AXUIElement?
         var filename: String?
@@ -673,7 +685,7 @@ final class Capture {
         // The row is the item a replay clicks; without one the hit is all we have.
         let carrier = row ?? hit
         guard let role = axString(carrier, kAXRoleAttribute as String), !role.isEmpty else { return nil }
-        return PointerIdentity(role: PointerIdentityResolver.snapshotRole(role), name: name)
+        return (PointerIdentity(role: PointerIdentityResolver.snapshotRole(role), name: name), carrier)
     }
 
     /** The text a row's first (name) column shows; later columns are descriptions. */

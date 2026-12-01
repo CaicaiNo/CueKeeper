@@ -214,15 +214,33 @@ struct GlobalPointerEvidence {
     // A click on a menu item: the menu is a separate window, so the item's
     // window evidence is the app window that opened it, never the menu itself.
     var menuAction = false
+    var hit: PointerIdentity?
 
     private static let activationRoles: Set<String> = [
         "AXWindow", "AXSheet", "AXGroup", "AXScrollArea", "AXLayoutArea", "AXSplitGroup", "AXUnknown",
     ]
 
+    private func hitFields() -> [String: Any]? {
+        guard axOwnerMatches == true, targetMatches, secureEvidence.isEmpty,
+              let hit, let bounds = hit.bounds,
+              bounds.size.width > 0, bounds.size.height > 0 else { return nil }
+        var fields: [String: Any] = [
+            "role": hit.role,
+            "bounds": [Int(bounds.origin.x.rounded()), Int(bounds.origin.y.rounded()),
+                       Int(bounds.size.width.rounded()), Int(bounds.size.height.rounded())],
+        ]
+        if let name = hit.name, !name.isEmpty { fields["name"] = String(name.prefix(256)) }
+        if let identifier = hit.identifier, !identifier.isEmpty {
+            fields["identifier"] = String(identifier.prefix(512))
+        }
+        return fields
+    }
+
     func fields(forClick: Bool) -> [String: Any] {
         var fields: [String: Any] = [
             "owner": owner, "focusGeneration": focusGeneration, "secure": !secureEvidence.isEmpty,
         ]
+        if forClick, let hit = hitFields() { fields["hit"] = hit }
         if !secureEvidence.isEmpty {
             fields["secureEvidence"] = secureEvidence
             fields["decision"] = "gap"

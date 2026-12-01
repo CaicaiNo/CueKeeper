@@ -3216,11 +3216,20 @@ test('a named Installer button survives its window replacement', async () => {
     point: [904, 473], count: 1, decision: 'record',
     owner: { ...installer, role: 'AXButton', name: '继续' },
   }));
-  await recording.add(parseCaptureEvent({
+  const click = parseCaptureEvent({
     kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
     point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
-  }));
+    hit: { role: 'AXButton', name: '同意', identifier: 'agree', bounds: [850, 440, 108, 66] },
+  });
+  assert.deepEqual(click.hit, {
+    role: 'AXButton', name: '同意', identifier: 'agree', bounds: [850, 440, 108, 66],
+  });
+  assert.throws(() => parseCaptureEvent({
+    kind: 'click', t: 1, seen: 1, focusGeneration: 1, secure: false, point: [1, 1],
+    hit: { role: 'AXButton', name: 'x', bounds: [0, 0, 0, 10] },
+  }), { code: 'CAPTURE_PROTOCOL' });
+  await recording.add(click);
   await recording.add(parseCaptureEvent({
     kind: 'focus', t: 210, seen: NOW + 210, focusGeneration: 2, secure: false,
     owner: { ...installer, windowNumber: 52 },

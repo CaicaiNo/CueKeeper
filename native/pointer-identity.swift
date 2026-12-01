@@ -15,6 +15,27 @@ struct PointerElement: Equatable {
 struct PointerIdentity: Equatable {
     var role: String
     var name: String?
+    var identifier: String?
+    var bounds: CGRect?
+
+    init(role: String, name: String?, identifier: String? = nil, bounds: CGRect? = nil) {
+        self.role = role
+        self.name = name
+        self.identifier = identifier
+        self.bounds = bounds
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        let sameBounds: Bool
+        switch (lhs.bounds, rhs.bounds) {
+        case (nil, nil): sameBounds = true
+        case let (left?, right?):
+            sameBounds = left.origin.x == right.origin.x && left.origin.y == right.origin.y &&
+                left.size.width == right.size.width && left.size.height == right.size.height
+        default: sameBounds = false
+        }
+        return lhs.role == rhs.role && lhs.name == rhs.name && lhs.identifier == rhs.identifier && sameBounds
+    }
 }
 
 /// The file a click landed on, as the accessibility attributes describe it.

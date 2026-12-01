@@ -458,9 +458,48 @@ struct RecordingPointerTests {
                                                    targetMatches: true, isFocused: false, axOwnerMatches: true)
         precondition(unfocusedItem.fields(forClick: true)["gapCode"] as? String == "CAPTURE_SCOPE_UNVERIFIED")
 
+        // An unfocused Installer button still carries its exact click-time
+        // identity even though its window has not yet become the active scope.
+        let installerOwner: [String: Any] = [
+            "app": "com.apple.installer", "pid": 300, "windowNumber": 52,
+            "windowTitle": "安装aTrust", "role": "AXButton", "name": "同意", "pressable": true,
+        ]
+        var installerHit = PointerIdentity(role: "AXButton", name: "同意")
+        installerHit.identifier = "agree"
+        installerHit.bounds = CGRect(origin: CGPoint(x: 850, y: 440), size: CGSize(width: 108, height: 66))
+        var installerEvidence = GlobalPointerEvidence(owner: installerOwner, focusGeneration: 4,
+                                                       secureEvidence: [], targetMatches: true,
+                                                       isFocused: false, axOwnerMatches: true)
+        installerEvidence.hit = installerHit
+        let installerFields = installerEvidence.fields(forClick: true)
+        precondition(installerFields["decision"] as? String == "gap")
+        precondition(installerFields["gapCode"] as? String == "CAPTURE_SCOPE_UNVERIFIED")
+        let hit = installerFields["hit"] as? [String: Any]
+        precondition(hit?["role"] as? String == "AXButton")
+        precondition(hit?["name"] as? String == "同意")
+        precondition(hit?["identifier"] as? String == "agree")
+        precondition(hit?["bounds"] as? [Int] == [850, 440, 108, 66])
+        precondition(installerEvidence.fields(forClick: false)["hit"] == nil)
+
+        // A hit without matching ownership, safe-input proof and complete
+        // geometry is never emitted as an address a replay could follow.
+        let secureHit = GlobalPointerEvidence(owner: installerOwner, focusGeneration: 4,
+                                               secureEvidence: ["secure_control"], targetMatches: true,
+                                               isFocused: false, axOwnerMatches: true, hit: installerHit)
+        precondition(secureHit.fields(forClick: true)["hit"] == nil)
+        let mismatchedHit = GlobalPointerEvidence(owner: installerOwner, focusGeneration: 4,
+                                                   secureEvidence: [], targetMatches: true,
+                                                   isFocused: false, axOwnerMatches: false, hit: installerHit)
+        precondition(mismatchedHit.fields(forClick: true)["hit"] == nil)
+        var unpositionedHit = installerHit
+        unpositionedHit.bounds = nil
+        var missingGeometry = installerEvidence
+        missingGeometry.hit = unpositionedHit
+        precondition(missingGeometry.fields(forClick: true)["hit"] == nil)
+
         precondition(lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_000_000_000))
         precondition(!lag.shouldReport(isKeyDown: true, timestamp: start, now: start + 4_100_000_000))
-        return 9
+        return 14
     }
 
     /// Finder names the clicked file, not the anonymous field under the
