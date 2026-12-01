@@ -3985,6 +3985,38 @@ test('cached cell evidence is enriched to the row role actually present', async 
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a Finder native label is enriched from the settle tree before it', async () => {
+  const queued = [];
+  const recording = new GlobalRecording(async () => structuredClone(finderBrowserWindow()), {
+    now: () => NOW, scheduleSettle: task => { queued.push(task); },
+  });
+  await recording.add(parseCaptureEvent(finderFocus('图片')));
+  await queued.shift()();
+  // The first click is an anonymous Finder hit, so it reads the tree and
+  // schedules the settle read for the screen the second click lands on.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    point: [259, 367], decision: 'record',
+    owner: { ...FINDER_OWNER, windowNumber: 11, windowTitle: '图片', role: 'AXGroup' },
+  }));
+  while (queued.length) await queued.shift()();
+  // The helper already names this click; the settle tree supplies the row path
+  // that tells the sidebar item apart from every other "下载" label.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false,
+    point: [259, 367], decision: 'record',
+    owner: { ...FINDER_OWNER, windowNumber: 11, windowTitle: '图片', role: 'AXCell', name: '下载' },
+  }));
+
+  const flow = recording.finish();
+  const target = flow.steps.at(-1).target;
+  assert.equal(target.role, 'treeitem');
+  assert.equal(target.name, '下载');
+  assert.ok(target.path);
+  assert.doesNotThrow(() => resolve(finderBrowserWindow(), target));
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
 test('a scroll names its element from the cached tree and invalidates it afterwards', async () => {
   const { read, reads } = countingReader({ 33: vscodeSnapshot() });
   const recording = new GlobalRecording(read, { now: () => NOW });

@@ -1189,9 +1189,12 @@ export class GlobalRecording {
         // replaces it with the editable control it proves.
         target = this.untargetedClick(binding, event, undefined);
       }
-      // A window tree already read for this window may add the path or index a
-      // repeated control needs; it is never read for this.
+      // A tree read before the click may add the path or index a repeated
+      // control needs. Finder can retitle its window during the click, so wait
+      // for the read that was already scheduled instead of letting a fast next
+      // click discard the screen it was made on.
       if (target.kind === 'element') {
+        if (finder) await this.settledBefore(binding);
         target = this.completeFromCache(binding, event, target) ?? target;
       }
     }
@@ -3220,13 +3223,14 @@ export class GlobalRecording {
 
   /**
    * Completes a target the helper already named with the path or index this
-   * window needs to address it, using a tree that is already cached. It never
-   * reads a tree: element evidence alone is a usable target.
+   * window needs to address it, using a tree read before the click: the
+   * settle read from the previous click or the window cache. It never reads a
+   * tree itself; element evidence alone is a usable target.
    */
   private completeFromCache(
     binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>, target: ElementLocator,
   ): ElementLocator | undefined {
-    const snapshot = this.reusableTree(binding, event);
+    const snapshot = this.preClickTree(binding, event).snapshot;
     if (!snapshot) return undefined;
     const names = elementNames(snapshot.tree);
     const candidates = flatten(snapshot.tree).filter(entry =>
