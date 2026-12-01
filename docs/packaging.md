@@ -100,7 +100,7 @@ cuekeeper doctor
 
 ## 权限、签名与首次引导
 
-录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 是 listen-only，不需要输入监控，产品也不监听键盘。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
+录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 返回每个事件、不做修改，只需要辅助功能，不需要输入监控，产品也不监听键盘。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
 
 - 授权入口：辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
 - `doctor` 只打印这个入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted`），不会弹框。

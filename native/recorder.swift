@@ -1665,7 +1665,7 @@ private enum ReplayIndicatorMode {
 
 }
 
-/// The listen-only event tap owns a run loop on its own thread. Its callback
+/// The pointer event tap owns a run loop on its own thread. Its callback
 /// only copies the event and hands it to the main actor, so a busy main run
 /// loop (focus probes, AppKit, the indicator) can never leave the tap
 /// unserviced and make macOS disable it.
@@ -1843,7 +1843,10 @@ struct RecorderCommand {
         let mask = observedTypes.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         let tapBridge = EventTapBridge(capture: capture)
         guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            // An active tap only needs Accessibility. A listen-only tap asks
+            // macOS for Input Monitoring even though this mask has no keyboard;
+            // every callback returns the event unchanged.
+            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
             eventsOfInterest: mask, callback: { _, type, event, context in
                 guard let context else { return Unmanaged.passUnretained(event) }
                 let bridge = Unmanaged<EventTapBridge>.fromOpaque(context).takeUnretainedValue()

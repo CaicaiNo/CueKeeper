@@ -14,7 +14,7 @@ flowchart LR
   Report --> Zip["离线报告 ZIP"]
 ```
 
-- `native/recorder.swift` 用 listen-only CGEventTap 在显式时限内监听鼠标按键、拖拽、滚轮和指针移动，**不监听键盘**，也不需要输入监控权限。可访问性树全部由 `cuekeeper-capture --driver` 读取。乱序或无法证明归属的指针事件形成缺口，而不是猜一个目标。
+- `native/recorder.swift` 用 CGEventTap 在显式时限内监听鼠标按键、拖拽、滚轮和指针移动，**不监听键盘**，也不需要输入监控权限。可访问性树全部由 `cuekeeper-capture --driver` 读取。乱序或无法证明归属的指针事件形成缺口，而不是猜一个目标。
 - 全局 v2 录制只采集指针、滚动和窗口焦点。点击可编辑控件时，录制器生成一个 `paste` 占位步骤和输入参数（`text_1`…）；操作者随后在工作台填写文本，回放通过剪贴板一次粘贴。密码框仍进入 `secure_input` 人工检查点，不保留任何内容。HUD 的暂停/继续和停止按钮是唯一的内建控制；事件 tap 预热且确认启用、窗口服务器确认主屏 HUD 后，录制才开始，停止时面板随之关闭。
 - `src/auto-target.ts` 实现一键录制：倒计时结束后从驱动 `list-windows` 取 `is_focused` 的前台窗口，用窗口属主 PID 在 `list-apps` 里匹配 `bundle_id`，得到与显式参数同形的 `{app, window}` 目标。没有前台窗口报 `WINDOW_NOT_FOUND`，无法确认窗口所属应用的 bundle ID 报 `APP_NOT_FOUND`；倒计时结束时仍停在 Terminal/iTerm 就录制它，不做特殊猜测。`--app`/`--window`/`--out` 显式给出时完全跳过探测与倒计时，仍按精确标题录制。未给 `--out` 时写入 `~/.cuekeeper/recordings/recording-<UTC 时间戳>.flow.json`，重名加 `-2` 后缀，不覆盖已有录制；工作台可直接打开该目录里最新的 `recording-*.flow.json`。
 - `src/record.ts` 是 v1 单窗口录制的兼容路径：按精确窗口标题解析目标窗口（同 `pick`），再从该窗口 ID 读取首帧快照；标题不存在时直接返回 `WINDOW_NOT_FOUND`，不会因为应用的前台窗口是另一扇窗口而报 `WINDOW_MISMATCH`。点击取包含事件坐标且层级最深的可操作节点，同层优先选面积更小的节点。新的 helper 不发送键盘事件，因此 v1 也不再产生新的 `type`/`key` 步骤；旧的已存流程仍可校验和回放。受保护控件、无法及时观测的输入和不支持的操作会被跳过。权限丢失时停止采集。已捕获步骤按 v1 schema 写入，跳过与中断的原因由 CLI 返回。

@@ -16,6 +16,10 @@ test('the capture helper never listens to keyboard events', () => {
     'recorder must not probe or request Input Monitoring');
   assert.doesNotMatch(recorder, /headInsertEventTap/,
     'recorder must not install an active keyboard filter');
+  assert.match(recorder, /options: \.defaultTap/,
+    'the pointer tap is active so Accessibility is enough');
+  assert.doesNotMatch(recorder, /options: \.listenOnly/,
+    'a listen-only tap would ask macOS for Input Monitoring');
   assert.match(recorder, /"keyboardCaptured": false/,
     'the ready message states the keyboard is not captured');
 });
