@@ -85,13 +85,14 @@ const finderBundleId = 'com.apple.finder';
 /** Finder shortcuts that replace the window's content before the next click. */
 const finderNavigationKeys = new Set(['up', 'down', '[', ']', 'g']);
 /**
- * How often a current Finder window is read ahead of a click. The read starts
- * before the click can arrive, so a navigation cannot outrun it the way a
- * read scheduled after the previous click can.
+ * How often the current window is read ahead of a click. The read starts
+ * before the click can arrive, so a navigation or window replacement cannot
+ * outrun it the way a read scheduled after the previous click can. This is not
+ * Finder-only: Electron apps replace their window tree too.
  */
-const finderPollMs = 200;
-/** Recent Finder trees kept for the click that follows them. */
-const finderTreeHistory = 6;
+const windowPollMs = 250;
+/** Recent pre-click trees kept per window. */
+const windowTreeHistory = 6;
 /** How close a named control may sit to an anonymous hit before it is suspect. */
 const nearbyPointTolerance = 24;
 /** How many window trees may stay cached at once; the least recently used goes. */
@@ -192,12 +193,12 @@ export interface GlobalRecordingOptions {
    */
   scheduleSettle?: (task: () => Promise<void>) => void;
   /**
-   * How often the current Finder window is read ahead of clicks; 0 (the
-   * default for direct constructions) disables the poll. The global recording
-   * enables it because Finder can navigate before a post-click read starts.
+   * How often the current window is read ahead of clicks; 0 (the default for
+   * direct constructions) disables the poll. The global recording enables it
+   * because a click can change or replace the window before its own read runs.
    */
-  finderPollMs?: number;
-  /** Runs one Finder poll; tests inject a queue so the read is deterministic. */
+  windowPollMs?: number;
+  /** Runs one pre-click poll; tests inject a queue so the read is deterministic. */
   schedulePoll?: (task: () => Promise<void>) => void;
 }
 
@@ -627,9 +628,9 @@ export class GlobalRecording {
   private maxCachedWindows: number;
   private snapshotBudgetMs: number;
   private scheduleSettle: (task: () => Promise<void>) => void;
-  private finderPollMs: number;
+  private windowPollMs: number;
   private schedulePoll: (task: () => Promise<void>) => void;
-  private finderPoll?: { id: string; binding: WindowBinding; epoch: number; running: boolean; stopped: boolean };
+  private windowPoll?: { id: string; binding: WindowBinding; epoch: number; running: boolean; stopped: boolean };
   private ended = false;
   /** Window ids in least-recently-used order, so the cache stays bounded. */
   private cacheOrder: string[] = [];
@@ -659,9 +660,9 @@ export class GlobalRecording {
       const timer = setTimeout(() => { void task(); }, settledTreeDelayMs);
       timer.unref?.();
     });
-    this.finderPollMs = options.finderPollMs ?? 0;
+    this.windowPollMs = options.windowPollMs ?? 0;
     this.schedulePoll = options.schedulePoll ?? ((task) => {
-      const timer = setTimeout(() => { void task(); }, this.finderPollMs);
+      const timer = setTimeout(() => { void task(); }, this.windowPollMs);
       timer.unref?.();
     });
   }
@@ -913,7 +914,7 @@ export class GlobalRecording {
     }
     if (!this.current) {
       this.current = { app: binding.app, key: binding.key };
-      if (binding.app === finderBundleId) this.startFinderPoll(binding);
+      this.startWindowPoll(binding);
       this.prewarmFileWindow(binding);
       return;
     }
@@ -977,13 +978,13 @@ export class GlobalRecording {
    * prewarm or settle read for the same window is already running, so the
    * driver is never asked for the same window twice at once.
    */
-  private startFinderPoll(binding: WindowBinding) {
-    if (this.finderPollMs <= 0 || binding.app !== finderBundleId || this.ended || this.secureOpen) return;
+  private startWindowPoll(binding: WindowBinding) {
+    if (this.windowPollMs <= 0 || this.ended || this.secureOpen) return;
     const id = this.bindingId(binding);
-    if (this.finderPoll?.id === id && !this.finderPoll.stopped) return;
-    this.stopFinderPoll();
+    if (this.windowPoll?.id === id && !this.windowPoll.stopped) return;
+    this.stopWindowPoll();
     const poll = { id, binding, epoch: this.secureEpoch, running: false, stopped: false };
-    this.finderPoll = poll;
+    this.windowPoll = poll;
     // A restart after leaving and returning must not reuse a tree from the
     // previous visit; the first poll repopulates it for this visit.
     binding.history = [];
@@ -999,7 +1000,7 @@ export class GlobalRecording {
           // one started before a navigation key describes the old directory.
           if (!poll.stopped && !this.ended && !this.secureOpen && poll.epoch === this.secureEpoch &&
               (binding.navigatedAt === undefined || at > binding.navigatedAt)) {
-            this.rememberFinderTree(binding, snapshot, at);
+            this.rememberWindowTree(binding, snapshot, at);
           }
         } catch {
           // The poll is opportunistic; a click keeps its own evidence.
@@ -1012,16 +1013,16 @@ export class GlobalRecording {
     this.schedulePoll(tick);
   }
 
-  private stopFinderPoll() {
-    if (!this.finderPoll) return;
-    this.finderPoll.stopped = true;
-    this.finderPoll = undefined;
+  private stopWindowPoll() {
+    if (!this.windowPoll) return;
+    this.windowPoll.stopped = true;
+    this.windowPoll = undefined;
   }
 
-  private rememberFinderTree(binding: WindowBinding, snapshot: Snapshot, at: number) {
+  private rememberWindowTree(binding: WindowBinding, snapshot: Snapshot, at: number) {
     const history = binding.history ??= [];
     history.push({ snapshot, at, title: windowTitleOf(snapshot) ?? '' });
-    if (history.length > finderTreeHistory) history.splice(0, history.length - finderTreeHistory);
+    if (history.length > windowTreeHistory) history.splice(0, history.length - windowTreeHistory);
   }
 
   private async onClick(event: Extract<CaptureEvent, { kind: 'click' }>) {
@@ -1058,7 +1059,7 @@ export class GlobalRecording {
     }
     // This click is the signal that the window now needs its screen read ahead
     // for the next click; the poll starts after the click, not at focus time.
-    if (binding.app === finderBundleId) this.startFinderPoll(binding);
+    this.startWindowPoll(binding);
     if (event.decision === 'gap') {
       // The click landed in a known window but its target could not be proven,
       // which is what a first-mouse press on an unfocused window looks like.
@@ -2013,7 +2014,7 @@ export class GlobalRecording {
   ): { snapshot?: Snapshot; title?: string; source?: 'settled' | 'cache'; miss: string } {
     const settled = binding.settled;
     const cache = useCache ? binding.cache : undefined;
-    const history = binding.app === finderBundleId ? binding.history : undefined;
+    const history = binding.history;
     if (!settled && !cache && !history?.length) return { miss: 'no window tree was read before the click' };
     const reasons: string[] = [];
     // A polled tree was read while the window was current, before the click
@@ -2939,7 +2940,7 @@ export class GlobalRecording {
    * explains why the interval was secure; the checkpoint carries no content.
    */
   private openSecure(event?: CaptureEvent) {
-    this.stopFinderPoll();
+    this.stopWindowPoll();
     if (event?.owner?.securityAgent && !this.securityAgentWarned) {
       this.securityAgentWarned = true;
       this.warn('SECURE_AUTHORIZATION',
@@ -2966,7 +2967,7 @@ export class GlobalRecording {
 
   /** Closes a secure interval: emit its safe click, or the checkpoint it becomes. */
   private closeSecure() {
-    this.stopFinderPoll();
+    this.stopWindowPoll();
     this.secureOpen = false;
     this.endBursts();
     this.textAnchor = undefined;
@@ -3114,8 +3115,7 @@ export class GlobalRecording {
    * first window is the recording's starting point and needs no navigation.
    */
   private ensureScope(binding: WindowBinding) {
-    if (binding.app === finderBundleId) this.startFinderPoll(binding);
-    else this.stopFinderPoll();
+    this.startWindowPoll(binding);
     const scope = this.windowScope(binding);
     if (!this.current) {
       this.current = { app: binding.app, key: binding.key };
@@ -3331,7 +3331,7 @@ export class GlobalRecording {
 
   /** Drops every cached tree; a secure interval leaves nothing to reuse. */
   private dropTrees() {
-    this.stopFinderPoll();
+    this.stopWindowPoll();
     for (const binding of this.bindings.values()) {
       binding.cache = undefined;
       binding.history = [];
@@ -3810,7 +3810,7 @@ export async function recordGlobal(
         commandTimeoutMs: budget + snapshotCommandMarginMs,
       });
     },
-    { exclude, finderPollMs },
+    { exclude, windowPollMs },
   );
   // Every Electron app/window is classified once, when the recording first
   // reaches it. A disabled editor stops the session before its first step is

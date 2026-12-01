@@ -3985,11 +3985,11 @@ test('cached cell evidence is enriched to the row role actually present', async 
   assert.equal(flowV2Check.Check(flow), true);
 });
 
-test('a Finder click uses the tree polled before it', async () => {
+test('a click uses the tree polled before it', async () => {
   const settles = [];
   const polls = [];
   const recording = new GlobalRecording(async () => structuredClone(finderBrowserWindow()), {
-    now: () => NOW, finderPollMs: 100,
+    now: () => NOW, windowPollMs: 100,
     scheduleSettle: task => { settles.push(task); },
     schedulePoll: task => { polls.push(task); },
   });
