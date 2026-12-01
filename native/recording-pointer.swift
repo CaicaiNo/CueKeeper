@@ -32,6 +32,10 @@ struct TapGuard {
     static let slowCallbackMs = 250
     /// How much of one callback accessibility reads may use in total.
     static let workBudgetMs = 300
+    /// Pointer callbacks are the most frequent and the system is less tolerant
+    /// of them: a click or hover can be named from the tree later, so its
+    /// optional AX work must never approach the disable threshold.
+    static let pointerBudgetMs = 120
     /// The ceiling for one accessibility read, in seconds. A read normally
     /// answers in milliseconds; this is where a wedged app gives up.
     static let readCeilingSeconds: Float = 0.1
@@ -47,6 +51,7 @@ struct TapGuard {
 
     private var startedAt: UInt64 = 0
     private var running = false
+    private var budgetMs = TapGuard.workBudgetMs
     private(set) var operation = "idle"
     private(set) var callbackMs = 0
     private(set) var lastCallbackMs = 0
@@ -54,8 +59,9 @@ struct TapGuard {
     private(set) var slowCallbacks = 0
     private(set) var interruptions = 0
 
-    mutating func begin(_ operation: String, now: UInt64) {
+    mutating func begin(_ operation: String, now: UInt64, budgetMs: Int = TapGuard.workBudgetMs) {
         self.operation = operation
+        self.budgetMs = budgetMs
         startedAt = now
         running = true
     }
@@ -85,7 +91,7 @@ struct TapGuard {
     /// blocks for a millisecond, not for the whole ceiling.
     func readTimeout(now: UInt64) -> Float? {
         guard running else { return Self.readCeilingSeconds }
-        let leftMs = Self.workBudgetMs - elapsedMs(now: now)
+        let leftMs = budgetMs - elapsedMs(now: now)
         guard leftMs > 0 else { return nil }
         return min(Self.readCeilingSeconds, Float(leftMs) / 1000)
     }

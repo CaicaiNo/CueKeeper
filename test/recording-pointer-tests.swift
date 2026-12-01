@@ -84,6 +84,7 @@ struct RecordingPointerTests {
         precondition(slow == 640)
         precondition(slow >= TapGuard.slowCallbackMs)
         precondition(guardRail.noteSlowCallback() == 1)
+
         precondition(guardRail.interruptions == 0)
 
         // The disable notification is itself a callback, so the diagnostic has to
@@ -102,6 +103,18 @@ struct RecordingPointerTests {
         precondition(guardRail.end(now: ms(4_020)) == 20)
         precondition(guardRail.callbackMs < TapGuard.slowCallbackMs)
         precondition(guardRail.interruptions == 1)
+
+        // Pointer callbacks get a tighter deadline than keyboard work, so a
+        // slow click or hover cannot approach the system's disable threshold.
+        guardRail.begin("pointer", now: ms(5_000), budgetMs: TapGuard.pointerBudgetMs)
+        precondition(guardRail.readTimeout(now: ms(5_000)) == TapGuard.readCeilingSeconds)
+        if let timeout = guardRail.readTimeout(now: ms(5_060)) {
+            precondition(abs(timeout - 0.06) < 0.0001)
+        } else {
+            preconditionFailure("Pointer budget should still have time at 60 ms")
+        }
+        precondition(guardRail.readTimeout(now: ms(5_120)) == nil)
+        _ = guardRail.end(now: ms(5_120))
 
         // A run of unclassifiable presses reports one gap, not one per press.
         var unverifiable = UnverifiableText()

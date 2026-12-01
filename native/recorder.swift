@@ -1178,7 +1178,13 @@ final class Capture {
     /// the two facts are reported here rather than in the session timer: a slow
     /// callback is a warning (nothing was lost yet), a disabled tap is a gap.
     func handleTapEvent(_ type: CGEventType, _ event: CGEvent) {
-        tapGuard.begin(Self.operationName(type), now: DispatchTime.now().uptimeNanoseconds)
+        let operation = Self.operationName(type)
+        // Mouse evidence can be recovered from the window tree afterwards;
+        // keyboard evidence cannot, so only pointer-family callbacks get the
+        // tighter budget that keeps the system from disabling the tap.
+        let budget = operation == "pointer" || operation == "hover" || operation == "scroll"
+            ? TapGuard.pointerBudgetMs : TapGuard.workBudgetMs
+        tapGuard.begin(operation, now: DispatchTime.now().uptimeNanoseconds, budgetMs: budget)
         receive(type, event)
         let ms = tapGuard.end(now: DispatchTime.now().uptimeNanoseconds)
         if ms >= TapGuard.slowCallbackMs { noteSlowCallback(ms) }
