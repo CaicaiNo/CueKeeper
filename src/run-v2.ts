@@ -143,13 +143,60 @@ interface Actionable {
   press?: Node;
 }
 
+/**
+ * AppKit's "_NS:…" identifiers are assigned per window and layout. Replaying
+ * one in a later window can address a different control (Installer reuses the
+ * same numeric identifier for a different button), so the recorded name/path is
+ * the stable address. Semantic identifiers from Chromium/Cocoa are kept.
+ */
+function stableLocator(locator: ElementLocator): ElementLocator {
+  if (locator.identifier === undefined || !/^_NS:/.test(locator.identifier)) return locator;
+  const { identifier, ...rest } = locator;
+  return rest;
+}
+
+function normalizeStep(step: StepV2): StepV2 {
+  if ('target' in step && step.target.kind === 'element') {
+    const target = stableLocator(step.target);
+    return target === step.target ? step : { ...step, target } as StepV2;
+  }
+  return step;
+}
+
 /** A control's identity in an operator-facing fault message. */
 function describeControl(node: Node): string {
   const label = (node.name ?? node.value ?? node.text ?? '').trim() || node.identifier;
   return label ? `${node.role} "${label.slice(0, 80)}"` : node.role;
 }
 
-function actionable(snapshot: Snapshot, locator: ElementLocator): Actionable {
+/**
+ * The label inside a row. A Finder list row is as wide as every column, so its
+ * geometric centre falls on the date/size column; a physical click there does
+ * not open the file. The file name is the textfield or cell that carries the
+ * row's name, and that is where the user actually clicked.
+ */
+function rowLabel(row: Node, name: string): Located | undefined {
+  const matches: Located[] = [];
+  const visit = (node: Node, path: string[]) => {
+    for (const child of node.children) {
+      const childPath = [...path, node.role];
+      if (child.name === name || child.value === name || child.text === name) {
+        matches.push({ node: child, path: [...childPath, child.role] });
+      }
+      visit(child, childPath);
+    }
+  };
+  visit(row, []);
+  return matches.find(entry => /^(textfield|statictext|text)$/.test(entry.node.role))
+    ?? matches.find(entry => entry.node.role === 'cell')
+    ?? matches[0];
+}
+
+function actionable(
+  snapshot: Snapshot,
+  locator: ElementLocator,
+  { labelRow = true, openAsPress = false }: { labelRow?: boolean; openAsPress?: boolean } = {},
+): Actionable {
   let found: Located;
   try {
     found = resolve(snapshot, locator);
@@ -181,14 +228,20 @@ function actionable(snapshot: Snapshot, locator: ElementLocator): Actionable {
     }
     found = candidates[0];
   }
+  if (labelRow && locator.name && /^(row|treeitem|listitem|outlinerow|outlineitem)$/.test(found.node.role)) {
+    const label = rowLabel(found.node, locator.name);
+    if (label) found = label;
+  }
   const chain = chainTo(snapshot.tree, found.node) ?? [found.node];
   // A secure control is never pressed, nor is the container around it: a click
   // on a password field's frame is as unplanned as one on the field.
   if (found.node.secure) {
     throw new Fault('UNSAFE_TARGET', `${describeControl(found.node)} is a secure control`);
   }
-  const clickable = (node: Node) => node.ref && !node.secure &&
-    (node.actions ?? []).some(action => /^(click|press|axpress)$/i.test(action));
+  const clickable = (node: Node) => node.ref && !node.secure && (
+    (node.actions ?? []).some(action => /^(click|press|axpress)$/i.test(action)) ||
+    (openAsPress && (node.actions ?? []).some(action => /^(open|axopen)$/i.test(action)))
+  );
   // Finder's sidebar switches folders when the row is pressed; pressing the
   // cell inside it only selects the item. Prefer the row-level container, then
   // any clickable ancestor, then a bare ref for older drivers.
@@ -296,7 +349,8 @@ const readinessProbeIntervalMs = 200;
 /**
  * The starting bound on that proof. It is short on purpose: an app that cannot
  * expose an enabled, stable control for this long is not still loading, and the
- * run says so instead of pressing into a half-drawn page.
+ * run says so instead of pressing into a half-drawn page. Installer page
+ * replacements get the longer cap below when no read answers at all.
  *
  * The bound grows with what the reads actually cost (see `extendProof`): a tree
  * that takes a second to read - a Finder window with a large sidebar - leaves
@@ -858,6 +912,7 @@ class StepRunner {
   private readonly fileStability = new Map<string, { size: number; mtimeMs: number; since: number }>();
 
   async run(step: StepV2, nextStep?: StepV2): Promise<StepOutcome> {
+    step = normalizeStep(step);
     this.upcomingStep = nextStep;
     this.signal.throwIfAborted();
     if (step.kind === 'drag' && (step.path?.length ?? 0) > 0) {
@@ -1167,6 +1222,17 @@ class StepRunner {
               arm(deadline);
             }
           }
+          // Installer replaces the whole window between panes. Until its first
+          // tree answers there is no target state to judge, only a window being
+          // built; give that first read the full cap instead of the short
+          // stability budget.
+          if (!selecting && binding?.app === 'com.apple.installer' && reads === 0 &&
+              readinessTransientCodes.has(fault.code)) {
+            if (proofCapAt > deadline) {
+              deadline = proofCapAt;
+              arm(deadline);
+            }
+          }
           if (fault.reason?.startsWith('fallback_') && fault.reason !== 'fallback_window_unreadable') throw error;
           // Once a fallback window was bound, a window that closes or moves is
           // the fallback's own terminal condition, not a transient read failure.
@@ -1440,7 +1506,13 @@ class StepRunner {
         ? previous
         : rightClickTarget(snapshot, step.button, target))
       : target;
-    return { locator, resolved: actionable(snapshot, addressable(locator)) };
+    return {
+      locator,
+      resolved: actionable(snapshot, addressable(locator), {
+        labelRow: step.button !== 'right',
+        openAsPress: step.button !== 'right' && (step.count ?? 1) > 1,
+      }),
+    };
   }
 
   /**
@@ -1614,6 +1686,91 @@ class StepRunner {
   }
 
   /**
+   * Presses the recorded cancel/close button of a secure interval in the system
+   * authorization window. The window is read only to find the button; no field
+   * value is read, typed or stored. The binding window is not focused, so the
+   * ordinary window step cannot take the foreground back from the prompt.
+   */
+  private async secureCancelClick(
+    step: Extract<StepV2, { kind: 'click' }>,
+  ): Promise<StepOutcome | undefined> {
+    if (step.secure !== true || step.target.kind !== 'element') return undefined;
+    const name = (step.target.name ?? '').trim();
+    if (!/^(取消|cancel|关闭|close)$/i.test(name)) return undefined;
+    if (!this.desktop.focusedWindow) return undefined;
+    // The authorization prompt appears a moment after the recorded trigger
+    // click. Wait for it instead of letting the ordinary window path take the
+    // foreground back and stop on FOCUS_INTERRUPTED.
+    let foreground = await this.desktop.focusedWindow(2000).catch(() => undefined);
+    let apps = await this.desktop.listApps(3000).catch(() => []);
+    let app = foreground?.pid === undefined ? undefined : apps.find(item => item.pid === foreground!.pid)?.bundleId;
+    const waitUntil = performance.now() + 4_000;
+    while (app !== 'com.apple.SecurityAgent' && performance.now() < waitUntil &&
+           (app === undefined || app === step.scope.app)) {
+      await sleep(100);
+      foreground = await this.desktop.focusedWindow(2000).catch(() => undefined);
+      apps = await this.desktop.listApps(3000).catch(() => []);
+      app = foreground?.pid === undefined ? undefined : apps.find(item => item.pid === foreground!.pid)?.bundleId;
+    }
+    if (!foreground || foreground.pid === undefined) return undefined;
+    if (app !== 'com.apple.SecurityAgent' && app !== step.scope.app) return undefined;
+    // The recorded window itself is still the ordinary path.
+    if (app === step.scope.app && foreground.title === step.scope.windowTitle) return undefined;
+    let snapshot: Snapshot;
+    try {
+      snapshot = await this.desktop.snapshotWindow(foreground.id, foreground.title, 3000);
+    } catch {
+      if (app !== 'com.apple.SecurityAgent') {
+        throw new Fault('UNSAFE_TARGET',
+          `The system authorization window ${foreground.id} could not be read; no input was delivered`,
+          false, 'secure_window_unreadable');
+      }
+      // SecurityAgent does not expose its window tree. The recorded cancel is
+      // still an explicit, content-free action; Escape is the system dialog's
+      // own cancel key. The driver ignores the binding window for a key press,
+      // so the event goes to the prompt that owns the foreground.
+      const dummy: Snapshot = {
+        windowId: foreground.id,
+        tree: {
+          role: 'window', name: '', ref: undefined,
+          bounds: foreground.bounds ?? { x: 0, y: 0, width: 1, height: 1 },
+          states: [], secure: true, children: [],
+        },
+      };
+      const delivery = await this.desktop.press('escape', dummy);
+      return {
+        ...(delivery === undefined ? {} : { delivery }),
+        message: 'pressed Escape to cancel the system authorization prompt',
+      };
+    }
+    let resolved: Actionable;
+    try {
+      resolved = actionable(snapshot, step.target as ElementLocator, { labelRow: false });
+    } catch {
+      throw new Fault('UNSAFE_TARGET',
+        `The system authorization window ${foreground.id} did not expose the recorded ${describeTargetOf(step)}; no input was delivered`,
+        false, 'secure_cancel_missing');
+    }
+    if (resolved.node.secure) {
+      throw new Fault('UNSAFE_TARGET',
+        `The recorded ${describeTargetOf(step)} in ${foreground.id} is a secure control; no input was delivered`);
+    }
+    let delivery: Delivery | undefined;
+    if (resolved.press?.ref) {
+      delivery = await this.desktop.click(resolved.press.ref, {});
+    } else {
+      const point = centreOf(resolved.node, snapshot);
+      delivery = await this.desktop.clickPoint(
+        snapshot, { app: step.scope.app, window: foreground.title }, point, {},
+      );
+    }
+    return {
+      ...(delivery === undefined ? {} : { delivery }),
+      message: `clicked the recorded "${name}" button in the system authorization window ${foreground.id}`,
+    };
+  }
+
+  /**
    * Clicks an item in the open context menu. A menu is an app-level surface:
    * it never appears in the window tree, so the window replay path cannot see
    * it. The menu is read through its own surface and the item pressed by ref.
@@ -1711,6 +1868,13 @@ class StepRunner {
       case 'click':
         if (step.target.kind === 'element' && step.target.role === 'menuitem') {
           return this.menuStep(step);
+        }
+        // A recorded cancel/close inside secure input is allowed to land in the
+        // system authorization window that took the foreground. It never reads
+        // or types content; it only presses the recorded button.
+        {
+          const secureCancel = await this.secureCancelClick(step);
+          if (secureCancel !== undefined) return secureCancel;
         }
         // Any other click ends an inline rename editor: it either commits the
         // name or moves focus, so later typing must not use the stale focus.
@@ -1960,6 +2124,17 @@ class StepRunner {
       return { delivery: await this.desktop.click(resolved.press!.ref!, options) };
     } catch (error) {
       if (!(error instanceof Fault) || error.code !== 'ACTION_FAILED') throw error;
+      // Installer's page change can close or replace the window while AXPress
+      // is in flight; the action then reports an abort instead of success.
+      // The next step's scope proves the new screen, so a window that is gone
+      // is a delivered navigation, not a failed click.
+      const windows = await this.desktop.listWindows(binding.app, 2000).catch(() => []);
+      if (windows.length && !windows.some(window => window.id === binding.windowId)) {
+        return {
+          delivery: 'delivered_unverified',
+          message: 'the click replaced its window; the next step proves the new screen',
+        };
+      }
     }
     await sleep(clickRetryDelayMs, undefined, { signal: this.signal });
     const fresh = await this.resolver.snapshot(binding);
@@ -1971,6 +2146,16 @@ class StepRunner {
       // to the first snapshot's bounds would click whatever now sits there.
       if (!(error instanceof Fault) ||
           !['NOT_FOUND', 'AMBIGUOUS', 'UNSAFE_TARGET'].includes(error.code)) throw error;
+      // Installer replaces the licence pane (and its buttons) as the press is
+      // being handled; AXPress then aborts and the old button no longer exists.
+      // The click has done what the next step's scope proves; do not stop on
+      // the old target. Other apps keep the strict failure.
+      if (binding.app === 'com.apple.installer') {
+        return {
+          delivery: 'delivered_unverified',
+          message: 'Installer replaced the page during the click; the next step proves the new screen',
+        };
+      }
       throw this.clickFailure(resolved.node, 1, 0,
         `the control could not be resolved again after re-reading the window (${error.code})`);
     }

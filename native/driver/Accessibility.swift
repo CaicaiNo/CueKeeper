@@ -419,6 +419,15 @@ final class AXSession {
                 return ["delivery": "delivered_verified"]
             }
         }
+        // Finder file rows expose AXOpen on the name cell/field, not AXPress.
+        // A recorded double click opens the item, so use the semantic action
+        // first; it also works when a floating window covers the row's point.
+        if count > 1 && button.lowercased() == "left" {
+            AXUIElementSetMessagingTimeout(element, 1.5)
+            if AXUIElementPerformAction(element, "AXOpen" as CFString) == .success {
+                return ["delivery": "delivered_verified"]
+            }
+        }
         guard let position = axPoint(element, kAXPositionAttribute as String),
               let size = axSize(element, kAXSizeAttribute as String),
               size.width > 0, size.height > 0 else {

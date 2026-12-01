@@ -646,6 +646,14 @@ export class ScopeResolver {
           await this.focus(binding, signal, live);
           return;
         }
+        // Installer keeps the key window on the main pane while a sheet (the
+        // licence page) owns the recorded buttons. The app is still frontmost,
+        // and the step presses a reference inside the bound sheet; refusing the
+        // app's own key window would block every sheet step.
+        if (binding.app === 'com.apple.installer' && again?.pid === binding.pid) {
+          this.expectForeground(again.id);
+          return;
+        }
         if (again !== undefined && again.id !== focused.id && again.id !== binding.windowId &&
             again.id !== this.expectedForeground) {
           // A third window means the operator moved again during the grace.
