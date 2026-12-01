@@ -12,6 +12,7 @@ import {
 } from './flow-v2.js';
 import { Fault, flatten } from './locator.js';
 import { pickCandidates } from './pick.js';
+import { analyzeWebAx } from './web-ax.js';
 
 // The MCP surface is deliberately about workflows, never raw input. An
 // external model may inspect a live window and author a flow; it cannot click,
@@ -109,8 +110,9 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cuekeeper_inspect_window',
     description:
-      'Read one live window accessibility tree and return locator-ready candidates. ' +
-      'Prefer a windowId from cuekeeper_list_windows; app + exact title also works. Read-only.',
+      'Read one live window accessibility tree and return locator-ready candidates plus ' +
+      'Web AX coverage evidence. Prefer a windowId from cuekeeper_list_windows; app + exact ' +
+      'title also works. Read-only.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -439,6 +441,10 @@ async function inspectWindow(
         ...target,
         bounds: snapshot.tree.bounds,
       },
+      // The same evidence the Web AX sampler reports: whether this window's
+      // web content exposes names/identifiers, and which controls are pixels
+      // or DOM-only. It never contains typed values or page text.
+      coverage: analyzeWebAx(snapshot.tree),
       total: all.length,
       returned: candidates.length,
       truncated: all.length > candidates.length,

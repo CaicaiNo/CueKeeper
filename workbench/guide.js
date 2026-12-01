@@ -111,6 +111,11 @@ export function createGuide({ dialog, dom, onStart }) {
   }
 
   async function openSettings(id) {
+    // Finder first, Settings second: both lists need CueKeeper.app located,
+    // and opening Finder after Settings brought Finder to the front and made
+    // the first click look like the settings shortcut had done nothing.
+    await revealRecorder();
+    await new Promise(resolve => setTimeout(resolve, 220));
     try {
       await fetch('/api/guide/open-settings', {
         method: 'POST',
@@ -121,9 +126,6 @@ export function createGuide({ dialog, dom, onStart }) {
       // The permission row already names the settings pane if the shortcut
       // cannot be opened.
     }
-    // Input Monitoring does not add the app by itself. Show CueKeeper in Finder
-    // so it can be dragged into the list, or picked with the + button.
-    await revealRecorder();
   }
 
   async function revealRecorder() {

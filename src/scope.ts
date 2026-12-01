@@ -35,6 +35,29 @@ export interface WindowFallback {
   reported?: boolean;
 }
 
+/** One candidate of a title shared by several windows, with its owner proof. */
+export interface WindowIdentityCandidate {
+  windowId: string;
+  title: string;
+  app?: string;
+  bundleId?: string;
+  pid?: number;
+  isFocused?: boolean;
+  minimized?: boolean;
+}
+
+/**
+ * The evidence for binding one of several same-titled windows. A title alone
+ * cannot prove which window a step meant; the step's target (or the focused
+ * window when the step has no target) is the deciding proof.
+ */
+export interface WindowIdentity {
+  recordedTitle: string;
+  selectedWindowId: string;
+  selectedBy: 'target' | 'focused' | 'activated';
+  candidates: WindowIdentityCandidate[];
+}
+
 /** One window key bound to the running process that owns it. */
 export interface WindowBinding {
   app: string;
@@ -57,6 +80,8 @@ export interface WindowBinding {
    * target told them apart, `focused` that the app's focused window was used.
    */
   sharedTitle?: 'target' | 'focused' | false;
+  /** Candidate inventory when several windows carried the recorded title. */
+  identity?: WindowIdentity;
   /** Set when this key was bound to a window the recorded title did not name. */
   fallback?: WindowFallback;
 }
@@ -74,11 +99,46 @@ export interface ScopeResolverOptions {
   identityFor(app: string): AppIdentitySession;
   launchTimeoutMs?: number;
   focusTimeoutMs?: number;
+  /**
+   * How long a foreground window of the target app may keep key focus while the
+   * run waits for its own window to return. Installer's package validation can
+   * hold a sheet for several seconds; an operator switch to another app does
+   * not get this grace.
+   */
+  sameAppFocusGraceMs?: number;
+  /** Short grace for a different app taking the foreground. */
+  otherAppFocusGraceMs?: number;
+  /** Foreground poll interval during either grace. */
+  focusPollMs?: number;
   wait?(ms: number): Promise<void>;
 }
 
 function titleOf(window: WindowInfo): string {
   return window.title;
+}
+
+/** Enough identity to tell an Installer sheet from an operator app switch. */
+function describeForeground(window: WindowInfo): string {
+  const title = window.title.trim() ? `"${window.title}"` : '(untitled)';
+  const owner = window.appName?.trim() || window.bundleId || 'unknown app';
+  const pid = window.pid === undefined ? '' : `, pid ${window.pid}`;
+  return `${title} (${owner}${pid}, ${window.id})`;
+}
+
+function focusInterruptedDetail(
+  focused: WindowInfo,
+  binding: WindowBinding,
+  waitedMs: number,
+): Record<string, unknown> {
+  return {
+    windowId: focused.id,
+    expectedWindowId: binding.windowId,
+    ...(focused.title.trim() ? { title: focused.title } : {}),
+    ...(focused.appName?.trim() ? { app: focused.appName } : {}),
+    ...(focused.bundleId?.trim() ? { bundleId: focused.bundleId } : {}),
+    ...(focused.pid === undefined ? {} : { pid: focused.pid }),
+    waitedMs: Math.max(0, Math.round(waitedMs)),
+  };
 }
 
 /**
@@ -91,6 +151,9 @@ export class ScopeResolver {
   private readonly identityFor: (app: string) => AppIdentitySession;
   private readonly launchTimeoutMs: number;
   private readonly focusTimeoutMs: number;
+  private readonly sameAppFocusGraceMs: number;
+  private readonly otherAppFocusGraceMs: number;
+  private readonly focusPollMs: number;
   private readonly wait: (ms: number) => Promise<void>;
   private readonly windows = new Map<string, WindowBinding>();
   private readonly processes = new Map<string, AppBinding>();
@@ -126,6 +189,12 @@ export class ScopeResolver {
     this.identityFor = options.identityFor;
     this.launchTimeoutMs = options.launchTimeoutMs ?? 15_000;
     this.focusTimeoutMs = options.focusTimeoutMs ?? 5_000;
+    // Installer validation and authorization sheets can hold key focus for
+    // longer than a UI settle; an unrelated app switch still gets only a short
+    // grace. The run never takes focus back either way.
+    this.sameAppFocusGraceMs = options.sameAppFocusGraceMs ?? 12_000;
+    this.otherAppFocusGraceMs = options.otherAppFocusGraceMs ?? 400;
+    this.focusPollMs = options.focusPollMs ?? 50;
     this.wait = options.wait ?? (ms => sleep(ms, undefined, { signal: options.signal }));
   }
 
@@ -267,6 +336,7 @@ export class ScopeResolver {
     let chosen = matches[0];
     let rebound = false;
     let sharedTitle: WindowBinding['sharedTitle'] = false;
+    let sharedSelectedBy: WindowIdentity['selectedBy'] | undefined;
     if (matches.length > 1) {
       // Two windows can carry one title — a folder open twice, two documents
       // saved under one name. The flow was recorded in one of them, and the
@@ -282,6 +352,7 @@ export class ScopeResolver {
         }
         chosen = chosenMatch;
         sharedTitle = 'focused';
+        sharedSelectedBy = chosenMatch.isFocused === true ? 'focused' : 'activated';
       } else {
         // A minimized window cannot be clicked, so it only stands in when every
         // candidate is minimized.
@@ -292,8 +363,25 @@ export class ScopeResolver {
         }
         chosen = picked.window;
         sharedTitle = picked.reason;
+        sharedSelectedBy = picked.reason;
       }
     }
+    const identityEvidence: WindowIdentity | undefined = matches.length > 1 && sharedSelectedBy !== undefined
+      ? {
+        recordedTitle: scope.windowTitle,
+        selectedWindowId: chosen.id,
+        selectedBy: sharedSelectedBy,
+        candidates: matches.map(window => ({
+          windowId: window.id,
+          title: window.title,
+          ...(window.appName ? { app: window.appName } : {}),
+          ...(window.bundleId ? { bundleId: window.bundleId } : {}),
+          ...(window.pid === undefined ? {} : { pid: window.pid }),
+          ...(window.isFocused === undefined ? {} : { isFocused: window.isFocused }),
+          ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
+        })),
+      }
+      : undefined;
     if (!chosen && repair && scope.app === 'com.apple.finder' && fallback === undefined && !fallbackToActivated) {
       // Finder's sidebar view ("最近使用") is a window title the replay can
       // reopen: the recorded click on that view only exists because the view
@@ -450,6 +538,7 @@ export class ScopeResolver {
       focusGeneration: 0,
       ...(rebound ? { rebound: true } : {}),
       ...(sharedTitle ? { sharedTitle } : {}),
+      ...(identityEvidence === undefined ? {} : { identity: identityEvidence }),
       ...(fallbackReason ? {
         fallback: {
           reason: fallbackReason,
@@ -627,16 +716,21 @@ export class ScopeResolver {
       // same app (Installer's validation progress) takes key focus while it
       // runs; wait for it to close rather than calling it a takeover. An
       // operator switch to another app still fails after the short grace.
-      const sameApp = focused.pid !== undefined && focused.pid === binding.pid;
-      const grace = performance.now() + (sameApp ? 2_500 : 400);
+      const sameApp = (focused.pid !== undefined && focused.pid === binding.pid) ||
+        (focused.bundleId !== undefined && focused.bundleId === binding.app);
+      const startedAt = performance.now();
+      const graceMs = sameApp ? this.sameAppFocusGraceMs : this.otherAppFocusGraceMs;
+      const grace = startedAt + graceMs;
       for (;;) {
         if (performance.now() >= grace) {
           throw new Fault('FOCUS_INTERRUPTED',
-            `Another window (${focused.id}) took the foreground; the run does not take focus back`);
+            `${describeForeground(focused)} took the foreground; the run does not take focus back ` +
+            `(${sameApp ? 'same-app sheet or window' : 'another app'}, waited ${Math.round(performance.now() - startedAt)} ms)`,
+            false, undefined, focusInterruptedDetail(focused, binding, performance.now() - startedAt));
         }
         signal?.throwIfAborted();
         live?.();
-        await sleep(50, undefined, { signal });
+        await sleep(this.focusPollMs, undefined, { signal });
         const again = await this.observedForeground();
         if (again?.id === binding.windowId) {
           this.expectForeground(binding.windowId);
@@ -650,7 +744,8 @@ export class ScopeResolver {
             again.id !== this.expectedForeground) {
           // A third window means the operator moved again during the grace.
           throw new Fault('FOCUS_INTERRUPTED',
-            `Another window (${again.id}) took the foreground; the run does not take focus back`);
+            `${describeForeground(again)} took the foreground; the run does not take focus back`,
+            false, undefined, focusInterruptedDetail(again, binding, performance.now() - startedAt));
         }
       }
     }
@@ -674,7 +769,7 @@ export class ScopeResolver {
     }
     if (focused.id !== binding.windowId) {
       throw new Fault('HOVER_NOT_FOREGROUND',
-        `The hover window "${binding.title}" is not in front (${focused.id} is); ` +
+        `The hover window "${binding.title}" is not in front (${describeForeground(focused)} is); ` +
         'a hover is read-only and does not bring a window forward');
     }
     this.expectForeground(binding.windowId);

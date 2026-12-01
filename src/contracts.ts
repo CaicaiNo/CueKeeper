@@ -15,6 +15,14 @@ const timestamp = T.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2
 const pixel = T.Integer({ minimum: 1, maximum: 8192 });
 const ratio = T.Number({ minimum: 0, maximum: 1 });
 
+// A named ancestor of the clicked control. Same-named siblings are common in
+// lists and Web pages; the enclosing group/toolbar/row name is the cheapest
+// stable evidence that tells them apart without falling back to a stale path.
+const locatorContext = object({
+  role: label,
+  name: T.Optional(T.String({ maxLength: 256 })),
+  identifier: T.Optional(T.String({ maxLength: 512 })),
+});
 const element = object({
   kind: T.Literal('element'),
   role: label,
@@ -24,6 +32,9 @@ const element = object({
   // falls back to the name, so a renamed control or a rebuilt page still lands.
   identifier: T.Optional(T.String({ maxLength: 512 })),
   path: T.Optional(T.Array(label, { minItems: 1, maxItems: 51 })),
+  // Root-first named ancestors. They are tie-breakers only: a missing or
+  // changed ancestor never makes a unique role+name match fail.
+  context: T.Optional(T.Array(locatorContext, { maxItems: 12 })),
   index: T.Optional(T.Integer({ minimum: 0 })),
 });
 const locator = T.Union([element, object({ kind: T.Literal('point'), point })]);
@@ -515,6 +526,7 @@ export type Setup = Static<typeof setup>;
 export type Ensure = Static<typeof ensure>;
 export type Locator = Static<typeof locator>;
 export type ElementLocator = Static<typeof element>;
+export type LocatorContext = Static<typeof locatorContext>;
 export type Check = Static<typeof check>;
 export type Target = Static<typeof targetSchema>;
 export type Report = Static<typeof reportSchema>;

@@ -167,6 +167,46 @@ test('inspect_window reads a text field value on demand', async t => {
   assert.equal(result.candidates[0].value, 'https://10.242.5.14');
 });
 
+test('inspect_window reports Web AX coverage without page text or values', async t => {
+  const { options } = await state(t);
+  const snapshot = {
+    complete: true,
+    windowId: 'w-1',
+    window: { id: 'w-1', title: 'Web' },
+    tree: {
+      role: 'window', name: 'Web', bounds: { x: 0, y: 0, width: 800, height: 600 },
+      children: [{
+        role: 'webarea', name: 'Page', ref: '@w1:e0', states: [],
+        bounds: { x: 0, y: 80, width: 800, height: 520 },
+        children: [{
+          role: 'button', name: 'Save', ref: '@w1:e1',
+          bounds: { x: 10, y: 90, width: 80, height: 30 }, states: [], children: [],
+        }, {
+          role: 'button', name: '', ref: '@w1:e2',
+          bounds: { x: 100, y: 90, width: 30, height: 30 }, states: [], children: [],
+        }, {
+          role: 'canvas', name: '', ref: '@w1:e3',
+          bounds: { x: 10, y: 150, width: 300, height: 120 }, states: [], children: [],
+        }],
+      }],
+    },
+  };
+  const desktop = {
+    async listApps() { return [{ pid: 42, bundleId: 'com.apple.Safari', name: 'Safari' }]; },
+    async listAllWindows() { return [{ id: 'w-1', title: 'Web', pid: 42 }]; },
+    async snapshotWindow() { return snapshot; },
+  };
+  const result = await callMcpTool('cuekeeper_inspect_window', {
+    windowId: 'w-1',
+  }, { ...options, withDesktop: async work => work(desktop) });
+  assert.equal(result.coverage.webareaCount, 1);
+  assert.equal(result.coverage.webNodes, 3);
+  assert.equal(result.coverage.webInteractiveNodes, 2);
+  assert.equal(result.coverage.unnamedWebInteractiveCount, 1);
+  assert.equal(result.coverage.canvasNodes, 1);
+  assert.deepEqual(result.coverage.gaps, ['unnamed_interactive_controls', 'canvas_pixels']);
+});
+
 test('list_windows filters by bundle id and never invents one from a pid', async t => {
   const { options } = await state(t);
   const desktop = {

@@ -114,9 +114,16 @@ test('the workbench serves the guide module and opens the requested settings pan
     'the guide does not offer recording while health is blocked');
 
   buttonByText(dialog, '打开设置').click();
-  await sleep(50);
+  await sleep(300);
+  assert.deepEqual(revealCalls, [true], 'Finder locates CueKeeper before Settings opens');
   assert.deepEqual(settingsCalls, ['accessibility'], 'the guide opens the accessibility pane');
-  assert.deepEqual(revealCalls, [true], 'opening settings also locates CueKeeper');
+  const settingsButtons = dialog.querySelectorAll('button')
+    .filter(candidate => candidate.textContent.trim() === '打开设置');
+  settingsButtons[1].click();
+  await sleep(350);
+  assert.deepEqual(revealCalls, [true, true], 'Finder is shown before each settings pane');
+  assert.deepEqual(settingsCalls, ['accessibility', 'input-monitoring'],
+    'the second settings action opens Input Monitoring');
 
   buttonByText(dialog, '复制完整路径').click();
   await sleep(50);
@@ -124,7 +131,7 @@ test('the workbench serves the guide module and opens the requested settings pan
 
   buttonByText(dialog, '在 Finder 中显示 CueKeeper').click();
   await sleep(50);
-  assert.deepEqual(revealCalls, [true, true], 'the guide can reveal CueKeeper again');
+  assert.deepEqual(revealCalls, [true, true, true], 'the guide can reveal CueKeeper on demand');
 
   buttonByText(dialog, '请求权限').click();
   await sleep(50);

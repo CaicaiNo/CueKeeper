@@ -215,6 +215,16 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     dialog('批次汇总', [el('pre', { className: 'report-json' }, snapshotJson())]);
   }
 
+  /** Reveal the queue item's folder without changing the current session. */
+  async function revealFolder(item) {
+    try {
+      await api('batch/reveal', { path: item.path });
+      status(`已在 Finder 中打开「${item.file}」所在文件夹`, 'success');
+    } catch (error) {
+      status(error.message, 'error');
+    }
+  }
+
   async function openReport(item) {
     if (!item.last?.reportPath) return;
     try {
@@ -331,6 +341,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         el('strong', {}, item.name),
         el('small', {}, item.file)),
       menuItem('打开工作流', () => void openFlow(item.path)),
+      menuItem('打开文件夹', () => void revealFolder(item)),
       menuItem('改别名', () => renameDialog(item), { disabled: locked }),
       menuItem('复制工作流', () => void copyWorkflow(item), { disabled: locked }),
       menuItem('删除工作流', () => deleteDialog(item), { disabled: locked, danger: true }),
@@ -444,7 +455,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
           el('dl', { className: 'meta-grid' },
             el('dt', {}, '文件'), el('dd', {}, item.file),
             el('dt', {}, '轮次'), el('dd', {}, `0 / ${roundsOf()}`))),
-        el('p', { className: 'hint' }, '还没有执行记录。勾选后点击「开始批次」。右键工作流可改别名、复制或删除。'),
+        el('p', { className: 'hint' }, '还没有执行记录。勾选后点击「开始批次」。右键工作流可打开文件夹、改别名、复制或删除。'),
       ];
     }
     const steps = last.entries.map((entry, index) => el('div', {
@@ -479,7 +490,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         button('打开报告', () => void openReport(item), { style: 'btn-soft', disabled: !last.reportPath }),
         button('复制复现命令', () => void copyCommand(item), { style: 'btn-soft', title: item.reproduce }),
         button('只重跑这一轮', () => void rerun(item), { style: 'btn-soft', disabled: state.snapshot?.running })),
-      el('p', { className: 'hint' }, '右键工作流可改别名、复制或删除；双击可打开编辑器。'),
+      el('p', { className: 'hint' }, '右键工作流可打开文件夹、改别名、复制或删除；双击可打开编辑器。'),
     ];
   }
 

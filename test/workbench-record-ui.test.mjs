@@ -68,6 +68,11 @@ class Document {
     name.id = 'session-name';
     this.topbar.append(name);
     this.body.append(this.topbar);
+    this.guideClicks = 0;
+    const guide = new Element('button', this);
+    guide.id = 'guide-button';
+    guide.addEventListener('click', () => { this.guideClicks += 1; });
+    this.body.append(guide);
   }
 
   createElement(tag) {
@@ -176,6 +181,7 @@ test('the record controls start the recorder, surface errors, and reload after t
   assert.equal(recheckButton.hidden, false);
   assert.match(message.textContent, /录制环境未就绪：recorder/);
   assert.match(startButton.title, /build:recorder/);
+  assert.equal(document.guideClicks, 1, 'a blocked recorder opens the guide once');
   healthMode = 'ok';
   recheckButton.click();
   await tick();

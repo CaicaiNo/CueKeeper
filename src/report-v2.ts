@@ -25,6 +25,12 @@ export interface StepResult {
   checkpoint?: NonNullable<ReportV2Entry['checkpoint']>;
   /** What a system state check compared; `actual` is null when unknown. */
   stateCheck?: NonNullable<ReportV2Entry['stateCheck']>;
+  /** Which ordered matcher found this step's element target. */
+  locator?: NonNullable<ReportV2Entry['locator']>;
+  /** Candidate inventory when several windows shared the recorded title. */
+  windowIdentity?: NonNullable<ReportV2Entry['windowIdentity']>;
+  /** Identity of a foreground the step refused to take back. */
+  focusInterrupted?: NonNullable<ReportV2Entry['focusInterrupted']>;
   /** The window this step actually ran in when the recorded title named none. */
   windowFallback?: NonNullable<ReportV2Entry['windowFallback']>;
 }
@@ -68,6 +74,9 @@ export class ReportV2Session {
       ...(result.focusAfter === undefined ? {} : { focusAfter: result.focusAfter }),
       ...(result.checkpoint === undefined ? {} : { checkpoint: result.checkpoint }),
       ...(result.stateCheck === undefined ? {} : { stateCheck: result.stateCheck }),
+      ...(result.locator === undefined ? {} : { locator: result.locator }),
+      ...(result.windowIdentity === undefined ? {} : { windowIdentity: result.windowIdentity }),
+      ...(result.focusInterrupted === undefined ? {} : { focusInterrupted: result.focusInterrupted }),
       ...(result.windowFallback === undefined ? {} : { windowFallback: result.windowFallback }),
       ...(result.textMode === undefined ? {} : { textMode: result.textMode }),
       ...(result.input === undefined ? {} : { input: result.input }),

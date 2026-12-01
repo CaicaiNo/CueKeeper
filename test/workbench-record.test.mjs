@@ -182,7 +182,8 @@ test('starting a web recording spawns the global CLI once and stopping imports i
   assert.equal(args[args.indexOf('--countdown') + 1], '0');
   assert.equal(args[args.indexOf('--max-seconds') + 1], '12');
   assert.equal(args[args.indexOf('--exclude') + 1], 'com.apple.Safari');
-  assert.ok(args.includes('--physical-only'), 'the queue records the operator, not another automation process');
+  assert.equal(args.includes('--physical-only'), false,
+    'remote-control input is recorded unless the operator asks for physical-only');
 
   // Only one recording at a time.
   const duplicate = await post('record/start', { mode: 'global' }, 400);
@@ -222,11 +223,14 @@ test('starting a web recording spawns the global CLI once and stopping imports i
   assert.equal(again.flowPath, first.flowPath);
 
   // The one-session lock is released, and the new name never replaces the old.
-  const second = await post('record/start', { mode: 'global', countdown: 0 });
+  const second = await post('record/start', {
+    mode: 'global', countdown: 0, physicalOnly: true,
+  });
   assert.equal(second.recording, true);
   assert.notEqual(second.flowPath, first.flowPath);
   assert.match(second.flowPath, /recordings\/recording-\d{8}T\d{6}Z(-\d+)?\.flow\.json$/);
-  await started(2);
+  assert.ok((await started(2)).includes('--physical-only'),
+    'physical-only remains an explicit opt-in');
   const secondStop = await post('record/stop');
   assert.equal(secondStop.recording, false);
   assert.equal(secondStop.steps, 2);
