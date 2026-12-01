@@ -313,9 +313,11 @@ export function createRecordController(options: RecordControllerOptions) {
     if (request.physicalOnly !== undefined && typeof request.physicalOnly !== 'boolean') {
       throw new Error('physicalOnly must be a boolean');
     }
-    // The workbench records the operator's physical input by default; another
-    // automation process would otherwise be indistinguishable from them.
-    const physicalOnly = request.physicalOnly !== false;
+    // Remote-control and accessibility clicks carry a source PID just like an
+    // automation framework's clicks do. Physical-only is now opt-in: silently
+    // ignoring a ToDesk session made a complete recording look like the
+    // recorder had missed buttons. The CLI flag remains available.
+    const physicalOnly = request.physicalOnly === true;
     await mkdir(recordings, { recursive: true, mode: 0o700 });
     const flowPath = await freeFlowPath(recordings);
     const args = [

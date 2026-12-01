@@ -326,6 +326,8 @@ export async function startWorkbench(options: {
   exportsRoot?: string;
   /** Tests replace the Finder reveal after a report export. */
   openReportFolder?: (path: string) => void;
+  /** Tests replace opening a workflow's folder from the queue context menu. */
+  openWorkflowFolder?: (path: string) => void;
   /** Tests replace the sidecar reader a live run uses to prefill parameters. */
   resolveInputValues?: (flowPath: string, flowId: string) => Promise<InputValuesRead>;
   /** Tests replace the private directory a live run writes its inputs file to. */
@@ -426,6 +428,10 @@ export async function startWorkbench(options: {
     if (process.platform !== 'darwin') return;
     // A fixed file the server just wrote; the page cannot name a path here.
     spawn('/usr/bin/open', ['-R', path], { stdio: 'ignore', detached: true }).unref();
+  });
+  const openWorkflowFolder = options.openWorkflowFolder ?? (path => {
+    if (process.platform !== 'darwin') return;
+    spawn('/usr/bin/open', [dirname(path)], { stdio: 'ignore', detached: true }).unref();
   });
   const workRoot = workdirRoot();
   const workdirFailure = await prepareWorkdir(workRoot);
@@ -886,6 +892,18 @@ export async function startWorkbench(options: {
       activeWorkflowPath = resolve(join(directory, found.file));
       await remember(join(directory, found.file));
       return send(response, 200, sessionView(loaded));
+    }
+    if (path === '/api/batch/reveal') {
+      const directory = session?.directory;
+      if (!directory) throw new Error('Import a run directory first');
+      if (typeof data.path !== 'string') throw new Error('Choose a workflow');
+      const target = resolve(data.path);
+      const candidates = await listBatchCandidates(directory);
+      if (!candidates.some(candidate => candidate.path === target)) {
+        throw new Error('That workflow is not in this queue');
+      }
+      openWorkflowFolder(target);
+      return send(response, 200, { opened: true, path: target });
     }
     const queueDirectory = () => {
       if (batch.running) throw new Error('Stop the batch before editing the queue');

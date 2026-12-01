@@ -60,6 +60,8 @@ App 运行/实例
 | 窗口最小化 | 标题命中仍可绑定；`visible` 过滤会排除它 | `focus-window` 先清 `AXMinimized` 再 `AXRaise`；标题消失且只剩最小化窗口时，选择唯一/前台最小化窗口 |
 | 窗口在另一个 Space / 全屏 | CGWindowList 可见，AX 可读 | `focus-window` 的 `NSRunningApplication.activate` + `AXRaise` 切 Space；readiness 再读窗口 |
 | 窗口被其他 App 遮挡 | `is_focused=false` | `focusWindow` 激活；`confirmForeground` 读前台，前台被别的窗口抢走则 `FOCUS_INTERRUPTED`，不抢回 |
+| 同 App 的 sheet/进度窗口持有焦点 | `FOCUS_INTERRUPTED` | 同 PID/bundle 的窗口最多等 12s，等 sheet 关闭并回到绑定窗口；绝不抢回焦点 |
+| 其他 App 抢走焦点 | `FOCUS_INTERRUPTED` | 400ms grace 后停止；报告写入抢焦点窗口的 title/app/bundleId/pid/expectedWindowId/waitedMs |
 | 后台 App 标题为空（无屏幕录制授权） | 全局清单标题为空 | 驱动对所有可见 App 用 AX 补标题；Node 侧再用 `listWindows(app)` 给已证明的窗口补标题/焦点 |
 | AX 读不到（`ACTION_NOT_SUPPORTED`） | readiness 重试；元素目标最多等 90s | 坐标点击 5s 后，若记录点落在 App 可见窗口 bounds 内，就做一次物理点击并标 `delivered_unverified`；元素目标仍停，不盲点 |
 | Sheet / 对话框 / 浮动面板 | 只收 layer 0 | 驱动收 layer 0–3；sheet 在父窗口树里，目标证明直接找 |
@@ -92,6 +94,9 @@ App 运行/实例
 - [x] 坐标点击不可读时，5s 后在可见窗口内物理点击；
 - [x] 目标连续两次消失时，放掉 windowKey 缓存并重扫窗口；
 - [x] 录制时保留打开 secure 区间的命名按钮点击；
+- [x] 同标题多窗口写入候选清单和选择证据（target/focused/activated）；
+- [x] 焦点抢占报告写入前台窗口的 title/app/bundleId/pid 和等待时间；
+- [x] 同 App sheet 允许等待关闭，其他 App 仍短 grace 失败；
 - [x] 工作台拾取器在标题缺失时读焦点窗口。
 
 ## 5. 后续
