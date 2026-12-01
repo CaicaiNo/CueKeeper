@@ -131,8 +131,26 @@ final class Capture {
     /// check before it: a read that starts at the last millisecond blocks for a
     /// millisecond instead of the whole ceiling. Work outside a callback gets
     /// the ceiling and is never cut short.
+    /// A total AX deadline for main-thread focus probes. The tap has its own
+    /// per-callback deadline; work outside the callback needs a separate one,
+    /// or a busy app can starve the main run loop and make macOS disable the
+    /// tap even though the last tap callback was fast.
+    private var probeDeadlineNs: UInt64?
+
+    private func withFocusProbeBudget<T>(_ work: () -> T) -> T {
+        let previous = probeDeadlineNs
+        probeDeadlineNs = DispatchTime.now().uptimeNanoseconds + 150_000_000
+        defer { probeDeadlineNs = previous }
+        return work()
+    }
+
     private func axTimeoutNow() -> Float? {
-        tapGuard.readTimeout(now: DispatchTime.now().uptimeNanoseconds)
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let deadline = probeDeadlineNs {
+            guard now < deadline else { return nil }
+            return min(TapGuard.readCeilingSeconds, Float(deadline - now) / 1_000_000_000)
+        }
+        return tapGuard.readTimeout(now: now)
     }
 
     /// Whether the callback has no time left for accessibility work.
@@ -380,7 +398,7 @@ final class Capture {
                       instance: instance, report: false)
             return nil
         }
-        let window = focusedWindowInfo(frontmost)
+        let window = withFocusProbeBudget { focusedWindowInfo(frontmost) }
         // Focus changes while paused update evidence but never become steps.
         noteFocus(pid: frontmost.processIdentifier, app: app, window: window?.number,
                   title: window?.title, instance: instance,
