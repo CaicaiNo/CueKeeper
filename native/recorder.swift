@@ -138,9 +138,14 @@ final class Capture {
     /// Whether the callback has no time left for accessibility work.
     private var axBudgetSpent: Bool { axTimeoutNow() == nil }
 
-    private func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        guard let timeout = axTimeoutNow() else { return nil }
-        AXUIElementSetMessagingTimeout(element, timeout)
+    /// Optional click-hit metadata may be skipped. A slow answer here must not
+    /// spend the callback budget or hold the tap long enough to be disabled;
+    /// the normal AX answer is a fraction of this cap.
+    private static let hitReadCapSeconds: Float = 0.03
+
+    private func axAttribute(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> CFTypeRef? {
+        guard let remaining = axTimeoutNow() else { return nil }
+        AXUIElementSetMessagingTimeout(element, cap.map { min(remaining, $0) } ?? remaining)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
@@ -165,8 +170,8 @@ final class Capture {
         }
     }
 
-    private func axString(_ element: AXUIElement, _ name: String) -> String? {
-        axAttribute(element, name) as? String
+    private func axString(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> String? {
+        axAttribute(element, name, cap: cap) as? String
     }
 
     private func axElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
@@ -176,8 +181,9 @@ final class Capture {
         return (value as! AXUIElement)
     }
 
-    private func axPoint(_ element: AXUIElement, _ name: String) -> CGPoint? {
-        guard let value = axAttribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else {
+    private func axPoint(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> CGPoint? {
+        guard let value = axAttribute(element, name, cap: cap),
+              CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
         }
         var point = CGPoint.zero
@@ -185,8 +191,9 @@ final class Capture {
         return point
     }
 
-    private func axSize(_ element: AXUIElement, _ name: String) -> CGSize? {
-        guard let value = axAttribute(element, name), CFGetTypeID(value) == AXValueGetTypeID() else {
+    private func axSize(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> CGSize? {
+        guard let value = axAttribute(element, name, cap: cap),
+              CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
         }
         var size = CGSize.zero
@@ -500,13 +507,19 @@ final class Capture {
                         let identity = selection?.identity
                         role = identity?.role ?? hitRole
                         name = identity?.name
-                        // Identity and geometry are click evidence only. Hover
-                        // and scroll events never emit a hit, so three extra AX
-                        // reads per pointer sample would only spend the budget.
-                        if var identity = selection?.identity, let element = selection?.element, forClick {
-                            identity.identifier = axString(element, "AXIdentifier")
-                            if let position = axPoint(element, kAXPositionAttribute as String),
-                               let size = axSize(element, kAXSizeAttribute as String) {
+                        // The hit is consumed only when a click becomes a
+                        // scope gap: a focused click is already named from its
+                        // own evidence, and hover/scroll never emit a hit. Read
+                        // this optional metadata only for that case, with a
+                        // small cap, so a slow AX answer cannot hold the tap
+                        // callback or disable it.
+                        let wantsHit = forClick && !isFocused && targetMatches && axOwnerMatches == true
+                        if wantsHit, var identity = selection?.identity, let element = selection?.element {
+                            identity.identifier = axString(element, "AXIdentifier", cap: Self.hitReadCapSeconds)
+                            if let position = axPoint(element, kAXPositionAttribute as String,
+                                                      cap: Self.hitReadCapSeconds),
+                               let size = axSize(element, kAXSizeAttribute as String,
+                                                 cap: Self.hitReadCapSeconds) {
                                 identity.bounds = CGRect(origin: position, size: size)
                             }
                             pointerHit = identity
