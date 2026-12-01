@@ -1220,6 +1220,54 @@ test('a Finder click on an item with no name anywhere keeps its point and warns'
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a Finder sidebar click is upgraded to the destination element after navigation', async () => {
+  const screen = (title, itemName) => ({
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: title, bounds: FINDER_BOUNDS, states: [], secure: false,
+      children: [{
+        role: 'splitgroup', name: '', bounds: FINDER_BOUNDS, states: [], secure: false,
+        children: [{
+          role: 'scrollarea', name: '', bounds: { x: 200, y: 200, width: 240, height: 600 },
+          states: [], secure: false, children: [{
+            role: 'outline', name: '边栏', bounds: { x: 200, y: 200, width: 240, height: 600 },
+            states: [], secure: false, children: [{
+              role: 'row', name: '', bounds: { x: 201, y: 590, width: 238, height: 32 },
+              states: [], secure: false, children: [{
+                role: 'cell', name: '', bounds: { x: 211, y: 590, width: 218, height: 32 },
+                states: [], secure: false, children: [{
+                  role: 'statictext', name: itemName, ref_id: '@find:n3',
+                  bounds: { x: 246, y: 597, width: 120, height: 18 }, states: [], secure: false,
+                  children: [],
+                }],
+              }],
+            }],
+          }],
+        }],
+      }],
+    },
+  });
+  let current = screen('图片', '');
+  const queued = [];
+  const recording = new GlobalRecording(async () => structuredClone(current), {
+    now: () => NOW, scheduleSettle: task => { queued.push(task); },
+  });
+  await recording.add(parseCaptureEvent(finderFocus('图片')));
+  await recording.add(parseCaptureEvent(finderClick([250, 600], '图片', 721)));
+  // The navigation finishes after the click; the settle read sees 下载.
+  current = screen('下载', '下载');
+  while (queued.length) await queued.shift()();
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps[0].target, {
+    kind: 'element', role: 'statictext', name: '下载',
+    path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+    context: [{ role: 'outline', name: '边栏' }],
+  });
+  assert.equal(flow.steps[0].scope.windowTitle, '图片');
+  assert.equal(recording.captureWarnings.some(warning => warning.code === 'UNTARGETED_FILE_CLICK'), false);
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
 test('a tree that cannot name the item falls back to the helper\'s named element evidence', async () => {
   const data = fixture('finder-folder-file-click');
   const outline = data.snapshots['11'].tree.children[0];
@@ -3951,6 +3999,7 @@ test('a click with element evidence completes its path from a tree already read'
   assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'click']);
   assert.deepEqual(flow.steps[1].target, {
     kind: 'element', role: 'button', name: 'Go', path: ['window', 'group', 'button'], index: 1,
+    context: [{ role: 'group', name: 'bottom' }],
   });
 });
 
@@ -4012,9 +4061,9 @@ test('a click uses the tree polled before it', async () => {
 
   const flow = recording.finish();
   const target = flow.steps.at(-1).target;
-  assert.equal(target.role, 'treeitem');
+  assert.equal(target.kind, 'element');
   assert.equal(target.name, '下载');
-  assert.ok(target.path);
+  assert.ok(target.path, JSON.stringify(target));
   assert.doesNotThrow(() => resolve(finderBrowserWindow(), target));
 });
 
@@ -4043,9 +4092,9 @@ test('a Finder native label is enriched from the settle tree before it', async (
 
   const flow = recording.finish();
   const target = flow.steps.at(-1).target;
-  assert.equal(target.role, 'treeitem');
+  assert.equal(target.kind, 'element');
   assert.equal(target.name, '下载');
-  assert.ok(target.path);
+  assert.ok(target.path, JSON.stringify(target));
   assert.doesNotThrow(() => resolve(finderBrowserWindow(), target));
   assert.equal(flowV2Check.Check(flow), true);
 });

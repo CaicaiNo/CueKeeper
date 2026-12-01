@@ -85,6 +85,8 @@ final class Capture {
     private var unverifiableText = UnverifiableText()
     private let writer = LineWriter()
     private var systemDialogVisible = false
+    private var automationDropped = 0
+    private var systemDialogDropped = 0
 
     private var eventLimit: Int { global ? 20_000 : 1000 }
 
@@ -109,7 +111,17 @@ final class Capture {
      * for physical input only, those must not enter the flow.
      */
     private func isPostedByAutomation(_ event: CGEvent) -> Bool {
-        physicalOnly && event.getIntegerValueField(.eventSourceUnixProcessID) != 0
+        guard physicalOnly else { return false }
+        guard event.getIntegerValueField(.eventSourceUnixProcessID) != 0 else { return false }
+        // A remote-control or automation click is syntactically identical to a
+        // hardware one. Dropping it silently is what made a ToDesk session look
+        // like the recorder had missed buttons; say it once instead.
+        if automationDropped == 0 {
+            warn("AUTOMATION_INPUT_IGNORED",
+                 detail: "physical-only is on; a click or key posted by another process was ignored")
+        }
+        automationDropped += 1
+        return true
     }
 
     /** Owner PID of the selected native window, read without focusing it. */
@@ -1297,7 +1309,19 @@ final class Capture {
         default:
             break
         }
-        guard !systemDialogVisible else { return }
+        if systemDialogVisible {
+            switch type {
+            case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
+                if systemDialogDropped == 0 {
+                    warn("SYSTEM_DIALOG_INPUT_IGNORED",
+                         detail: "a macOS system dialog was visible; input sent to it is not recorded")
+                }
+                systemDialogDropped += 1
+            default:
+                break
+            }
+            return
+        }
         if global, started != nil, !stopped, stopReleaseDeadline == nil, pausedAt == nil,
            captureLag.shouldReport(isKeyDown: type == .keyDown, timestamp: event.timestamp,
                                    now: DispatchTime.now().uptimeNanoseconds) {

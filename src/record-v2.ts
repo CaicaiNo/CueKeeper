@@ -549,6 +549,13 @@ export class GlobalRecording {
   };
   /** Warning codes for a step that is still a screen point, keyed by step index. */
   private pointClickWarning = new Map<number, Set<string>>();
+  /**
+   * A Finder point click waiting for the post-navigation tree. The tree that
+   * was still drawing cannot name the sidebar row, but the settled tree's root
+   * title is the folder the click opened; that is enough to upgrade the point
+   * to the sidebar element instead of leaving a coordinate step.
+   */
+  private pointSidebarRepair = new Map<string, { index: number; point: Point; at: number }>();
   /** Codes set by the point-producing helpers; consumed when their step is pushed. */
   private pendingPointWarning = new Set<string>();
   private textAnchor?: { at: number; scope: string; locator: ElementLocator };
@@ -1474,6 +1481,13 @@ export class GlobalRecording {
     // The step limit drops a click without throwing; reporting success here
     // would let the caller believe the press survived.
     if (this.steps.length === before) return false;
+    if (finder && target.kind === 'point' && button === 'left' && count === 1) {
+      // The settle read that follows may see the folder the click opened. Keep
+      // this step addressable by its destination title if it does.
+      this.pointSidebarRepair.set(binding.key, {
+        index: this.steps.length - 1, point: event.point, at: this.now(),
+      });
+    }
     if (target.kind === 'element' && containerRoles.has(target.role) && (target.name ?? '').trim()) {
       // A named container can be a wrapper rather than the control the operator
       // aimed at. It remains replayable, but the report says the exact control
@@ -1913,6 +1927,47 @@ export class GlobalRecording {
     if (timer) clearTimeout(timer);
   }
 
+  /**
+   * A Finder sidebar click taken while the previous folder was still drawing
+   * has no named control to store, so it keeps its point. The post-navigation
+   * tree names the destination in its root title; when the point was inside
+   * the sidebar, that title identifies the row the operator clicked. Replace
+   * the point with that row so the step is replayable by identity, not layout.
+   */
+  private repairFinderSidebarPoint(binding: WindowBinding, snapshot: Snapshot, at: number) {
+    const pending = this.pointSidebarRepair.get(binding.key);
+    if (!pending || pending.at > at) return;
+    this.pointSidebarRepair.delete(binding.key);
+    const step = this.steps[pending.index];
+    if (step?.kind !== 'click' || step.target.kind !== 'point' ||
+        step.scope.kind !== 'window' || step.scope.app !== finderBundleId) return;
+    const title = displayTitle(snapshot.tree.name ?? '');
+    if (!title || title === step.scope.windowTitle) return;
+    const sidebar = flatten(snapshot.tree).find(({ node, path }) =>
+      node.role === 'outline' &&
+      /^window\/splitgroup\/scrollarea\/outline$/.test(path.join('/')) &&
+      contains(node.bounds, pending.point));
+    if (!sidebar) return;
+    const names = elementNames(snapshot.tree);
+    const sidebarNodes = new Set(flatten(sidebar.node).map(({ node }) => node));
+    const items = flatten(snapshot.tree).filter(({ node }) =>
+      sidebarNodes.has(node) &&
+      ['statictext', 'cell', 'row'].includes(node.role) &&
+      (names.get(node) ?? '') === title);
+    const item = items.find(({ node }) => node.role === 'statictext') ??
+      items.find(({ node }) => node.role === 'cell') ?? items[0];
+    if (!item) return;
+    (step as { target: ClickTarget }).target = toLocator(snapshot, item);
+    const codes = this.pointClickWarning.get(pending.index);
+    this.pointClickWarning.delete(pending.index);
+    // The point warning described a step that is no longer a point.
+    for (const code of codes ?? []) {
+      if (![...this.pointClickWarning.values()].some(set => set.has(code))) this.notes.delete(code);
+    }
+    this.warn('CLICK_NAMED_FROM_NAVIGATION',
+      'A Finder sidebar click was named from the folder its navigation opened');
+  }
+
   private async settleWindow(binding: WindowBinding, attempt: number, epoch = this.secureEpoch) {
     // A read queued before a secure interval must not run inside it: the screen
     // now belongs to the prompt, and the interval reads no window at all.
@@ -1943,6 +1998,7 @@ export class GlobalRecording {
       // after it; it describes the old directory and must not become the tree
       // the next click is named from.
       if (binding.navigatedAt !== undefined && at <= binding.navigatedAt) return;
+      this.repairFinderSidebarPoint(binding, snapshot, at);
       const changed = !binding.settled || signature(snapshot.tree) !== signature(binding.settled.snapshot.tree);
       // A slower read can finish after a later one; the newer read wins.
       if (!binding.settled || binding.settled.at <= at) binding.settled = { snapshot, at };
@@ -3339,6 +3395,7 @@ export class GlobalRecording {
       binding.history = [];
     }
     this.cacheOrder = [];
+    this.pointSidebarRepair.clear();
   }
 
   /**
@@ -3380,6 +3437,15 @@ export class GlobalRecording {
       } catch {
         // An absent or ambiguous cached target stays unresolved.
       }
+    }
+    // The helper reports the cell under the pointer while the tree names the
+    // sidebar item on its treeitem/row. The row covers the click point, so it
+    // is the same item and carries the path replay needs.
+    if (!chosen) {
+      const rows = new Set(['row', 'treeitem', 'listitem', 'outlinerow', 'outlineitem']);
+      const named = flatten(snapshot.tree).filter(entry =>
+        rows.has(entry.node.role) && (names.get(entry.node) ?? '') === (target.name ?? ''));
+      chosen = named.find(entry => contains(entry.node.bounds, event.point)) ?? named[0];
     }
     if (!chosen) return undefined;
     return toLocator(snapshot, chosen);

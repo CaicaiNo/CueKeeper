@@ -252,6 +252,12 @@ final class AXSession {
         let pid = pid_t(pidNumber.int32Value)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 1.5)
+        // Browsers and Electron apps keep their web content hidden until an
+        // assistive client asks for the enhanced interface. The recorder does
+        // this for clicks; the replay driver must ask too, or Safari exposes
+        // only window chrome and a click inside the page becomes a point.
+        _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         guard let window = findWindow(app: app, pid: pid, number: number, title: title) else {
             throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
         }

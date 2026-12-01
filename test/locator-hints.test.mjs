@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { resolve, toLocator } from '../dist/locator.js';
+import { resolve, resolveWithEvidence, toLocator } from '../dist/locator.js';
 
 const node = (role, name = '', children = [], extra = {}) => ({
   role, name, states: [], secure: false, children, ...extra,
@@ -40,6 +40,16 @@ test('a missing cell falls back to a unique row with the same name', () => {
   assert.equal(resolve(snap, {
     kind: 'element', role: 'cell', name: '图片',
   }).node, row);
+});
+
+test('a missing cell falls back to a unique statictext with the same name', () => {
+  const label = node('statictext', '图片');
+  const snap = snapshot(node('window', '', [
+    node('group', '', [node('row', '', [node('cell', '', [label])])]),
+  ]));
+  assert.equal(resolve(snap, {
+    kind: 'element', role: 'cell', name: '图片',
+  }).node, label);
 });
 
 test('a static text locator falls back to a unique text node', () => {
@@ -129,6 +139,81 @@ test('an index resolves same-named controls with the same role path', () => {
   const locator = toLocator(snap, { node: second, path: ['window', 'group'] });
   assert.equal(locator.index, 1);
   assert.equal(resolve(snap, locator).node, second);
+});
+
+test('a named ancestor separates same-named controls when the path changes', () => {
+  const left = node('group', 'Left section', [node('button', '设置')]);
+  const right = node('group', 'Right section', [node('button', '设置')]);
+  const tree = node('window', '', [left, right]);
+  const snap = snapshot(tree);
+  const target = right.children[0];
+  const locator = toLocator(snap, {
+    node: target,
+    path: ['window', 'group', 'button'],
+  });
+  assert.deepEqual(locator.context, [{ role: 'group', name: 'Right section' }]);
+  // The path and index both described the old tree; the named ancestor still
+  // identifies the control after the section is wrapped in another group.
+  const moved = snapshot(node('window', '', [
+    left, node('group', '', [right]),
+  ]));
+  const { index, ...withoutPosition } = locator;
+  assert.equal(index, 1);
+  const found = resolveWithEvidence(moved, withoutPosition);
+  assert.equal(found.located.node, target);
+  assert.equal(found.strategy, 'context');
+  assert.deepEqual(found.context, [{ role: 'group', name: 'Right section' }]);
+});
+
+test('a context tie stays ambiguous instead of guessing', () => {
+  const section = (name, children) => node('group', name, children);
+  const button = () => node('button', '设置');
+  const tree = node('window', '', [
+    section('Same', [button()]),
+    section('Same', [button()]),
+  ]);
+  const locator = {
+    kind: 'element', role: 'button', name: '设置',
+    context: [{ role: 'group', name: 'Same' }],
+  };
+  assert.throws(
+    () => resolveWithEvidence(snapshot(tree), locator),
+    error => error.code === 'AMBIGUOUS' && /matched 2/.test(error.message));
+});
+
+test('resolution evidence names the matcher that made the answer unique', () => {
+  const unique = node('button', '保存');
+  const exactSnap = snapshot(node('window', '', [unique]));
+  assert.equal(resolveWithEvidence(exactSnap, {
+    kind: 'element', role: 'button', name: '保存',
+  }).strategy, 'exact');
+
+  const identified = node('group', '设置', [], { identifier: 'right-settings' });
+  const other = node('group', '设置', [], { identifier: 'left-settings' });
+  const identifiedSnap = snapshot(node('window', '', [other, identified]));
+  assert.equal(resolveWithEvidence(identifiedSnap, {
+    kind: 'element', role: 'group', name: '设置', identifier: 'right-settings',
+  }).strategy, 'identifier');
+
+  const toolbar = node('toolbar button', '保存');
+  const toolbarSnap = snapshot(node('window', '', [node('toolbar', '', [toolbar])]));
+  assert.equal(resolveWithEvidence(toolbarSnap, {
+    kind: 'element', role: 'button', name: '保存',
+  }).strategy, 'role-group');
+
+  const first = node('group', '设置');
+  const second = node('group', '', [node('group', '设置')]);
+  const pathSnap = snapshot(node('window', '', [first, second]));
+  assert.equal(resolveWithEvidence(pathSnap, {
+    kind: 'element', role: 'group', name: '设置', path: ['window', 'group', 'group'],
+  }).strategy, 'path');
+
+  const indexed = node('group', '设置');
+  const otherIndex = node('group', '设置');
+  const indexSnap = snapshot(node('window', '', [indexed, otherIndex]));
+  assert.equal(resolveWithEvidence(indexSnap, {
+    kind: 'element', role: 'group', name: '设置', index: 1,
+  }).strategy, 'index');
 });
 
 test('a deep path beyond the schema limit is not recorded', () => {

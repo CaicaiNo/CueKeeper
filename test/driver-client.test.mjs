@@ -4,13 +4,11 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { SwiftDriverClient } from '../dist/driver-client.js';
 
-// The Swift driver is a macOS sidecar. It is built by `npm run build:driver`;
-// a source checkout that has not built it skips these protocol checks rather
-// than failing the whole suite or silently spawning a different binary.
-const standalone = fileURLToPath(new URL('../dist/cuekeeper-driver', import.meta.url));
-const unified = fileURLToPath(new URL('../dist/cuekeeper-capture', import.meta.url));
-const binary = existsSync(unified) ? unified : standalone;
-const args = binary === unified ? ['--driver'] : [];
+// The Swift driver is a macOS sidecar built into `cuekeeper-capture` by
+// `npm run build:recorder`; a source checkout that has not built it skips
+// these protocol checks rather than failing the whole suite.
+const binary = fileURLToPath(new URL('../dist/cuekeeper-capture', import.meta.url));
+const args = ['--driver'];
 const available = process.platform === 'darwin' && existsSync(binary);
 
 test('the Swift driver speaks the inventory protocol', { skip: !available && 'dist/cuekeeper-driver is not built' }, async t => {

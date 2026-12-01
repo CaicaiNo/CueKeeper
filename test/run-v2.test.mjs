@@ -474,6 +474,44 @@ test('a retitled, moved window keeps its key; a same-titled new window cannot ta
   assert.deepEqual(callsOf(world, 'focusWindow').map(call => call[1]), ['w-11']);
 });
 
+test('a foreground steal reports the window title, owner and pid', async t => {
+  const { world, run } = harness(t);
+  const readFocused = world.desktop.focusedWindow.bind(world.desktop);
+  let steal = false;
+  world.desktop.focusedWindow = async () => steal ? {
+    id: 'w-99', title: 'Terminal', pid: 999, appName: 'Terminal', bundleId: 'com.apple.Terminal',
+  } : readFocused();
+  world.state.hooks.afterFocus = () => { steal = true; };
+  const flow = parseFlowV2({
+    version: 2, id: 'foreground-steal', name: 'Foreground steal',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [
+      { id: 'activate', kind: 'activate_app', scope: { kind: 'app', app: textedit }, focusAfter: notesScope },
+      {
+        id: 'click-continue', kind: 'click', scope: notesScope,
+        target: { kind: 'element', role: 'button', name: 'Continue' },
+      },
+    ],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'blocked');
+  const blocked = entry(report, 'click-continue');
+  assert.equal(blocked.code, 'FOCUS_INTERRUPTED');
+  assert.match(blocked.message, /"Terminal" \(Terminal, pid 999, w-99\) took the foreground/);
+  assert.deepEqual(blocked.focusInterrupted, {
+    windowId: 'w-99',
+    expectedWindowId: 'w-21',
+    title: 'Terminal',
+    app: 'Terminal',
+    bundleId: 'com.apple.Terminal',
+    pid: 999,
+    waitedMs: blocked.focusInterrupted.waitedMs,
+  });
+  assert.ok(blocked.focusInterrupted.waitedMs >= 400, 'the different-app grace was observed');
+  assert.deepEqual(callsOf(world, 'click'), []);
+  assert.ok(reportV2Check.Check(report));
+});
+
 test('two windows with the recorded title are told apart by what they hold', async t => {
   const windows = [
     windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']] }),
@@ -505,6 +543,11 @@ test('two windows with the recorded title are told apart by what they hold', asy
   // Both windows are read and compared, but the newcomer is never typed into.
   assert.equal(callsOf(world, 'snapshotWindow').some(call => call[1] === 'w-23'), true);
   assert.match(entry(report, 'type-note').message, /more than one window was titled "QA Notes", so the step ran in the one that held its target/);
+  const identity = entry(report, 'type-note').windowIdentity;
+  assert.equal(identity?.recordedTitle, 'QA Notes');
+  assert.equal(identity?.selectedWindowId, 'w-21');
+  assert.equal(identity?.selectedBy, 'target');
+  assert.deepEqual(identity?.candidates.map(candidate => candidate.windowId), ['w-21', 'w-23']);
 });
 
 test('a matching state check leaves element addressing in charge of an ambiguous window', async t => {
@@ -1131,6 +1174,184 @@ test('an automatic secure checkpoint does not fill when the recording dismisses 
   assert.equal(callsOf(world.world, 'click').length, 1, 'only the trigger click ran');
 });
 
+test('a recorded secure cancel point clicks the authorization dialog and needs no password', async t => {
+  const secureDialog = {
+    id: 'w-21', app: textedit, pid: 601, title: '安装 aTrust',
+    data: {
+      complete: true,
+      window: { id: 'w-21', title: '安装 aTrust' },
+      tree: {
+        role: 'window', name: '安装 aTrust', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'textfield', name: '密码', ref_id: '@w21:e1', secure: true,
+          bounds: { x: 200, y: 200, width: 300, height: 30 }, states: [],
+        }, {
+          role: 'button', name: '取消', ref_id: '@w21:e2',
+          bounds: { x: 500, y: 300, width: 80, height: 30 }, states: [],
+        }],
+      },
+    },
+  };
+  const { world, run } = harness(t, { headed: true, windows: [secureDialog], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-cancel', name: 'Secure cancel',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'cancel-auth', kind: 'click', scope: notesScope,
+      target: { kind: 'point', point: [600, 315] }, secure: true, count: 1,
+    }],
+  });
+  const report = await run(flow, { secureInputActive: async () => true });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'cancel-auth');
+  assert.match(passed.message ?? '', /authorization dialog "安装 aTrust" \(w-21\)/);
+  assert.match(passed.message ?? '', /no password was read or typed/);
+  assert.deepEqual(callsOf(world, 'clickScreen'), [['clickScreen', [600, 315], 'left']]);
+  assert.deepEqual(callsOf(world, 'click'), [], 'the dialog was not pressed through the app window');
+  assert.deepEqual(callsOf(world, 'type'), [], 'no password or text was typed');
+  assert.ok(reportV2Check.Check(report));
+});
+
+test('a recorded secure cancel button is clicked inside the authorization dialog', async t => {
+  const secureDialog = {
+    id: 'w-21', app: textedit, pid: 601, title: '安装 aTrust',
+    data: {
+      complete: true,
+      window: { id: 'w-21', title: '安装 aTrust' },
+      tree: {
+        role: 'window', name: '安装 aTrust', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'textfield', name: '密码', ref_id: '@w21:e1', secure: true,
+          bounds: { x: 200, y: 200, width: 300, height: 30 }, states: [],
+        }, {
+          role: 'button', name: '取消', ref_id: '@w21:e2',
+          bounds: { x: 500, y: 300, width: 80, height: 30 }, states: [],
+        }],
+      },
+    },
+  };
+  const { world, run } = harness(t, { headed: true, windows: [secureDialog], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-cancel-element', name: 'Secure cancel element',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'cancel-auth', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: '取消' }, secure: true,
+    }],
+  });
+  const report = await run(flow, { secureInputActive: async () => true });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'cancel-auth');
+  assert.match(passed.message ?? '', /clicked the secure button "取消" inside authorization dialog/);
+  assert.match(passed.message ?? '', /no password was read or typed/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e2']]);
+  assert.deepEqual(callsOf(world, 'clickScreen'), []);
+  assert.ok(reportV2Check.Check(report));
+});
+
+test('a secure point without a secure field uses the SecurityAgent window bounds', async t => {
+  const dialog = {
+    id: 'w-21', app: textedit, pid: 601, title: '',
+    data: {
+      complete: true, window: { id: 'w-21', title: '' },
+      tree: {
+        role: 'window', name: '', bounds: { x: 500, y: 200, width: 500, height: 300 },
+        children: [{
+          role: 'button', name: '取消', ref_id: '@w21:e2',
+          bounds: { x: 800, y: 400, width: 80, height: 30 }, states: [],
+        }],
+      },
+    },
+  };
+  const { world, run } = harness(t, { headed: true, windows: [dialog], focused: 'w-21' });
+  // SecurityAgent's Touch ID sheet has no secure text field, but its window
+  // bounds and owner still prove where the recorded point belongs.
+  world.desktop.listAllWindows = async () => [{
+    id: 'w-21', title: '', pid: 601, isFocused: true,
+    bundleId: 'com.apple.SecurityAgent', appName: 'SecurityAgent',
+    bounds: { x: 500, y: 200, width: 500, height: 300 },
+  }];
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-touch-id', name: 'Secure Touch ID',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'cancel-touch-id', kind: 'click', scope: notesScope,
+      target: { kind: 'point', point: [824, 374] }, secure: true,
+    }],
+  });
+  const report = await run(flow, { secureInputActive: async () => false });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.match(entry(report, 'cancel-touch-id').message ?? '', /system dialog .*w-21/);
+  assert.deepEqual(callsOf(world, 'clickScreen'), [['clickScreen', [824, 374], 'left']]);
+});
+
+test('a secure cancel point falls back to Escape when no dialog can be proved', async t => {
+  const window = {
+    id: 'w-21', app: textedit, pid: 601, title: 'QA Notes',
+    data: {
+      complete: true, window: { id: 'w-21', title: 'QA Notes' },
+      tree: {
+        role: 'window', name: 'QA Notes', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'button', name: '关闭', ref_id: '@w21:e2',
+          bounds: { x: 500, y: 300, width: 80, height: 30 }, states: [],
+        }],
+      },
+    },
+  };
+  const { world, run } = harness(t, { headed: true, windows: [window], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-escape', name: 'Secure escape',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'cancel-auth', kind: 'click', scope: notesScope,
+      target: { kind: 'point', point: [824, 374] }, secure: true,
+    }, {
+      id: 'close-installer', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'button', name: '关闭' },
+    }],
+  });
+  const report = await run(flow, { secureInputActive: async () => false });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const passed = entry(report, 'cancel-auth');
+  assert.match(passed.message ?? '', /pressed Escape for the recorded cancel/);
+  assert.deepEqual(callsOf(world, 'press'), [['press', 'escape', 'w-21']]);
+  assert.deepEqual(callsOf(world, 'clickScreen'), []);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e2']]);
+  assert.ok(reportV2Check.Check(report));
+});
+
+test('a secure point outside the authorization dialog is never clicked', async t => {
+  const secureDialog = {
+    id: 'w-21', app: textedit, pid: 601, title: '安装 aTrust',
+    data: {
+      complete: true,
+      window: { id: 'w-21', title: '安装 aTrust' },
+      tree: {
+        role: 'window', name: '安装 aTrust', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'textfield', name: '密码', ref_id: '@w21:e1', secure: true,
+          bounds: { x: 200, y: 200, width: 300, height: 30 }, states: [],
+        }],
+      },
+    },
+  };
+  const { world, run } = harness(t, { headed: true, windows: [secureDialog], focused: 'w-21' });
+  const flow = parseFlowV2({
+    version: 2, id: 'secure-cancel-outside', name: 'Secure cancel outside',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'cancel-auth', kind: 'click', scope: notesScope,
+      target: { kind: 'point', point: [40, 40] }, secure: true,
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'cancel-auth').code, 'SECURE_INPUT');
+  assert.match(entry(report, 'cancel-auth').message, /not inside the authorization dialog/);
+  assert.deepEqual(callsOf(world, 'clickScreen'), []);
+});
+
 test('a checkpoint without an operator channel blocks before the hand-off', async t => {
   const world = harness(t);
   const report = await world.run(checkpointFlow(), { secureInputActive: async () => false });
@@ -1186,106 +1407,24 @@ function finderWorld(t, extra = {}) {
   });
 }
 
-function installerWorld(t, extra = {}) {
-  return harness(t, {
-    apps: {
-      [installerApp]: [{ pid: 800, startedAt: '800.1', bundleId: installerApp, bundlePath: installerPath }],
-      [securityAgentApp]: [{ pid: 900, startedAt: '900.1', bundleId: securityAgentApp }],
-    },
-    focused: 'w-180',
-    readBundleId: { [installerPath]: installerApp },
-    ...extra,
-  });
-}
-
-/** One Installer window with a stable button name and an internal identifier. */
-function installerWindow(id = 'w-180', title = '安装aTrust', buttons = [
-  { name: '同意', ref_id: `@${id.replace('-', '')}:e1` },
-  // The identifier moves with AppKit layout; the name is the stable address.
-  { name: '取消', ref_id: `@${id.replace('-', '')}:e2`, identifier: '_NS:168' },
-]) {
-  return {
-    id, app: installerApp, pid: 800, title,
+test('a pressable outline is not pressed for a click on its item label', async t => {
+  const window = {
+    id: 'w-21', app: textedit, pid: 601, title: 'QA Notes',
     data: {
-      complete: true,
-      window: { id, title },
+      complete: true, window: { id: 'w-21', title: 'QA Notes' },
       tree: {
-        role: 'window', name: title, bounds: { x: 100, y: 100, width: 700, height: 420 }, children: buttons.map((button, index) => ({
-          role: 'button', name: button.name, ref_id: button.ref_id,
-          ...(button.identifier === undefined ? {} : { identifier: button.identifier }),
-          bounds: { x: 120 + index * 180, y: 420, width: 140, height: 32 },
-          available_actions: ['AXPress'], states: [],
-        })),
-      },
-    },
-  };
-}
-
-/** The system authorization sheet: its own window, no password fields read. */
-function securityAgentWindow(id = 'w-190') {
-  return {
-    id, app: securityAgentApp, pid: 900, title: '未命名',
-    data: {
-      complete: true,
-      window: { id, title: '未命名' },
-      tree: {
-        role: 'window', name: '未命名', bounds: { x: 400, y: 300, width: 500, height: 240 }, children: [{
-          role: 'button', name: '取消', ref_id: `@${id.replace('-', '')}:e1`,
-          bounds: { x: 540, y: 470, width: 120, height: 32 }, available_actions: ['AXPress'], states: [],
-        }],
-      },
-    },
-  };
-}
-
-function finderRowFlow() {
-  return parseFlowV2({
-    version: 2, id: 'finder-row-open', name: 'Finder row open',
-    appPaths: { [finderApp]: finderPath },
-    steps: [{
-      id: 'open-pkg', kind: 'click', count: 2,
-      scope: { kind: 'window', app: finderApp, windowKey: 'downloads', windowTitle: '下载' },
-      target: { kind: 'element', role: 'row', name: 'aTrustInstaller.pkg' },
-    }],
-  });
-}
-
-function installerButtonFlow(target, { secure = false } = {}) {
-  return parseFlowV2({
-    version: 2, id: 'installer-button', name: 'Installer button',
-    appPaths: { [installerApp]: installerPath },
-    steps: [{
-      id: 'agree', kind: 'click',
-      scope: { kind: 'window', app: installerApp, windowKey: 'installer-1', windowTitle: '安装aTrust' },
-      target: { kind: 'element', role: 'button', ...target },
-      ...(secure ? { secure: true } : {}),
-    }],
-  });
-}
-
-/** Finder list row: the file name is the first cell, the row centre is a date. */
-function finderPkgWindow(id = 'w-99') {
-  return {
-    id, app: finderApp, pid: 700, title: '下载',
-    data: {
-      complete: true,
-      window: { id, title: '下载' },
-      tree: {
-        role: 'window', name: '下载', bounds: { x: 100, y: 100, width: 800, height: 600 }, children: [{
-          role: 'outline', name: '列表视图', ref_id: `@${id.replace('-', '')}:e1`,
-          bounds: { x: 110, y: 130, width: 780, height: 460 }, children: [{
-            role: 'row', ref_id: `@${id.replace('-', '')}:e2`,
-            bounds: { x: 110, y: 140, width: 780, height: 24 }, children: [{
-              role: 'cell', ref_id: `@${id.replace('-', '')}:e3`,
-              bounds: { x: 120, y: 140, width: 320, height: 24 }, available_actions: ['AXOpen'], children: [{
-                role: 'textfield', value: 'aTrustInstaller.pkg', ref_id: `@${id.replace('-', '')}:e4`,
-                bounds: { x: 140, y: 142, width: 180, height: 20 }, available_actions: ['AXOpen'], states: [],
-              }],
-            }, {
-              role: 'cell', ref_id: `@${id.replace('-', '')}:e5`,
-              bounds: { x: 500, y: 140, width: 300, height: 24 }, children: [{
-                role: 'statictext', value: '今天 10:00', ref_id: `@${id.replace('-', '')}:e6`,
-                bounds: { x: 520, y: 142, width: 100, height: 20 }, states: [],
+        role: 'window', name: 'QA Notes',
+        bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'outline', name: '边栏', ref_id: '@w21:o', actions: ['Press'],
+          bounds: { x: 100, y: 100, width: 240, height: 500 }, states: [],
+          children: [{
+            role: 'row', name: '', bounds: { x: 101, y: 300, width: 238, height: 32 },
+            states: [], children: [{
+              role: 'cell', name: '', bounds: { x: 111, y: 300, width: 218, height: 32 },
+              states: [], children: [{
+                role: 'statictext', name: '图片',
+                bounds: { x: 146, y: 307, width: 120, height: 18 }, states: [], children: [],
               }],
             }],
           }],
@@ -1293,97 +1432,198 @@ function finderPkgWindow(id = 'w-99') {
       },
     },
   };
-}
+  const { world, run } = harness(t, { headed: true, windows: [window] });
+  const flow = parseFlowV2({
+    version: 2, id: 'sidebar-press', name: 'Sidebar press',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'click-images', kind: 'click', scope: notesScope,
+      target: { kind: 'element', role: 'statictext', name: '图片' },
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [],
+    'the outline container is not a stand-in for the item label');
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [206, 316], 1]]);
+});
 
-test('a Finder file double-click presses its name cell, not the row centre', async t => {
-  const clicks = [];
-  const world = finderWorld(t, {
+test('a Finder sidebar click waits for the folder switch before the next click', async t => {
+  const tree = (title, names) => ({
+    role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+    children: [{
+      role: 'outline', name: '边栏', bounds: { x: 100, y: 100, width: 240, height: 500 },
+      states: [], children: names.map(([name, ref, y]) => ({
+        role: 'row', name: '', bounds: { x: 101, y, width: 238, height: 32 },
+        states: [], children: [{
+          role: 'cell', name: '', bounds: { x: 111, y, width: 218, height: 32 },
+          states: [], children: [{
+            role: 'statictext', name, ref_id: ref,
+            bounds: { x: 146, y: y + 7, width: 120, height: 18 }, states: [], children: [],
+          }],
+        }],
+      })),
+    }],
+  });
+  const window = {
+    id: 'w-21', app: finderApp, pid: 700, title: 'exports',
+    data: {
+      complete: true, window: { id: 'w-21', title: 'exports' },
+      tree: tree('exports', [['图片', '@w21:e1', 300]]),
+    },
+  };
+  const { world, run } = harness(t, {
     headed: true,
-    windows: [finderPkgWindow()],
-    focused: 'w-99',
+    windows: [window],
+    apps: { [finderApp]: [{ pid: 700, startedAt: '700.1', bundleId: finderApp, bundlePath: finderPath }] },
+    focused: 'w-21',
+    readBundleId: { [finderPath]: finderApp },
     hooks: {
-      click(_state, ref, options) { clicks.push({ ref, options }); },
-    },
-  });
-  const report = await world.run(finderRowFlow());
-
-  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
-  assert.equal(clicks.length, 1);
-  assert.equal(clicks[0].ref, '@w99:e4', 'the name textfield is pressed, not the date column');
-  assert.equal(clicks[0].options.count, 2);
-  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
-});
-
-test('an internal _NS identifier cannot redirect a named button', async t => {
-  const clicks = [];
-  const world = installerWorld(t, {
-    windows: [installerWindow()],
-    focused: 'w-180',
-    hooks: {
-      click(_state, ref) { clicks.push(ref); },
-    },
-  });
-  // The recorded identifier now belongs to 取消; the recorded name is 同意.
-  const report = await world.run(installerButtonFlow({ name: '同意', identifier: '_NS:168' }));
-
-  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
-  assert.deepEqual(clicks, ['@w180:e1'], 'the name selected 同意, not the _NS:168 取消 button');
-});
-
-test('Installer page replacement during AXPress is accepted for the next step', async t => {
-  const world = installerWorld(t, {
-    windows: [installerWindow()],
-    focused: 'w-180',
-    hooks: {
-      click(state) {
-        state.windows[0].data.tree.children = state.windows[0].data.tree.children
-          .filter(node => node.name !== '同意');
-        return new DesktopFault('ACTION_FAILED', 'click', 'the operation was aborted');
+      click(state, ref) {
+        if (ref !== '@w21:e1') return undefined;
+        // Finder reports the click before the folder switch repaints.
+        setTimeout(() => {
+          const current = state.windows.find(entry => entry.id === 'w-21');
+          current.title = '图片';
+          current.data.window.title = '图片';
+          current.data.tree = tree('图片', [['下载', '@w21:e2', 500]]);
+        }, 400);
+        return undefined;
       },
     },
   });
-  const report = await world.run(installerButtonFlow({ name: '同意' }));
-
-  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
-  const result = entry(report, 'agree');
-  assert.equal(result.delivery, 'delivered_unverified');
-  assert.match(result.message ?? '', /Installer replaced the page/);
-  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
-});
-
-test('a recorded secure cancel presses the system authorization window', async t => {
-  const clicks = [];
-  const world = installerWorld(t, {
-    windows: [installerWindow(), securityAgentWindow()],
-    focused: 'w-190',
-    hooks: {
-      click(_state, ref) { clicks.push(ref); },
-    },
+  const flow = parseFlowV2({
+    version: 2, id: 'sidebar-settle', name: 'Sidebar settle',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'click-pictures', kind: 'click', scope: finderScope,
+      target: {
+        kind: 'element', role: 'statictext', name: '图片',
+        path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+      },
+    }, {
+      id: 'click-downloads', kind: 'click', scope: finderScope,
+      target: {
+        kind: 'element', role: 'statictext', name: '下载',
+        path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+      },
+    }],
   });
-  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
-
+  const report = await run(flow);
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
-  assert.deepEqual(clicks, ['@w190:e1']);
-  assert.match(entry(report, 'agree').message ?? '', /system authorization window w-190/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1'], ['click', '@w21:e2']]);
+  assert.equal(callsOf(world, 'snapshotWindow').length >= 2, true);
 });
 
-test('an unreadable system authorization window is cancelled with Escape', async t => {
-  const world = installerWorld(t, {
-    windows: [installerWindow(), securityAgentWindow()],
-    focused: 'w-190',
-    hooks: {
-      snapshotWindow(_state, windowId) {
-        if (windowId === 'w-190') {
-          return new Fault('WINDOW_NOT_FOUND', 'window w-190 has no accessibility element');
-        }
+test('a Finder sidebar click uses the focused window when the title is shared', async t => {
+  const sidebarWindow = (id, ref) => ({
+    id, app: finderApp, pid: 700, title: '下载',
+    data: {
+      complete: true, window: { id, title: '下载' },
+      tree: {
+        role: 'window', name: '下载', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'outline', name: '边栏', bounds: { x: 100, y: 100, width: 240, height: 500 },
+          states: [], children: [{
+            role: 'row', name: '', bounds: { x: 101, y: 300, width: 238, height: 32 },
+            states: [], children: [{
+              role: 'cell', name: '', bounds: { x: 111, y: 300, width: 218, height: 32 },
+              states: [], children: [{
+                role: 'statictext', name: '图片', ref_id: ref, actions: ['Press'],
+                bounds: { x: 146, y: 307, width: 120, height: 18 }, states: [], children: [],
+              }],
+            }],
+          }],
+        }],
       },
     },
   });
-  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
-
+  const { world, run } = harness(t, {
+    windows: [sidebarWindow('w-21', '@w21:e1'), sidebarWindow('w-22', '@w22:e1')],
+    apps: { [finderApp]: [{ pid: 700, startedAt: '700.1', bundleId: finderApp, bundlePath: finderPath }] },
+    focused: 'w-22',
+    readBundleId: { [finderPath]: finderApp },
+  });
+  const flow = parseFlowV2({
+    version: 2, id: 'sidebar-shared-title', name: 'Sidebar shared title',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'click-pictures', kind: 'click',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder', windowTitle: '下载' },
+      target: {
+        kind: 'element', role: 'statictext', name: '图片',
+        path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+      },
+    }],
+  });
+  const report = await run(flow);
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
-  assert.deepEqual(callsOf(world.world, 'press'), [['press', 'escape', 'w-190']]);
-  assert.match(entry(report, 'agree').message ?? '', /Escape/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w22:e1']]);
+  assert.match(entry(report, 'click-pictures').message ?? '', /the focused one/);
+});
+
+test('a Finder sidebar point uses the next scope title instead of the coordinate', async t => {
+  const tree = title => ({
+    role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+    children: [{
+      role: 'splitgroup', name: '', bounds: { x: 100, y: 100, width: 800, height: 600 },
+      states: [], children: [{
+        role: 'scrollarea', name: '', bounds: { x: 100, y: 100, width: 240, height: 500 },
+        states: [], children: [{
+          role: 'outline', name: '边栏', bounds: { x: 100, y: 100, width: 240, height: 500 },
+          states: [], children: [{
+            role: 'row', name: '', bounds: { x: 101, y: 590, width: 238, height: 32 },
+            states: [], children: [{
+              role: 'cell', name: '', bounds: { x: 111, y: 590, width: 218, height: 32 },
+              states: [], children: [{
+                role: 'statictext', name: '下载', ref_id: '@w21:e2', actions: ['Press'],
+                bounds: { x: 146, y: 597, width: 120, height: 18 }, states: [], children: [],
+              }],
+            }],
+          }],
+        }],
+      }],
+    }],
+  });
+  const window = {
+    id: 'w-21', app: finderApp, pid: 700, title: '图片',
+    data: { complete: true, window: { id: 'w-21', title: '图片' }, tree: tree('图片') },
+  };
+  const { world, run } = harness(t, {
+    windows: [window],
+    apps: { [finderApp]: [{ pid: 700, startedAt: '700.1', bundleId: finderApp, bundlePath: finderPath }] },
+    focused: 'w-21',
+    readBundleId: { [finderPath]: finderApp },
+    hooks: {
+      click(state, ref) {
+        if (ref !== '@w21:e2') return undefined;
+        setTimeout(() => {
+          const current = state.windows.find(entry => entry.id === 'w-21');
+          current.title = '下载';
+          current.data.window.title = '下载';
+          current.data.tree = tree('下载');
+        }, 200);
+        return undefined;
+      },
+    },
+  });
+  const flow = parseFlowV2({
+    version: 2, id: 'sidebar-point', name: 'Sidebar point',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'click-by-point', kind: 'click',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder', windowTitle: '图片' },
+      target: { kind: 'point', point: [222, 596] },
+    }, {
+      id: 'assert-downloads', kind: 'assert',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder', windowTitle: '下载' },
+      check: { target: { kind: 'window' }, expect: { property: 'exists', equals: true } },
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e2']]);
+  assert.match(entry(report, 'click-by-point').message ?? '', /Finder sidebar click; used "下载"/);
 });
 
 test('a recorded point click replays as physical input only when headed', async t => {
@@ -1809,6 +2049,9 @@ test('a moved window with a missing hover target skips the read-only hover and c
   assert.deepEqual(callsOf(world, 'hoverScreen'), []);
   assert.deepEqual(callsOf(world, 'hoverAt'), []);
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e9']]);
+  assert.deepEqual(entry(report, 'click-continue').locator, {
+    strategy: 'exact', role: 'button', name: 'Continue',
+  });
 });
 
 test('a driver fault after the move starts is reported once, never retried or degraded', async t => {
@@ -4097,7 +4340,7 @@ test('HAOC-207 review 4: the operator taking the foreground during the proof sen
     const snapshot = await real(id);
     if (id === 'w-21') {
       reads += 1;
-      // Between the two reads the operator switches to another app's window.
+      // Between the two reads the operator switches to the draft window.
       if (reads === 1) world.state.focused = 'w-99';
     }
     return snapshot;
@@ -4794,4 +5037,209 @@ test('HAOC-227 review 2: a target pressed through its row keeps both places in t
   assert.match(failed.message, /still changing between reads/);
   assert.ok(!/…|more\)/.test(failed.message), 'no read is elided');
   assert.deepEqual(callsOf(world, 'click'), [], 'zero input either way');
+});
+
+
+function installerWorld(t, extra = {}) {
+  return harness(t, {
+    apps: {
+      [installerApp]: [{ pid: 800, startedAt: '800.1', bundleId: installerApp, bundlePath: installerPath }],
+      [securityAgentApp]: [{ pid: 900, startedAt: '900.1', bundleId: securityAgentApp }],
+    },
+    focused: 'w-180',
+    readBundleId: { [installerPath]: installerApp },
+    ...extra,
+  });
+}
+
+/** One Installer window with a stable button name and an internal identifier. */
+function installerWindow(id = 'w-180', title = '安装aTrust', buttons = [
+  { name: '同意', ref_id: `@${id.replace('-', '')}:e1` },
+  // The identifier moves with AppKit layout; the name is the stable address.
+  { name: '取消', ref_id: `@${id.replace('-', '')}:e2`, identifier: '_NS:168' },
+]) {
+  return {
+    id, app: installerApp, pid: 800, title,
+    data: {
+      complete: true,
+      window: { id, title },
+      tree: {
+        role: 'window', name: title, bounds: { x: 100, y: 100, width: 700, height: 420 }, children: buttons.map((button, index) => ({
+          role: 'button', name: button.name, ref_id: button.ref_id,
+          ...(button.identifier === undefined ? {} : { identifier: button.identifier }),
+          bounds: { x: 120 + index * 180, y: 420, width: 140, height: 32 },
+          available_actions: ['AXPress'], states: [],
+        })),
+      },
+    },
+  };
+}
+
+/** The system authorization sheet: its own window, no password fields read. */
+function securityAgentWindow(id = 'w-190') {
+  return {
+    id, app: securityAgentApp, pid: 900, title: '未命名',
+    data: {
+      complete: true,
+      window: { id, title: '未命名' },
+      tree: {
+        role: 'window', name: '未命名', bounds: { x: 400, y: 300, width: 500, height: 240 }, children: [{
+          role: 'textfield', secure: true, ref_id: `@${id.replace('-', '')}:e2`,
+          bounds: { x: 500, y: 380, width: 300, height: 26 }, states: [],
+        }, {
+          role: 'button', name: '取消', ref_id: `@${id.replace('-', '')}:e1`,
+          bounds: { x: 540, y: 470, width: 120, height: 32 }, available_actions: ['AXPress'], states: [],
+        }],
+      },
+    },
+  };
+}
+
+function finderRowFlow() {
+  return parseFlowV2({
+    version: 2, id: 'finder-row-open', name: 'Finder row open',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'open-pkg', kind: 'click', count: 2,
+      scope: { kind: 'window', app: finderApp, windowKey: 'downloads', windowTitle: '下载' },
+      target: { kind: 'element', role: 'row', name: 'aTrustInstaller.pkg' },
+    }],
+  });
+}
+
+function installerButtonFlow(target, { secure = false } = {}) {
+  return parseFlowV2({
+    version: 2, id: 'installer-button', name: 'Installer button',
+    appPaths: { [installerApp]: installerPath },
+    steps: [{
+      id: 'agree', kind: 'click',
+      scope: { kind: 'window', app: installerApp, windowKey: 'installer-1', windowTitle: '安装aTrust' },
+      target: { kind: 'element', role: 'button', ...target },
+      ...(secure ? { secure: true } : {}),
+    }],
+  });
+}
+
+/** Finder list row: the file name is the first cell, the row centre is a date. */
+function finderPkgWindow(id = 'w-99') {
+  return {
+    id, app: finderApp, pid: 700, title: '下载',
+    data: {
+      complete: true,
+      window: { id, title: '下载' },
+      tree: {
+        role: 'window', name: '下载', bounds: { x: 100, y: 100, width: 800, height: 600 }, children: [{
+          role: 'outline', name: '列表视图', ref_id: `@${id.replace('-', '')}:e1`,
+          bounds: { x: 110, y: 130, width: 780, height: 460 }, children: [{
+            role: 'row', ref_id: `@${id.replace('-', '')}:e2`,
+            bounds: { x: 110, y: 140, width: 780, height: 24 }, children: [{
+              role: 'cell', ref_id: `@${id.replace('-', '')}:e3`,
+              bounds: { x: 120, y: 140, width: 320, height: 24 }, available_actions: ['AXOpen'], children: [{
+                role: 'textfield', value: 'aTrustInstaller.pkg', ref_id: `@${id.replace('-', '')}:e4`,
+                bounds: { x: 140, y: 142, width: 180, height: 20 }, available_actions: ['AXOpen'], states: [],
+              }],
+            }, {
+              role: 'cell', ref_id: `@${id.replace('-', '')}:e5`,
+              bounds: { x: 500, y: 140, width: 300, height: 24 }, children: [{
+                role: 'statictext', value: '今天 10:00', ref_id: `@${id.replace('-', '')}:e6`,
+                bounds: { x: 520, y: 142, width: 100, height: 20 }, states: [],
+              }],
+            }],
+          }],
+        }],
+      },
+    },
+  };
+}
+
+
+test('a Finder file double-click presses its name cell, not the row centre', async t => {
+  const clicks = [];
+  const world = finderWorld(t, {
+    headed: true,
+    windows: [finderPkgWindow()],
+    focused: 'w-99',
+    hooks: {
+      click(_state, ref, options) { clicks.push({ ref, options }); },
+    },
+  });
+  const report = await world.run(finderRowFlow());
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0].ref, '@w99:e4', 'the name textfield is pressed, not the date column');
+  assert.equal(clicks[0].options.count, 2);
+  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
+});
+
+test('an internal _NS identifier cannot redirect a named button', async t => {
+  const clicks = [];
+  const world = installerWorld(t, {
+    windows: [installerWindow()],
+    focused: 'w-180',
+    hooks: {
+      click(_state, ref) { clicks.push(ref); },
+    },
+  });
+  // The recorded identifier now belongs to 取消; the recorded name is 同意.
+  const report = await world.run(installerButtonFlow({ name: '同意', identifier: '_NS:168' }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w180:e1'], 'the name selected 同意, not the _NS:168 取消 button');
+});
+
+test('Installer page replacement during AXPress is accepted for the next step', async t => {
+  const world = installerWorld(t, {
+    windows: [installerWindow()],
+    focused: 'w-180',
+    hooks: {
+      click(state) {
+        state.windows[0].data.tree.children = state.windows[0].data.tree.children
+          .filter(node => node.name !== '同意');
+        return new DesktopFault('ACTION_FAILED', 'click', 'the operation was aborted');
+      },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '同意' }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const result = entry(report, 'agree');
+  assert.equal(result.delivery, 'delivered_unverified');
+  assert.match(result.message ?? '', /Installer replaced the page/);
+  assert.deepEqual(callsOf(world.world, 'clickPoint'), []);
+});
+
+test('a recorded secure cancel presses the system authorization window', async t => {
+  const clicks = [];
+  const world = installerWorld(t, {
+    windows: [installerWindow(), securityAgentWindow()],
+    focused: 'w-190',
+    hooks: {
+      click(_state, ref) { clicks.push(ref); },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w190:e1']);
+  assert.match(entry(report, 'agree').message ?? '', /authorization dialog/);
+});
+
+test('an unreadable system authorization window is cancelled with Escape', async t => {
+  const world = installerWorld(t, {
+    windows: [installerWindow(), securityAgentWindow()],
+    focused: 'w-190',
+    hooks: {
+      snapshotWindow(_state, windowId) {
+        if (windowId === 'w-190') {
+          return new Fault('WINDOW_NOT_FOUND', 'window w-190 has no accessibility element');
+        }
+      },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(callsOf(world.world, 'press'), [['press', 'escape', 'w-190']]);
+  assert.match(entry(report, 'agree').message ?? '', /pressed Escape/);
 });

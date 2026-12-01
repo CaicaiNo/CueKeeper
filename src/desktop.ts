@@ -21,6 +21,8 @@ export interface WindowInfo {
   pid?: number;
   /** Owner process name from CGWindow, even when the app inventory misses it. */
   appName?: string;
+  /** Owner bundle ID from the driver, when it could resolve one. */
+  bundleId?: string;
   /** Whether the window is its app's front window; absent means unproven. */
   isFocused?: boolean;
   /** A minimized window cannot be clicked, so it never stands in for another. */
@@ -291,6 +293,8 @@ function windowList(data: unknown): WindowInfo[] {
       ...(bounds === undefined ? {} : { bounds }),
       ...(processInstance === undefined ? {} : { processInstance }),
       ...(pid === undefined ? {} : { pid }),
+      ...(typeof window.app_name === 'string' && window.app_name ? { appName: window.app_name } : {}),
+      ...(typeof window.app === 'string' && window.app ? { bundleId: window.app } : {}),
       ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
       ...(typeof window.minimized === 'boolean' ? { minimized: window.minimized } : {}),
     };

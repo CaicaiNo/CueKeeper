@@ -1,7 +1,18 @@
-import type { ElementLocator, Target } from './contracts.js';
+import type { ElementLocator, LocatorContext, Target } from './contracts.js';
 
 type Bounds = { x: number; y: number; width: number; height: number };
 export type Point = [number, number];
+
+/** The ordered matchers a replay can use to find a recorded element. */
+export type LocatorStrategy =
+  | 'identifier' | 'exact' | 'role-group' | 'context' | 'path' | 'index' | 'name-value';
+
+export interface Resolution {
+  located: Located;
+  strategy: LocatorStrategy;
+  /** The ancestor entries that separated the candidates, when context decided. */
+  context?: LocatorContext[];
+}
 
 export interface Node {
   role: string;
@@ -43,7 +54,14 @@ export class Fault extends Error {
    * `truncated`, `identity_unproven` and `subtree` mean the answer really does
    * not describe the whole tree. Only `budget` may be retried.
    */
-  constructor(public code: string, message: string, public dependency = false, public reason?: string) {
+  constructor(
+    public code: string,
+    message: string,
+    public dependency = false,
+    public reason?: string,
+    /** Safe structured evidence for a report; never typed text or a secret. */
+    public detail?: Record<string, unknown>,
+  ) {
     super(message);
   }
 }
@@ -253,6 +271,85 @@ function ancestry(tree: Node, target: Node): Node[] | undefined {
 }
 
 /**
+ * The named ancestors a locator keeps as context. Only entries that carry a
+ * name or identifier are useful; anonymous layout containers would only repeat
+ * the role path. The nearest twelve are enough to separate a list's sections
+ * without turning every step into a copy of the tree.
+ */
+export function locatorContextOf(
+  tree: Node,
+  target: Node,
+  names = elementNames(tree),
+): LocatorContext[] {
+  const chain = ancestry(tree, target) ?? [];
+  const context: LocatorContext[] = [];
+  for (const node of chain) {
+    // The window/application roots are shared by every candidate inside this
+    // snapshot, so they never separate two same-named controls.
+    if (node.role === 'window' || node.role === 'application') continue;
+    const name = (names.get(node) ?? '').trim().slice(0, 256);
+    const identifier = (node.identifier ?? '').trim().slice(0, 512);
+    if (!name && !identifier) continue;
+    context.push({
+      role: node.role,
+      ...(name ? { name } : {}),
+      ...(identifier ? { identifier } : {}),
+    });
+  }
+  return context.slice(-12);
+}
+
+/**
+ * How much of the recorded ancestor context a candidate still carries. An
+ * identifier match is stronger than a name match, but neither is required:
+ * context is a tie-breaker, never a condition for a unique role+name match.
+ */
+function contextScore(
+  tree: Node,
+  candidate: Located,
+  recorded: LocatorContext[] | undefined,
+  names: Map<Node, string>,
+): { score: number; matched: LocatorContext[] } {
+  if (!recorded?.length) return { score: 0, matched: [] };
+  const chain = ancestry(tree, candidate.node) ?? [];
+  let score = 0;
+  const matched: LocatorContext[] = [];
+  for (const expected of recorded) {
+    const hit = chain.find(node => {
+      if (expected.identifier && node.identifier === expected.identifier) return true;
+      if (!expected.name) return false;
+      return family(node.role) === family(expected.role) &&
+        (names.get(node) ?? '') === expected.name;
+    });
+    if (!hit) continue;
+    score += expected.identifier && hit.identifier === expected.identifier ? 2 : 1;
+    matched.push(expected);
+  }
+  return { score, matched };
+}
+
+/** The candidates with the strongest context evidence, when any matched. */
+function narrowByContext(
+  tree: Node,
+  candidates: Located[],
+  recorded: LocatorContext[] | undefined,
+  names: Map<Node, string>,
+): { candidates: Located[]; matched: LocatorContext[] } {
+  if (!recorded?.length || candidates.length < 2) return { candidates, matched: [] };
+  const scored = candidates.map(candidate => ({
+    candidate,
+    ...contextScore(tree, candidate, recorded, names),
+  }));
+  const best = Math.max(...scored.map(entry => entry.score));
+  if (best <= 0) return { candidates, matched: [] };
+  const winners = scored.filter(entry => entry.score === best);
+  return {
+    candidates: winners.map(entry => entry.candidate),
+    matched: winners[0]?.matched ?? [],
+  };
+}
+
+/**
  * The element a recorded click should name. Finder nests a file under a cell or
  * row and labels it with a static text beside the icon, while the innermost
  * element under the pointer is often an unnamed text field. A click keeps its
@@ -293,9 +390,12 @@ function identifiedMatches(tree: Node, locator: ElementLocator): Located[] {
  */
 function fallbackRoles(role: string): string[] {
   switch (family(role)) {
-    case 'cell': return ['row'];
-    case 'row': return ['cell'];
-    case 'statictext': return ['text'];
+    // A Finder sidebar row is exposed as a cell in one read and as a
+    // statictext label in another; both name the same item. A cell's label is
+    // also the safest press point when the cell itself has no identity.
+    case 'cell': return ['row', 'statictext'];
+    case 'row': return ['cell', 'statictext'];
+    case 'statictext': return ['text', 'cell', 'row'];
     case 'text': return ['statictext'];
     case 'button': return ['toolbar button', 'menu button', 'pop up button', 'popupbutton'];
     case 'toolbar button':
@@ -332,12 +432,17 @@ function matches(
   });
 }
 
-export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
+/**
+ * Resolves a locator and says which ordered matcher made the answer unique.
+ * `resolve` keeps the old shape for callers that only need the node; replay
+ * reports use this form so a fallback is evidence, not just a message.
+ */
+export function resolveWithEvidence(snapshot: Snapshot, locator: ElementLocator): Resolution {
   // A unique accessibility identifier is the strongest identity: it survives a
   // renamed label. Duplicate identifiers are indistinguishable, and an index
   // must not pretend otherwise.
   const identified = identifiedMatches(snapshot.tree, locator);
-  if (identified.length === 1) return identified[0];
+  if (identified.length === 1) return { located: identified[0], strategy: 'identifier' };
   if (identified.length > 1) {
     throw new Fault('AMBIGUOUS', `Locator matched ${identified.length} identifiers`);
   }
@@ -358,10 +463,18 @@ export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
           combined.set(candidate.node, candidate);
         }
       }
-      const candidates = [...combined.values()];
-      if (candidates.length === 1) return candidates[0];
-      if (candidates.length > 1) {
-        throw new Fault('AMBIGUOUS', `Locator matched ${candidates.length} fallback elements with the same name`);
+      const fallback = [...combined.values()];
+      if (fallback.length === 1) return { located: fallback[0], strategy: 'role-group' };
+      if (fallback.length > 1) {
+        const contextual = narrowByContext(snapshot.tree, fallback, locator.context, names);
+        if (contextual.candidates.length === 1) {
+          return {
+            located: contextual.candidates[0],
+            strategy: 'context',
+            context: contextual.matched,
+          };
+        }
+        throw new Fault('AMBIGUOUS', `Locator matched ${fallback.length} fallback elements with the same name`);
       }
     }
     throw new Fault('NOT_FOUND', 'Locator did not match in the target window');
@@ -371,16 +484,26 @@ export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
   if (locator.index !== undefined) {
     const exact = matches(snapshot.tree, locator, names);
     const candidate = exact[locator.index];
-    if (candidate) return candidate;
+    if (candidate) return { located: candidate, strategy: 'index' };
     throw new Fault('NOT_FOUND', 'Locator did not match in the target window');
   }
-  if (base.length === 1) return base[0];
-  // More than one candidate: use the recorded path only as a tie-breaker.
+  if (base.length === 1) return { located: base[0], strategy: 'exact' };
+  // More than one candidate: named ancestors are stronger than a role-only
+  // path because they survive a container being wrapped or reordered.
+  const contextual = narrowByContext(snapshot.tree, base, locator.context, names);
+  if (contextual.candidates.length === 1) {
+    return { located: contextual.candidates[0], strategy: 'context', context: contextual.matched };
+  }
+  // The path is the last tie-breaker before refusing to guess.
   const exact = matches(snapshot.tree, locator, names);
-  if (exact.length === 1) return exact[0];
+  if (exact.length === 1) return { located: exact[0], strategy: 'path' };
   // The path named a control that is no longer there, but the name is still
   // shared: report the ambiguity instead of guessing by role alone.
   throw new Fault('AMBIGUOUS', `Locator matched ${base.length} elements`);
+}
+
+export function resolve(snapshot: Snapshot, locator: ElementLocator): Located {
+  return resolveWithEvidence(snapshot, locator).located;
 }
 
 /**
@@ -404,6 +527,15 @@ export function toLocator(snapshot: Snapshot, entry: Located): ElementLocator {
   if (candidates.length > 1) {
     const index = candidates.findIndex(candidate => candidate.node === entry.node);
     if (index >= 0) locator.index = index;
+  }
+  // Named ancestors separate same-named siblings even when the role path
+  // changes. They are only worth recording when the snapshot already contains
+  // another element with this name; a unique control keeps a small locator.
+  const duplicateName = Boolean((locator.name ?? '').trim()) &&
+    flatten(snapshot.tree).filter(candidate => names.get(candidate.node) === locator.name).length > 1;
+  if (duplicateName) {
+    const context = locatorContextOf(snapshot.tree, entry.node, names);
+    if (context.length) locator.context = context;
   }
   // The name/path above is the fallback identity; the identifier is the
   // preferred one and may be the only one a control has.

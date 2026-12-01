@@ -809,6 +809,213 @@
               "reason"
             ]
           },
+          "locator": {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "strategy": {
+                "anyOf": [
+                  {
+                    "const": "identifier",
+                    "type": "string"
+                  },
+                  {
+                    "const": "exact",
+                    "type": "string"
+                  },
+                  {
+                    "const": "role-group",
+                    "type": "string"
+                  },
+                  {
+                    "const": "context",
+                    "type": "string"
+                  },
+                  {
+                    "const": "path",
+                    "type": "string"
+                  },
+                  {
+                    "const": "index",
+                    "type": "string"
+                  },
+                  {
+                    "const": "name-value",
+                    "type": "string"
+                  }
+                ]
+              },
+              "role": {
+                "minLength": 1,
+                "maxLength": 256,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "identifier": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "path": {
+                "maxItems": 51,
+                "type": "array",
+                "items": {
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "context": {
+                "maxItems": 12,
+                "type": "array",
+                "items": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "properties": {
+                    "role": {
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "identifier": {
+                      "maxLength": 512,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "role"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "strategy",
+              "role"
+            ]
+          },
+          "windowIdentity": {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "recordedTitle": {
+                "minLength": 1,
+                "maxLength": 256,
+                "type": "string"
+              },
+              "selectedWindowId": {
+                "pattern": "^w-[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "selectedBy": {
+                "anyOf": [
+                  {
+                    "const": "target",
+                    "type": "string"
+                  },
+                  {
+                    "const": "focused",
+                    "type": "string"
+                  },
+                  {
+                    "const": "activated",
+                    "type": "string"
+                  }
+                ]
+              },
+              "candidates": {
+                "minItems": 2,
+                "maxItems": 16,
+                "type": "array",
+                "items": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "properties": {
+                    "windowId": {
+                      "pattern": "^w-[a-zA-Z0-9_.:-]+$",
+                      "type": "string"
+                    },
+                    "title": {
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "app": {
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "bundleId": {
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "pid": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "isFocused": {
+                      "type": "boolean"
+                    },
+                    "minimized": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "windowId",
+                    "title"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "recordedTitle",
+              "selectedWindowId",
+              "selectedBy",
+              "candidates"
+            ]
+          },
+          "focusInterrupted": {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "windowId": {
+                "pattern": "^w-[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "expectedWindowId": {
+                "pattern": "^w-[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "app": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "bundleId": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "pid": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "waitedMs": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "windowId",
+              "expectedWindowId",
+              "waitedMs"
+            ]
+          },
           "windowFallback": {
             "additionalProperties": false,
             "type": "object",

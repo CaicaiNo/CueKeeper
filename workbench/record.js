@@ -37,6 +37,16 @@ for (const seconds of COUNTDOWN_CHOICES) {
   countdown.append(option);
 }
 
+const physicalOnly = document.createElement('input');
+physicalOnly.type = 'checkbox';
+physicalOnly.id = 'record-physical-only';
+const physicalLabel = document.createElement('label');
+physicalLabel.className = 'check-row record-physical';
+physicalLabel.title = '打开后，远程控制或自动化工具注入的点击/按键会被忽略；本地鼠标键盘不受影响。';
+const physicalText = document.createElement('span');
+physicalText.textContent = '只录物理输入';
+physicalLabel.append(physicalOnly, physicalText);
+
 const startButton = document.createElement('button');
 startButton.type = 'button';
 startButton.id = 'record-start';
@@ -69,7 +79,7 @@ message.className = 'record-message';
 message.setAttribute('role', 'status');
 message.setAttribute('aria-live', 'polite');
 
-bar.append(countdown, startButton, stopButton, recheckButton, timer, message);
+bar.append(countdown, physicalLabel, startButton, stopButton, recheckButton, timer, message);
 const topbar = document.querySelector('.topbar');
 if (topbar) topbar.after(bar);
 else if (document.body) {
@@ -90,6 +100,7 @@ const state = {
   startedAt: undefined,
 };
 let healthShown = false;
+let blockedGuideOpened = false;
 let pollTimer;
 let tickId;
 
@@ -198,8 +209,16 @@ async function loadHealth() {
     startButton.title = checks.map(check => `${check.label}：${check.detail}`).concat(steps).join('\n');
     setMessage(healthText(state.health), true);
     healthShown = true;
+    // A blocked recorder has no usable start button. Open the guide once so
+    // the missing permission and its settings shortcut are in front of the
+    // operator instead of leaving the page at a red status line.
+    if (!blockedGuideOpened) {
+      blockedGuideOpened = true;
+      setTimeout(openGuide, 0);
+    }
   } else {
     startButton.title = '';
+    blockedGuideOpened = false;
     if (healthShown) {
       setMessage('');
       healthShown = false;
@@ -342,6 +361,7 @@ async function begin() {
     const seconds = Number(countdown.value);
     const status = await request('api/record/start', 'POST', {
       mode: 'global', countdown: Number.isFinite(seconds) ? seconds : 3,
+      ...(physicalOnly.checked ? { physicalOnly: true } : {}),
     });
     adopt(status);
     // A recorder that fails during start-up answers with its own fault instead

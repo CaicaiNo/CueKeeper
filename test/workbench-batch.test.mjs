@@ -131,6 +131,26 @@ test('the queue renames, copies and deletes workflows', async t => {
   assert.equal(cleared.body.item.alias, undefined);
 });
 
+test('the queue opens a workflow folder only for a listed item', async t => {
+  const { root, directory } = await fixture(t);
+  const { stub } = await stubCli(t, root);
+  const opened = [];
+  const { post } = await server(t, { root, stub, directory }, {
+    openWorkflowFolder: path => opened.push(path),
+  });
+  const listed = (await post('batch/state', {})).body;
+  const item = listed.items[0];
+
+  const result = await post('batch/reveal', { path: item.path });
+  assert.equal(result.status, 200);
+  assert.deepEqual(opened, [item.path], 'the server opens the validated folder');
+
+  const outside = await post('batch/reveal', { path: join(directory, 'missing.flow.json') });
+  assert.equal(outside.status, 400);
+  assert.match(outside.body.error, /not in this queue/);
+  assert.deepEqual(opened, [item.path], 'an unknown path never reaches the Finder call');
+});
+
 test('a multi-selection deletes every selected workflow atomically', async t => {
   const { root, directory } = await fixture(t);
   const { stub } = await stubCli(t, root);

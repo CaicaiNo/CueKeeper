@@ -27,6 +27,14 @@ export const defaultCheckpointTimeoutMs = 120_000;
 /** A download counts as finished once its size and mtime stay quiet this long. */
 export const defaultFileQuietMs = 1000;
 
+// A named ancestor of the clicked control. Same-named siblings are common in
+// lists and Web pages; the enclosing group/toolbar/row name is the cheapest
+// stable evidence that tells them apart without falling back to a stale path.
+const locatorContext = object({
+  role: label,
+  name: T.Optional(T.String({ maxLength: 256 })),
+  identifier: T.Optional(T.String({ maxLength: 512 })),
+});
 const element = object({
   kind: T.Literal('element'),
   role: label,
@@ -36,6 +44,9 @@ const element = object({
   // falls back to the name, so a renamed control or a rebuilt page still lands.
   identifier: T.Optional(T.String({ maxLength: 512 })),
   path: T.Optional(T.Array(label, { minItems: 1, maxItems: 51 })),
+  // Root-first named ancestors. They are tie-breakers only: a missing or
+  // changed ancestor never makes a unique role+name match fail.
+  context: T.Optional(T.Array(locatorContext, { maxItems: 12 })),
   index: T.Optional(T.Integer({ minimum: 0 })),
 });
 
@@ -490,6 +501,53 @@ const checkpointResult = object({
   confirmedBy: T.Optional(T.Union([T.Literal('operator'), T.Literal('auto')])),
   timeoutMs: T.Optional(T.Integer({ minimum: 1_000, maximum: maxWaitTimeoutMs })),
 });
+// How a step's element target was actually found. `exact` is a unique
+// role+name match; `identifier`, `role-group`, `context`, `path` and `index`
+// name the ordered fallback that made the match unique. `name-value` is the
+// Finder-style name/value bridge for an element whose role drifted.
+const locatorStrategy = T.Union([
+  T.Literal('identifier'), T.Literal('exact'), T.Literal('role-group'),
+  T.Literal('context'), T.Literal('path'), T.Literal('index'), T.Literal('name-value'),
+]);
+const locatorResult = object({
+  strategy: locatorStrategy,
+  role: label,
+  name: T.Optional(T.String({ maxLength: 256 })),
+  identifier: T.Optional(T.String({ maxLength: 512 })),
+  path: T.Optional(T.Array(label, { maxItems: 51 })),
+  // The ancestor entries that separated same-named candidates, when context
+  // was the deciding evidence.
+  context: T.Optional(T.Array(locatorContext, { maxItems: 12 })),
+});
+const windowId = T.String({ pattern: '^w-[a-zA-Z0-9_.:-]+$' });
+const windowCandidate = object({
+  windowId,
+  title: T.String({ maxLength: 256 }),
+  app: T.Optional(T.String({ maxLength: 256 })),
+  bundleId: T.Optional(T.String({ maxLength: 256 })),
+  pid: T.Optional(T.Integer({ minimum: 1 })),
+  isFocused: T.Optional(T.Boolean()),
+  minimized: T.Optional(T.Boolean()),
+});
+// Evidence for a title shared by several windows: the candidate inventory is
+// recorded together with the window the step actually bound.
+const windowIdentityResult = object({
+  recordedTitle: label,
+  selectedWindowId: windowId,
+  selectedBy: T.Union([T.Literal('target'), T.Literal('focused'), T.Literal('activated')]),
+  candidates: T.Array(windowCandidate, { minItems: 2, maxItems: 16 }),
+});
+// A foreground window the run refused to take focus back from. The title,
+// owner and pid tell an Installer sheet apart from an unrelated app switch.
+const focusInterruptedResult = object({
+  windowId,
+  expectedWindowId: windowId,
+  title: T.Optional(T.String({ maxLength: 256 })),
+  app: T.Optional(T.String({ maxLength: 256 })),
+  bundleId: T.Optional(T.String({ maxLength: 256 })),
+  pid: T.Optional(T.Integer({ minimum: 1 })),
+  waitedMs: T.Integer({ minimum: 0 }),
+});
 const entry = object({
   id: entryId, kind: entryKind,
   scope: T.Optional(scopeSchema),
@@ -513,6 +571,15 @@ const entry = object({
   stateCheck: T.Optional(stateCheckResult),
   intent: T.Optional(intentResult),
   fallback: T.Optional(fallbackResult),
+  // Which ordered matcher found an element target, so a locator fallback is
+  // visible in the report instead of only in a free-form message.
+  locator: T.Optional(locatorResult),
+  // The recorded window title named several windows; this is the candidate
+  // inventory and the evidence that selected one.
+  windowIdentity: T.Optional(windowIdentityResult),
+  // The foreground a step refused to take back, with enough identity evidence
+  // to tell a system sheet from an unrelated app switch.
+  focusInterrupted: T.Optional(focusInterruptedResult),
   // The recorded window title named no window of the app and the step ran in a
   // window this run could prove its own target in.
   windowFallback: T.Optional(windowFallbackResult),
