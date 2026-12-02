@@ -2327,6 +2327,12 @@ export class GlobalRecording {
     const snapshot = read.snapshot;
     const hit = this.hit(snapshot, event.point);
     if (!hit) {
+      // One inertial gesture can deliver a dozen scroll samples before any of
+      // them names content. They all describe the same lost gesture, so one
+      // gap represents the run instead of one blocking step per sample.
+      const last = this.steps[this.steps.length - 1];
+      if (last?.kind === 'gap' && last.code === 'CAPTURE_SCOPE_UNVERIFIED' &&
+          last.atMs !== undefined && event.t - last.atMs <= scrollGapMs) return;
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
