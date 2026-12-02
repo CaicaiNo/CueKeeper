@@ -1314,7 +1314,11 @@ export class GlobalRecording {
         this.warn('FOCUSED_EDITABLE_TARGET',
           'A click landed inside the focused editable control and was bound to it, not to the container under the pointer');
       } else if (hitName) {
-        target = { kind: 'element', role: bareRole(hitRole), name: hitName };
+        const path = event.owner?.path;
+        target = {
+          kind: 'element', role: bareRole(hitRole), name: hitName,
+          ...(path && path.length ? { path } : {}),
+        };
       } else {
         // The helper named only a container and a role alone cannot be resolved
         // again, so the click keeps its point; the text event that follows
@@ -1581,7 +1585,11 @@ export class GlobalRecording {
     if (!role || !name) return undefined;
     this.warn('NATIVE_ELEMENT_FALLBACK',
       'A click was kept from the helper\'s element evidence because the window tree did not name the element');
-    return { kind: 'element', role: snapshotRole(role), name };
+    const path = event.owner?.path;
+    return {
+      kind: 'element', role: snapshotRole(role), name,
+      ...(path && path.length ? { path } : {}),
+    };
   }
 
   /**

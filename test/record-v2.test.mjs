@@ -865,6 +865,29 @@ test('a click on an editable control records a paste placeholder', async () => {
   assert.equal(flowV2Check.Check(flow), true);
 });
 
+test('a native click path disambiguates repeated sidebar labels', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('a named element needs no tree read');
+  }, { now: () => NOW, pasteOnEditableClick: true, scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    decision: 'record', point: [187, 670], count: 1,
+    owner: {
+      app: 'com.apple.finder', pid: 100, processInstance: NOW, windowNumber: 11,
+      windowTitle: '图片', role: 'AXStaticText', name: '下载',
+      path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+    },
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
+  assert.deepEqual(flow.steps[0].target, {
+    kind: 'element', role: 'statictext', name: '下载',
+    path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+  });
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
 test('a Finder file textfield that is not editable records no text placeholder', async () => {
   const recording = new GlobalRecording(async () => {
     throw new Error('a named file needs no tree read');

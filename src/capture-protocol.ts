@@ -87,6 +87,8 @@ export interface CaptureOwner {
   pressable?: boolean;
   /** AXEditable for the element under the pointer; absent when AX did not answer. */
   editable?: boolean;
+  /** Roles from the window down to the element, in snapshot spelling. */
+  path?: string[];
   /** The owner is the system authorization UI, not the app that opened it. */
   securityAgent?: boolean;
 }
@@ -207,6 +209,13 @@ function owner(value: unknown): CaptureOwner | undefined {
   if (input.editable !== undefined) {
     if (typeof input.editable !== 'boolean') fail('owner.editable must be a boolean');
     parsed.editable = input.editable;
+  }
+  if (input.path !== undefined) {
+    if (!Array.isArray(input.path) || input.path.length < 2 || input.path.length > 32 ||
+        !input.path.every(entry => typeof entry === 'string' && entry.length > 0 && entry.length <= 128)) {
+      fail('owner.path must be a short role path');
+    }
+    parsed.path = [...input.path] as string[];
   }
   if (input.securityAgent !== undefined) {
     if (typeof input.securityAgent !== 'boolean') fail('owner.securityAgent must be a boolean');

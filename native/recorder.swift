@@ -206,6 +206,25 @@ final class Capture {
         return CFBooleanGetValue((value as! CFBoolean))
     }
 
+    /// Roles from the window down to one element, in snapshot spelling. This is
+    /// what tells two identically named labels apart without a second tree read.
+    private func axPath(_ element: AXUIElement, limit: Int = 16) -> [String] {
+        var path: [String] = []
+        var node: AXUIElement? = element
+        var depth = 0
+        while let current = node, depth < limit {
+            let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+            if let role, !role.isEmpty {
+                let bare = role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
+                path.append(bare)
+            }
+            if role == "AXWindow" || role == "AXApplication" { break }
+            node = axElement(current, kAXParentAttribute as String)
+            depth += 1
+        }
+        return path.reversed()
+    }
+
     private func axElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
         guard let value = axAttribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return nil
@@ -493,6 +512,7 @@ final class Capture {
         var windowTitle = isFocused ? (focusTitle ?? stackTitle) : stackTitle
         var pressable = false
         var hitEditable: Bool?
+        var identityElement: AXUIElement?
         var menuAction = false
         var pointerHit: PointerIdentity?
         // A menu is its own Quartz window with no relation to the window the
@@ -537,6 +557,7 @@ final class Capture {
                         }
                     } else {
                         let selection = pointerIdentitySelection(hit)
+                        identityElement = selection?.element ?? hit
                         let identity = selection?.identity
                         role = identity?.role ?? hitRole
                         name = identity?.name
@@ -575,6 +596,10 @@ final class Capture {
         if let role { owner["role"] = role }
         if let name { owner["name"] = name }
         if let hitEditable { owner["editable"] = hitEditable }
+        if forClick, !menuAction, let identityElement {
+            let path = axPath(identityElement)
+            if path.count > 1 { owner["path"] = path }
+        }
         if isSecurityAgent(stackApp) { owner["securityAgent"] = true }
 
         var secureEvidence: [String] = []
