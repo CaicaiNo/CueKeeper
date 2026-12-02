@@ -183,7 +183,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | `CAPTURE_STARTUP` | 录制开头（第一个可重放步骤之前）没有窗口证据的事件——500 ms 内无窗口的事件，以及任何时刻开头的 `CAPTURE_SCOPE_UNVERIFIED` 缺口——被当作启动噪音丢弃 | 是（录制警告） |
 | `SNAPSHOT_UNAVAILABLE` | 指针手势的兜底读树失败，该手势记缺口。只有「预算用尽」（驱动 `complete:false`）且是只读手势（悬停 / 文本兜底）才会重试一次，两次合计受 4 s 截止时间约束；`truncated` / `identity_unproven` 不重试，第二次读失败时保留第一次失败应有的缺口 | 是（录制警告 + 缺口） |
 | `SNAPSHOT_SLOW_READ` | 第一次读用尽驱动观测预算（`complete:false`，窗口在改标题/加载目录/重绘），重试读到完整树且仍覆盖该手势的点位；步骤保留，不产生缺口 | 是（录制警告） |
-| `ESCAPE_KEY_UNAVAILABLE` | Esc 停止键的 tap 未能注册；录制/回放继续，可用 HUD 按钮停止 | 是（录制警告） |
+| `ESCAPE_KEY_UNAVAILABLE` | Esc 全局热键未能注册（例如被其他应用占用）；录制/回放继续，可用 HUD 按钮停止 | 是（录制警告） |
 | `TAP_SLOW_CALLBACK` | 主线程处理一条事件耗时 ≥250 ms。系统 tap 回调本身已移到独立线程并立即返回；指针类 AX 工作受 120 ms 总预算约束，单次读取上限 0.1 s；只是诊断，不产生缺口 | 是（录制警告，前 3 次） |
 | `KEYBOARD_IGNORED` | 旧 helper 仍送来键盘事件；新录制忽略其内容和步骤，可编辑点击生成的占位步骤负责文本 | 是（录制警告，一次） |
 | `TAP_INTERRUPTED` | 系统禁用了 tap（回调过慢或用户态禁用）：立刻重新启用，间隔内输入无法证明未丢，因此保留 `STALE_CAPTURE` 缺口；detail 带原因、上一次回调耗时与在处理什么 | 是（录制警告 + 缺口） |

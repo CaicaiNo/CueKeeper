@@ -1670,7 +1670,7 @@ private enum ReplayIndicatorMode {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
         indicator.update(elapsed: 0, paused: false, starting: false)
-        let escapeTap = EscapeTap(onEscape: cancel)
+        let escapeTap = EscapeHotKey(onEscape: cancel)
         if !escapeTap.start() {
             FileHandle.standardError.write(Data("replay indicator: Escape could not be registered\n".utf8))
         }
@@ -1749,88 +1749,55 @@ final class EventTapBridge: @unchecked Sendable {
 }
 
 /// The one keyboard key this product observes: Escape stops recording or
-/// replay. It is an active tap, so it uses the Accessibility grant the pointer
-/// tap already needs and never requires Input Monitoring. Other key events pass
-/// through untouched and are never copied into the capture stream.
-final class EscapeTap: @unchecked Sendable {
+/// replay. This is a Carbon global hot key, not an event tap: macOS sends only
+/// the registered chord to the helper, other keys never enter the process, and
+/// no Input Monitoring permission is involved.
+final class EscapeHotKey {
     private let onEscape: () -> Void
-    private let lock = NSLock()
-    private var tapPort: CFMachPort?
-    private var runLoop: CFRunLoop?
-    private let ready = DispatchSemaphore(value: 0)
+    private var hotKey: EventHotKeyRef?
+    private var handler: EventHandlerRef?
 
     init(onEscape: @escaping () -> Void) {
         self.onEscape = onEscape
     }
 
     func start() -> Bool {
-        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: mask, callback: { _, type, event, context in
-                guard let context else { return Unmanaged.passUnretained(event) }
-                let escape = Unmanaged<EscapeTap>.fromOpaque(context).takeUnretainedValue()
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    escape.reenable()
-                    return Unmanaged.passUnretained(event)
-                }
-                guard type == .keyDown,
-                      event.getIntegerValueField(.keyboardEventKeycode) == 53 else {
-                    return Unmanaged.passUnretained(event)
-                }
-                // Consume Escape so the foreground app does not also act on it;
-                // every other key is returned unchanged.
-                escape.fire()
-                return nil
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                      eventKind: UInt32(kEventHotKeyPressed))
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+            guard let userData else { return noErr }
+            let hotKey = Unmanaged<EscapeHotKey>.fromOpaque(userData).takeUnretainedValue()
+            hotKey.fire()
+            return noErr
+        }, 1, &eventType, context, &handler)
+        guard installed == noErr else { return false }
+        let id = EventHotKeyID(signature: OSType(0x43554B45), id: 1) // "CUKE"
+        let registered = RegisterEventHotKey(UInt32(kVK_Escape), 0, id,
+                                             GetApplicationEventTarget(), 0, &hotKey)
+        if registered != noErr {
+            stop()
             return false
         }
-        lock.lock()
-        tapPort = tap
-        lock.unlock()
-        let thread = Thread { [weak self] in
-            guard let self else { return }
-            let loop = CFRunLoopGetCurrent()
-            self.lock.lock()
-            self.runLoop = loop
-            self.lock.unlock()
-            CFRunLoopAddSource(loop, source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            self.ready.signal()
-            CFRunLoopRun()
-        }
-        thread.name = "cuekeeper.escape.tap"
-        thread.start()
-        _ = ready.wait(timeout: .now() + 1)
-        return CGEvent.tapIsEnabled(tap: tap)
+        return true
     }
 
     private func fire() {
         DispatchQueue.main.async { [onEscape] in onEscape() }
     }
 
-    private func reenable() {
-        lock.lock()
-        let tap = tapPort
-        lock.unlock()
-        if let tap, !CGEvent.tapIsEnabled(tap: tap) {
-            CGEvent.tapEnable(tap: tap, enable: true)
+    func stop() {
+        if let hotKey {
+            UnregisterEventHotKey(hotKey)
+            self.hotKey = nil
+        }
+        if let handler {
+            RemoveEventHandler(handler)
+            self.handler = nil
         }
     }
-
-    func stop() {
-        lock.lock()
-        let tap = tapPort
-        let loop = runLoop
-        tapPort = nil
-        runLoop = nil
-        lock.unlock()
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let loop { CFRunLoopStop(loop) }
-        if let tap { CFMachPortInvalidate(tap) }
-    }
 }
+
 
 @main
 struct RecorderCommand {
@@ -1986,16 +1953,16 @@ struct RecorderCommand {
         }
         CGEvent.tapEnable(tap: tap, enable: false)
         tapBridge.start(tap: tap, source: source)
-        let escapeTap = EscapeTap {
-            MainActor.assumeIsolated { capture.stop() }
-        }
-        capture.noteEscapeTap(available: escapeTap.start())
         let application = NSApplication.shared
         guard application.setActivationPolicy(.accessory) else {
             capture.emit(["kind": "error", "code": "CAPTURE_APPKIT_SETUP", "detail": "Could not set accessory activation policy"])
             CFMachPortInvalidate(tap)
             exit(2)
         }
+        let escapeTap = EscapeHotKey {
+            MainActor.assumeIsolated { capture.stop() }
+        }
+        capture.noteEscapeTap(available: escapeTap.start())
         NSWindow.allowsAutomaticWindowTabbing = false
         let workspace = NSWorkspace.shared.notificationCenter
         let screens = NotificationCenter.default

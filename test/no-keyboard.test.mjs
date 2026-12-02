@@ -6,34 +6,28 @@ const recorder = readFileSync(new URL('../native/recorder.swift', import.meta.ur
 const guide = readFileSync(new URL('../workbench/guide.js', import.meta.url), 'utf8');
 const doctor = readFileSync(new URL('../src/doctor.ts', import.meta.url), 'utf8');
 
-test('the capture helper stores no keyboard content; Escape is the only key it handles', () => {
-  // The pointer/wheel tap must not name keyboard types. Escape gets its own
-  // dedicated tap so recording and replay can be stopped; every other key is
-  // returned untouched and never reaches the capture stream.
-  const escapeStart = recorder.indexOf('final class EscapeTap');
-  assert.ok(escapeStart > 0, 'the Escape tap is the one keyboard consumer');
-  const escapeEnd = recorder.indexOf('@main', escapeStart);
-  const pointerCode = recorder.slice(0, escapeStart) + recorder.slice(escapeEnd);
-  assert.doesNotMatch(pointerCode, /\.keyDown\b|\.keyUp\b/,
-    'the pointer tap must not subscribe to keyboard events');
+test('the capture helper stores no keyboard content; Escape is a global hot key', () => {
+  // No key event tap and no key event type: Carbon delivers only the registered
+  // Escape chord, so other keystrokes never enter the helper process.
+  assert.doesNotMatch(recorder, /\.keyDown\b|\.keyUp\b|keyboardEventKeycode/,
+    'the helper must not subscribe to keyboard events');
+  assert.doesNotMatch(recorder, /headInsertEventTap/,
+    'no active keyboard filter is installed');
   assert.doesNotMatch(recorder, /CGPreflightListenEventAccess|CGRequestListenEventAccess/,
     'recorder must not probe or request Input Monitoring');
-  assert.match(recorder.slice(escapeStart, escapeEnd), /keyboardEventKeycode\) == 53/,
-    'the Escape tap acts on key code 53 only');
-  assert.doesNotMatch(recorder, /\.keyUp\b/,
-    'key-up events are never observed');
-  assert.match(recorder, /options: \.defaultTap/,
-    'active taps need only Accessibility');
-  assert.doesNotMatch(recorder, /options: \.listenOnly/,
-    'a listen-only tap would ask macOS for Input Monitoring');
-  assert.match(recorder, /"keyboardCaptured": false/,
-    'the ready message states that keyboard content is not captured');
-  assert.match(recorder, /EscapeTap\(onEscape: cancel\)/,
+  assert.match(recorder, /RegisterEventHotKey\(UInt32\(kVK_Escape\)/,
+    'only Escape is registered as a global hot key');
+  assert.match(recorder, /EscapeHotKey\(onEscape: cancel\)/,
     'replay cancels on Escape');
   assert.match(recorder, /MainActor\.assumeIsolated \{ capture\.stop\(\) \}/,
     'recording stops on Escape');
+  assert.match(recorder, /"keyboardCaptured": false/,
+    'the ready message states that keyboard content is not captured');
+  assert.match(recorder, /options: \.defaultTap/,
+    'the pointer tap is active so Accessibility is enough');
+  assert.doesNotMatch(recorder, /options: \.listenOnly/,
+    'a listen-only tap would ask macOS for Input Monitoring');
 });
-
 test('keyboard text is not part of a new recording or its sidecar', () => {
   // The real path enables paste placeholders and drops any legacy text/key
   // event before it can become a step.
