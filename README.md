@@ -52,7 +52,7 @@ npm run quickstart
 - 辅助功能权限（读取窗口、点击、聚焦和粘贴需要）；
 - 内置 Swift 桌面驱动（随 `cuekeeper-capture --driver` 打包，无需另外安装）。
 
-CueKeeper 不再监听键盘，因此**不需要输入监控权限**。授权后重新执行 `npm run quickstart` 即可。
+CueKeeper 不采集键盘内容，只把 **Esc** 作为停止录制/回放的快捷键（其他按键不记录），因此**不需要输入监控权限**。授权后重新执行 `npm run quickstart` 即可。
 
 ### 第一次录制与回放
 
@@ -147,7 +147,7 @@ node dist/cli.js record --app com.apple.TextEdit --window "无标题" --out out/
 # 只给 --app 时录该 App 的前台窗口；指定安装副本时加 --app-path "/Applications/TextEdit.app"
 ```
 
-录制与实时回放共用屏幕边缘的状态光晕：录制为红色，回放为蓝色，从屏幕四边向内渐隐，静态不闪烁。回放浮层带有可点击的结束按钮，不监听键盘。批量运行只显示一个浮层，从批次开始持续到结束，计时覆盖整批；点击浮层的结束按钮停止整批。批次里的单条回放仍带 `--no-indicator`，避免每换一条就闪一次。
+录制与实时回放共用屏幕边缘的状态光晕：录制为红色，回放为蓝色，从屏幕四边向内渐隐，静态不闪烁。回放浮层带有可点击的结束按钮，也可以按 **Esc** 结束。批量运行只显示一个浮层，从批次开始持续到结束，计时覆盖整批；点击浮层的结束按钮或按 Esc 停止整批。批次里的单条回放仍带 `--no-indicator`，避免每换一条就闪一次。
 
 `--seconds` 默认 25（范围 1–90）。倒计时结束时没有前台窗口报 `WINDOW_NOT_FOUND`，无法确认窗口所属应用的 bundle ID 报 `APP_NOT_FOUND`。当前仍是单窗口录制：切到其他 App 后，那些窗口的输入会被跳过；跨 App 全局录制见 HAOC-108。
 
@@ -330,7 +330,7 @@ flow 里写作 `{{url}}`。变量名以字母开头，只含字母、数字与�
 | `--version` | 打印版本，发布包还带构建提交 |
 | `flow validate <flow.json\|test.json>` | 检查 v1 结构、ID、行为引用和参数绑定；v2 则校验每步 scope、windowKey 绑定、appPaths/inputs/intent 引用，含缺口时拒绝 |
 | `record [--app <bundle-id>] [--window <精确标题>] [--out <flow.json>] [--app-path <路径>] [--countdown 3]` | 默认倒计时后录制当前前台窗口，流程写入 `~/.cuekeeper/recordings`；显式参数优先。显示计时 HUD，支持 `--no-indicator`、`--sound`。单窗口录制只采集指针动作；需要文本参数时用 `record --global` |
-| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--physical-only] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；不监听键盘；点击可编辑控件时生成一个 `paste` 占位步骤和输入参数，录制后在工作台填写文字；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；`--physical-only` 忽略其他自动化进程发送的合成键鼠事件，工作台录制默认开启；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭） |
+| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--physical-only] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；不采集键盘内容，Esc 停止；点击真正可编辑的控件时生成一个 `paste` 占位步骤和输入参数，录制后在工作台填写文字；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；`--physical-only` 忽略其他自动化进程发送的合成键鼠事件，工作台录制默认开启；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭） |
 | `pick --app <bundle-id> --window <精确标题> [--app-path <路径>] [--select <ref>] [--snapshot <snapshot.json>]` | 只读快照，按可交互元素优先列出候选，或输出可写入 flow 的定位器 |
 | `run <flow.json> --dry-run` | 用当前窗口解析定位器；纯 Shell 流程无需快照 |
 | `run <flow-v2.json> --dry-run [--report <report-v2.json>]` | 输出 v2 结构计划：按步骤 scope 标记 `resolved`，坐标点击标 `blocked`/`UNSAFE_POINT` 并让整体为 `blocked`（退出码非 0）；不启动、聚焦或输入 |

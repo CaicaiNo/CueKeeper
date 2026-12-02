@@ -79,6 +79,7 @@ final class Capture {
     private var tapGuard = TapGuard()
     private let writer = LineWriter()
     private var systemDialogVisible = false
+    private var escapeTapAvailable = true
     private var automationDropped = 0
     private var systemDialogDropped = 0
 
@@ -197,6 +198,12 @@ final class Capture {
 
     private func axString(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> String? {
         axAttribute(element, name, cap: cap) as? String
+    }
+
+    private func axBool(_ element: AXUIElement, _ name: String, cap: Float? = nil) -> Bool? {
+        guard let value = axAttribute(element, name, cap: cap),
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return CFBooleanGetValue((value as! CFBoolean))
     }
 
     private func axElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
@@ -485,6 +492,7 @@ final class Capture {
         var name: String?
         var windowTitle = isFocused ? (focusTitle ?? stackTitle) : stackTitle
         var pressable = false
+        var hitEditable: Bool?
         var menuAction = false
         var pointerHit: PointerIdentity?
         // A menu is its own Quartz window with no relation to the window the
@@ -554,6 +562,7 @@ final class Capture {
                         windowTitle = axString(axWindow, kAXTitleAttribute as String) ?? windowTitle
                     }
                     pressable = axActions(hit).contains(kAXPressAction as String)
+                    hitEditable = axBool(hit, "AXEditable")
                 }
             }
         }
@@ -565,6 +574,7 @@ final class Capture {
         if let windowTitle { owner["windowTitle"] = windowTitle }
         if let role { owner["role"] = role }
         if let name { owner["name"] = name }
+        if let hitEditable { owner["editable"] = hitEditable }
         if isSecurityAgent(stackApp) { owner["securityAgent"] = true }
 
         var secureEvidence: [String] = []
@@ -861,7 +871,10 @@ final class Capture {
                                        subrole: subroleRead.value, subroleFailed: subroleRead.failed)
         guard verdict.classified, let role = roleRead.value else { return .unread }
         var evidence: [String: Any] = ["role": role]
-        evidence["editable"] = Self.editableRoles.contains(role)
+        // Finder's filename cell is an AXTextField that is not editable until
+        // a rename begins. AXEditable is the control's own answer; a role table
+        // alone turns selecting a file into a text-input placeholder.
+        evidence["editable"] = axBool(element, "AXEditable") ?? false
         if verdict.secure {
             // A protected control keeps its role but never a label.
             evidence["secure"] = true
@@ -929,6 +942,10 @@ final class Capture {
                                         context: nil, subtype: 0, data1: 0, data2: 0) {
             application.postEvent(wake, atStart: true)
         }
+    }
+
+    func noteEscapeTap(available: Bool) {
+        escapeTapAvailable = available
     }
 
     func prepare(tap: CFMachPort, seconds: TimeInterval) {
@@ -1028,6 +1045,10 @@ final class Capture {
                                     "keyboardCaptured": false, "global": global, "readyAt": readyAt]
         ready["identity"] = identity
         emit(ready)
+        if !escapeTapAvailable {
+            warn("ESCAPE_KEY_UNAVAILABLE",
+                 detail: "Escape could not be registered; use the HUD stop button")
+        }
         refreshSystemDialog()
         refreshFocus()
         return true
@@ -1638,16 +1659,21 @@ private enum ReplayIndicatorMode {
         _ = application.setActivationPolicy(.accessory)
         application.finishLaunching()
         let indicator = RecordingIndicator(mode: .replay)
-        // The replay HUD exposes the one control that matters: a clickable end
-        // button. The helper listens to no keyboard.
-        indicator.onStop = {
+        let cancel = {
             FileHandle.standardOutput.write(Data("{\"event\":\"cancel\"}\n".utf8))
             exit(0)
         }
+        // The replay HUD exposes a clickable end button; Escape is the only
+        // keyboard key the helper observes.
+        indicator.onStop = cancel
         if let detail = indicator.show() {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
         indicator.update(elapsed: 0, paused: false, starting: false)
+        let escapeTap = EscapeTap(onEscape: cancel)
+        if !escapeTap.start() {
+            FileHandle.standardError.write(Data("replay indicator: Escape could not be registered\n".utf8))
+        }
         FileHandle.standardOutput.write(Data("{\"event\":\"ready\"}\n".utf8))
         signal(SIGTERM) { _ in exit(0) }
         signal(SIGINT) { _ in exit(0) }
@@ -1661,6 +1687,7 @@ private enum ReplayIndicatorMode {
         }
         timer.resume()
         application.run()
+        escapeTap.stop()
     }
 
 }
@@ -1721,6 +1748,90 @@ final class EventTapBridge: @unchecked Sendable {
     }
 }
 
+/// The one keyboard key this product observes: Escape stops recording or
+/// replay. It is an active tap, so it uses the Accessibility grant the pointer
+/// tap already needs and never requires Input Monitoring. Other key events pass
+/// through untouched and are never copied into the capture stream.
+final class EscapeTap: @unchecked Sendable {
+    private let onEscape: () -> Void
+    private let lock = NSLock()
+    private var tapPort: CFMachPort?
+    private var runLoop: CFRunLoop?
+    private let ready = DispatchSemaphore(value: 0)
+
+    init(onEscape: @escaping () -> Void) {
+        self.onEscape = onEscape
+    }
+
+    func start() -> Bool {
+        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: mask, callback: { _, type, event, context in
+                guard let context else { return Unmanaged.passUnretained(event) }
+                let escape = Unmanaged<EscapeTap>.fromOpaque(context).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    escape.reenable()
+                    return Unmanaged.passUnretained(event)
+                }
+                guard type == .keyDown,
+                      event.getIntegerValueField(.keyboardEventKeycode) == 53 else {
+                    return Unmanaged.passUnretained(event)
+                }
+                // Consume Escape so the foreground app does not also act on it;
+                // every other key is returned unchanged.
+                escape.fire()
+                return nil
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            return false
+        }
+        lock.lock()
+        tapPort = tap
+        lock.unlock()
+        let thread = Thread { [weak self] in
+            guard let self else { return }
+            let loop = CFRunLoopGetCurrent()
+            self.lock.lock()
+            self.runLoop = loop
+            self.lock.unlock()
+            CFRunLoopAddSource(loop, source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            self.ready.signal()
+            CFRunLoopRun()
+        }
+        thread.name = "cuekeeper.escape.tap"
+        thread.start()
+        _ = ready.wait(timeout: .now() + 1)
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    private func fire() {
+        DispatchQueue.main.async { [onEscape] in onEscape() }
+    }
+
+    private func reenable() {
+        lock.lock()
+        let tap = tapPort
+        lock.unlock()
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        let tap = tapPort
+        let loop = runLoop
+        tapPort = nil
+        runLoop = nil
+        lock.unlock()
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let loop { CFRunLoopStop(loop) }
+        if let tap { CFMachPortInvalidate(tap) }
+    }
+}
+
 @main
 struct RecorderCommand {
     @MainActor
@@ -1738,13 +1849,14 @@ struct RecorderCommand {
             print("{\"version\":\"\(driverVersion)\",\"protocol\":\(protocolVersion)}")
             exit(0)
         }
-        // Ask macOS for both grants from inside the bundled recorder. The
+        // Ask macOS for Accessibility from inside the bundled recorder. The
         // app triggers this so the operator never has to find the helper in
         // Finder; the TCC prompt names the process that actually needs it.
+        // Escape and the pointer tap both use this one grant.
         if args.count == 2, args[1] == "--request-permissions" {
             let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             let accessibility = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
-            // Keyboard capture is off; only Accessibility is requested.
+            // Keyboard content is not captured; only Accessibility is requested.
             print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false}")
             exit(0)
         }
@@ -1874,6 +1986,10 @@ struct RecorderCommand {
         }
         CGEvent.tapEnable(tap: tap, enable: false)
         tapBridge.start(tap: tap, source: source)
+        let escapeTap = EscapeTap {
+            MainActor.assumeIsolated { capture.stop() }
+        }
+        capture.noteEscapeTap(available: escapeTap.start())
         let application = NSApplication.shared
         guard application.setActivationPolicy(.accessory) else {
             capture.emit(["kind": "error", "code": "CAPTURE_APPKIT_SETUP", "detail": "Could not set accessory activation policy"])
@@ -1902,6 +2018,7 @@ struct RecorderCommand {
         tick.invalidate()
         workspace.removeObserver(focusObserver)
         screens.removeObserver(screenObserver)
+        escapeTap.stop()
         tapBridge.stop()
         CGEvent.tapEnable(tap: tap, enable: false)
         CFMachPortInvalidate(tap)

@@ -51,7 +51,7 @@
       "owner": {
         "app": "com.apple.finder", "pid": 100, "processInstance": 1700000000000,
         "windowNumber": 11, "windowTitle": "Downloads", "role": "AXTextField",
-        "name": "Search", "pressable": true
+        "name": "Search", "pressable": true, "editable": true
       }
     },
     {

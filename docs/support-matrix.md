@@ -62,15 +62,15 @@
 
 ## 键盘与文本
 
-**新录制不监听键盘。** 全局 v2 录制点击可编辑控件时只生成 `paste` 占位步骤和输入参数，文字由操作者在工作台或 `--inputs` 提供。下表保留旧 flow 的回放能力，以及兼容路径的行为说明；新 helper 不再产生 `type` / `key` 步骤，也不读取剪贴板或输入法。
+**新录制不采集键盘内容，只监听 Esc 作为停止键。** 全局 v2 录制点击真正可编辑的控件（AX `editable` 为 true）时只生成 `paste` 占位步骤和输入参数；Finder 文件名单元格等角色是 `AXTextField` 但不可编辑的控件不会生成文本步骤。文字由操作者在工作台或 `--inputs` 提供。下表保留旧 flow 的回放能力，以及兼容路径的行为说明；新 helper 不再产生 `type` / `key` 步骤，也不读取剪贴板或输入法。
 
 | 操作 | 录制 | 回放 | 离线测试 | 真机状态 | 错误码 |
 | --- | --- | --- | --- | --- | --- |
 | ASCII 文本输入 | **新录制不采集。** 点击可编辑控件生成 `paste` 占位 + 输入参数；旧 flow 的 `type` 仍可回放 | 支持旧 `type`。驱动 `type <ref> --stdin`，文本不进 argv；headed 回放带 `--headed`，无头回放不带 | `test/record-v2.test.mjs`（可编辑点击占位、键盘事件忽略）、`test/run-v2.test.mjs`（旧 `type` 回放）、`test/safari-text.test.mjs`（旧路径兼容） | 新路径离线通过；真实粘贴待验收 | `INPUT_MISSING`（新 `paste` 占位未填值）、`UNSAFE_TARGET`（回放：安全控件或无 ref） |
-| Chrome / Chromium 页面文本输入 | **新录制不采集。** 点击页面可编辑控件生成 `paste` 占位；旧 flow 的 `type` 仍可回放 | 新路径先 `focus <ref>` 再 `press meta+v`；旧 `type` 走 headed 注入 | `test/record-v2.test.mjs`、`test/run-v2.test.mjs`、`test/type-headed.test.mjs`（旧路径） | 新粘贴路径待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`、`ACTION_FAILED`（旧 `type`） |
-| 快捷键 / 特殊键 | **新录制不采集。** helper 不监听键盘；旧 flow 的 `key` 仍可回放 | 支持旧 `key`。驱动 `press <combo> --window-id` | `test/cuekeeper.test.mjs`（旧路径）、`test/no-keyboard.test.mjs`（新 helper 无键盘 tap） | 新 helper 离线/构建通过 | `KEYBOARD_CAPTURE_UNCONFIRMED`（helper 未声明忽略键盘）、`TARGET_NOT_READY`（旧 `key` 回放） |
+| Chrome / Chromium 页面文本输入 | **新录制不采集。** 点击页面 AX `editable` 控件生成 `paste` 占位；旧 flow 的 `type` 仍可回放 | 新路径先 `focus <ref>` 再 `press meta+v`；旧 `type` 走 headed 注入 | `test/record-v2.test.mjs`、`test/run-v2.test.mjs`、`test/type-headed.test.mjs`（旧路径） | 新粘贴路径待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`、`ACTION_FAILED`（旧 `type`） |
+| 快捷键 / 特殊键 | **新录制只保留 Esc。** Esc 停止录制/回放并被 helper 消费；其他按键不采集。旧 flow 的 `key` 仍可回放 | 支持旧 `key`。驱动 `press <combo> --window-id` | `test/cuekeeper.test.mjs`（旧路径）、`test/no-keyboard.test.mjs`（只处理 Esc、不采集内容） | 新 helper 离线/构建通过 | `KEYBOARD_CAPTURE_UNCONFIRMED`（helper 未声明忽略键盘）、`TARGET_NOT_READY`（旧 `key` 回放） |
 | 复制 Cmd+C | **新录制不采集。** 旧 flow 可回放 `key: meta+c` | 支持旧 `key`。驱动 `press meta+c` | `test/cuekeeper.test.mjs`（旧路径）、`test/input-ii.test.mjs`（旧粘贴固化） | 旧路径待真机验收 | 无新增 |
-| 粘贴（可编辑控件） | **主路径。** 点击可编辑控件自动生成 `paste` 占位和输入参数（`text_1`…）；不读取键盘或剪贴板 | 先 `focus <ref>`，再 `clipboard-set --stdin` 写入本次输入，最后 `press meta+v --window-id`；文本不进 argv | `test/record-v2.test.mjs`（占位、忽略键盘、无 sidecar）、`test/run-v2.test.mjs`（focus → clipboard → Cmd+V）、`test/input-ii.test.mjs`（旧剪贴板路径） | 待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`（安全或非可编辑） |
+| 粘贴（可编辑控件） | **主路径。** 点击 AX `editable` 为 true 的控件才自动生成 `paste` 占位和输入参数（`text_1`…）；不读取键盘或剪贴板 | 先 `focus <ref>`，再 `clipboard-set --stdin` 写入本次输入，最后 `press meta+v --window-id`；文本不进 argv | `test/record-v2.test.mjs`（占位、忽略键盘、无 sidecar）、`test/run-v2.test.mjs`（focus → clipboard → Cmd+V）、`test/input-ii.test.mjs`（旧剪贴板路径） | 待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET`（安全或非可编辑） |
 | 中文 / 非 ASCII（IME 提交文本） | **新录制不采集。** 点击可编辑控件生成 `paste` 占位；文本经剪贴板写入 | 新路径支持任意 Unicode 文本；旧 `type` 仍可用 `type --stdin` | `test/record-v2.test.mjs`、`test/run-v2.test.mjs`、`test/input-ii.test.mjs`（旧路径） | 待真机验收 | `INPUT_MISSING`、`UNSAFE_TARGET` |
 
 ### 浏览器文本输入的已知限制
@@ -104,7 +104,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | 中键 / 其它鼠标键 | 跳过，报 `UNSUPPORTED_CLICK` / `UNSUPPORTED_EVENT` 警告 | `button` 只接受 `left` / `right`，其它值 schema 拒绝 | 后续单 |
 | 四击及以上 | 按三击记录，报 `MULTI_CLICK_TRUNCATED` 警告 | `count` 上限为 3，更大的值 schema 拒绝 | 本单边界 |
 | 非文本剪贴板（图片 / 文件 URL / 富文本） | 开启 `--clipboard` 也只读取纯文本；其它类型保留 Cmd+V 快捷键并报 `CLIPBOARD_UNSUPPORTED_TYPE` | `paste` 只承载文本；回放读当时系统剪贴板 | HAOC-94 边界 / 后续单 |
-| IME 候选框、marked text 逐帧过程与逐键物理输入 | 新录制不监听键盘；点击可编辑控件只生成 `paste` 占位 | 文本经剪贴板整体粘贴，不重放组合过程；旧 `type` 只做文本插入 | HAOC-87 |
+| IME 候选框、marked text 逐帧过程与逐键物理输入 | 新录制不采集键盘内容；点击真正可编辑控件只生成 `paste` 占位 | 文本经剪贴板整体粘贴，不重放组合过程；旧 `type` 只做文本插入 | HAOC-87 |
 | 滚轮惯性 / 动量复刻 | 只合并并记录实际 delta | 按记录值重放，不复刻惯性 | HAOC-87 |
 | 多显示器 / 缩放 / 负坐标落点 | 记录当前屏幕逻辑点 | 只保证同一显示布局；布局变化可能失败 | HAOC-76/87 |
 | 游戏 / 远程桌面场景 | — | 不承诺 | 不在范围 |
@@ -183,6 +183,7 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | `CAPTURE_STARTUP` | 录制开头（第一个可重放步骤之前）没有窗口证据的事件——500 ms 内无窗口的事件，以及任何时刻开头的 `CAPTURE_SCOPE_UNVERIFIED` 缺口——被当作启动噪音丢弃 | 是（录制警告） |
 | `SNAPSHOT_UNAVAILABLE` | 指针手势的兜底读树失败，该手势记缺口。只有「预算用尽」（驱动 `complete:false`）且是只读手势（悬停 / 文本兜底）才会重试一次，两次合计受 4 s 截止时间约束；`truncated` / `identity_unproven` 不重试，第二次读失败时保留第一次失败应有的缺口 | 是（录制警告 + 缺口） |
 | `SNAPSHOT_SLOW_READ` | 第一次读用尽驱动观测预算（`complete:false`，窗口在改标题/加载目录/重绘），重试读到完整树且仍覆盖该手势的点位；步骤保留，不产生缺口 | 是（录制警告） |
+| `ESCAPE_KEY_UNAVAILABLE` | Esc 停止键的 tap 未能注册；录制/回放继续，可用 HUD 按钮停止 | 是（录制警告） |
 | `TAP_SLOW_CALLBACK` | 主线程处理一条事件耗时 ≥250 ms。系统 tap 回调本身已移到独立线程并立即返回；指针类 AX 工作受 120 ms 总预算约束，单次读取上限 0.1 s；只是诊断，不产生缺口 | 是（录制警告，前 3 次） |
 | `KEYBOARD_IGNORED` | 旧 helper 仍送来键盘事件；新录制忽略其内容和步骤，可编辑点击生成的占位步骤负责文本 | 是（录制警告，一次） |
 | `TAP_INTERRUPTED` | 系统禁用了 tap（回调过慢或用户态禁用）：立刻重新启用，间隔内输入无法证明未丢，因此保留 `STALE_CAPTURE` 缺口；detail 带原因、上一次回调耗时与在处理什么 | 是（录制警告 + 缺口） |

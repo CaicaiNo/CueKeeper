@@ -1516,8 +1516,12 @@ export class GlobalRecording {
     // The step limit drops a click without throwing; reporting success here
     // would let the caller believe the press survived.
     if (this.steps.length === before) return false;
+    // Finder's filename cell is an AXTextField too, but AXEditable is false.
+    // Only a click whose own element says it accepts text becomes a paste
+    // placeholder; a role alone would invent text steps on ordinary files.
     if (this.pasteOnEditableClick && button === 'left' &&
-        target.kind === 'element' && editableRole(target.role)) {
+        target.kind === 'element' && editableRole(target.role) &&
+        (event.owner?.editable === true || event.focus?.editable === true)) {
       // Keyboard capture is off. This click focuses an editable control; let
       // the operator supply the text and replay it as one clipboard paste.
       const input = this.nextInputName();
@@ -4031,8 +4035,8 @@ export async function recordGlobal(
         options.onReady?.(readyAt);
         await startWatcher();
         process.stderr.write(
-          `Recording globally for up to ${options.seconds} seconds. Keyboard input is not read; ` +
-          'clicking a text field adds an input parameter. Stop from the workbench or the indicator.\n');
+          `Recording globally for up to ${options.seconds} seconds. Keyboard content is not read; ` +
+          'clicking a text field adds an input parameter. Press Escape or use the HUD to stop.\n');
         continue;
       }
       if (!ready) throw new Fault('CAPTURE_PROTOCOL', 'Input arrived before the helper was ready');

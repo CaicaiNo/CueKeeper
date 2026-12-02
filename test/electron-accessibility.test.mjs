@@ -56,6 +56,7 @@ const finderClick = {
   owner: {
     app: 'com.apple.finder', pid: 100, processInstance: 1_700_000_000_000,
     windowNumber: 11, windowTitle: 'Downloads', role: 'AXTextField', pressable: true,
+    editable: true,
   },
 };
 

@@ -383,12 +383,23 @@ private final class IndicatorControlPanel: NSPanel {
             pauseButton = pause
         }
         let stop = makeButton(symbol: "stop.fill", tint: accent,
-                              tooltip: mode == .replay ? "结束回放" : "停止录制",
+                              tooltip: mode == .replay ? "结束回放（Esc）" : "停止录制（Esc）",
                               action: #selector(stopPressed))
         let stopX: CGFloat = mode == .recording ? 30 : 0
         stop.frame = NSRect(x: stopX, y: buttonY, width: 24, height: 24)
         view.addSubview(stop)
+        view.addSubview(shortcutLabel("esc", x: stopX, width: 24))
         stopButton = stop
+    }
+
+    private func shortcutLabel(_ text: String, x: CGFloat, width: CGFloat) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
+        label.textColor = NSColor.white.withAlphaComponent(0.62)
+        label.alignment = .center
+        label.lineBreakMode = .byClipping
+        label.frame = NSRect(x: x, y: 0, width: width, height: 9)
+        return label
     }
 
     private func makeButton(symbol: String, tint: NSColor, tooltip: String,

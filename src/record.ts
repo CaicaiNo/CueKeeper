@@ -667,8 +667,8 @@ export async function record(
         ready = true;
         clearTimeout(startupTimeout);
         sessionTimeout = setTimeout(() => child.kill('SIGKILL'), (seconds + 5) * 1000);
-        process.stderr.write(`Recording for up to ${seconds} seconds. Keyboard input is not read; ` +
-          'this legacy window capture records pointer actions only. Stop from the indicator.\n');
+        process.stderr.write(`Recording for up to ${seconds} seconds. Keyboard content is not read; ` +
+          'this legacy window capture records pointer actions only. Press Escape or use the HUD to stop.\n');
         continue;
       }
       if (!ready) throw new Fault('CAPTURE_PROTOCOL', 'Input arrived before the helper was ready');

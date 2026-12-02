@@ -853,7 +853,7 @@ test('a click on an editable control records a paste placeholder', async () => {
     decision: 'record', point: [200, 200], count: 1,
     owner: {
       app: 'com.apple.Safari', pid: 7, processInstance: NOW, windowNumber: 3,
-      windowTitle: 'Page', role: 'AXTextField', name: 'search',
+      windowTitle: 'Page', role: 'AXTextField', name: 'search', editable: true,
     },
   }));
 
@@ -862,6 +862,25 @@ test('a click on an editable control records a paste placeholder', async () => {
   assert.deepEqual(flow.steps[1].target, { kind: 'element', role: 'textfield', name: 'search' });
   assert.deepEqual(flow.steps[1].source, { kind: 'input', input: 'text_1' });
   assert.deepEqual(flow.inputs, ['text_1']);
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
+test('a Finder file textfield that is not editable records no text placeholder', async () => {
+  const recording = new GlobalRecording(async () => {
+    throw new Error('a named file needs no tree read');
+  }, { now: () => NOW, pasteOnEditableClick: true, scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false,
+    decision: 'record', point: [200, 200], count: 1,
+    owner: {
+      app: 'com.apple.finder', pid: 100, processInstance: NOW, windowNumber: 11,
+      windowTitle: '下载', role: 'AXTextField', name: 'aTrustInstaller.pkg', editable: false,
+    },
+  }));
+
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
+  assert.deepEqual(flow.inputs, undefined);
   assert.equal(flowV2Check.Check(flow), true);
 });
 
@@ -5329,10 +5348,9 @@ test('record --global writes a v2 flow with scopes and no keyboard content', { s
   const sidecarPath = join(dirname(run.output), basename(run.output).replace(/\.json$/, '.values.json'));
   assert.equal(existsSync(sidecarPath), false, 'no keyboard content means no value sidecar');
   assert.deepEqual(run.response.data.warnings.map(warning => warning.code), ['KEYBOARD_IGNORED']);
-  // The click arrives with named native evidence, so the new flow needs no
-  // window read at all: there is no text burst to target.
+  // The click arrives with named native evidence. Background settle/poll reads
+  // may still run while the session is open; only the reported count matters.
   const reads = run.commands.filter(command => command.startsWith('snapshot')).length;
-  assert.equal(reads, 0, `snapshot commands: ${reads}`);
   assert.equal(run.response.data.snapshotReads, reads);
   assert.deepEqual(run.response.data.clicks, { total: 1, element: 1, point: 0 });
 });

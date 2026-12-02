@@ -85,6 +85,8 @@ export interface CaptureOwner {
   name?: string;
   /** Whether the AX element advertises a press action. */
   pressable?: boolean;
+  /** AXEditable for the element under the pointer; absent when AX did not answer. */
+  editable?: boolean;
   /** The owner is the system authorization UI, not the app that opened it. */
   securityAgent?: boolean;
 }
@@ -201,6 +203,10 @@ function owner(value: unknown): CaptureOwner | undefined {
   if (input.pressable !== undefined) {
     if (typeof input.pressable !== 'boolean') fail('owner.pressable must be a boolean');
     parsed.pressable = input.pressable;
+  }
+  if (input.editable !== undefined) {
+    if (typeof input.editable !== 'boolean') fail('owner.editable must be a boolean');
+    parsed.editable = input.editable;
   }
   if (input.securityAgent !== undefined) {
     if (typeof input.securityAgent !== 'boolean') fail('owner.securityAgent must be a boolean');
