@@ -277,6 +277,18 @@ test('delete and move change order; the diff names steps and fields', async t =>
   assert.deepEqual(diffFlowV2(before, after).flowFields, ['inputs', 'name']);
 });
 
+test('deleting the last step of an app drops its unused pinned path', async t => {
+  const { editor } = await fixture(t);
+  for (const id of ['launch-browser', 'wait-browser', 'type-address', 'copy-address', 'paste-address']) {
+    editor.deleteStep(id);
+  }
+  assert.equal(editor.flow.appPaths['com.apple.Safari'], undefined,
+    'the deleted app no longer has a pinned path');
+  assert.equal(editor.flow.appPaths['com.apple.TextEdit'], '/System/Applications/TextEdit.app');
+  assert.equal(editor.validate().ok, true,
+    'the remaining flow is semantically valid without the unused path');
+});
+
 test('saveRevision writes a new sibling file and leaves the recording byte-identical', async t => {
   const { root, path, editor } = await fixture(t);
   const rawBefore = await readFile(path);

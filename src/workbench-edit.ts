@@ -22,6 +22,33 @@ export interface EditErrorDetail {
   field?: string;
 }
 
+/** Apps the semantic validator accepts for `appPaths` on this flow. */
+function referencedApps(flow: FlowV2): Set<string> {
+  const apps = new Set<string>();
+  const add = (scope: Scope | undefined) => {
+    if (!scope) return;
+    if (scope.kind === 'window' || scope.kind === 'app') apps.add(scope.app);
+    else if (scope.kind === 'surface' &&
+        (scope.surface === 'app_menu_bar' || scope.surface === 'app_context_menu')) apps.add(scope.app);
+  };
+  for (const step of flow.steps) {
+    if (step.kind === 'gap') continue;
+    add(step.scope);
+    add((step as { focusAfter?: Scope }).focusAfter);
+  }
+  return apps;
+}
+
+/** Drop pinned paths whose app no longer appears in a step. */
+function pruneAppPaths(flow: FlowV2): void {
+  if (!flow.appPaths) return;
+  const used = referencedApps(flow);
+  for (const app of Object.keys(flow.appPaths)) {
+    if (!used.has(app)) delete flow.appPaths[app];
+  }
+  if (!Object.keys(flow.appPaths).length) delete flow.appPaths;
+}
+
 export class EditError extends Error {
   readonly code: string;
   readonly stepId?: string;
@@ -821,6 +848,9 @@ export class EditableFlowV2 {
   private commit<T>(edit: (draft: FlowV2) => T): T {
     const draft = clone(this.state);
     const result = edit(draft);
+    // Deleting the last step of an app must not leave its pinned path behind:
+    // the semantic validator rejects appPaths entries no step references.
+    pruneAppPaths(draft);
     checkDraftSchema(draft);
     this.undoStack.push(this.state);
     if (this.undoStack.length > maxUndoDepth) this.undoStack.shift();
