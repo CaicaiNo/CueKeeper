@@ -233,7 +233,9 @@ function cliReport(stdout: string, stderr = ''): unknown {
     } catch {
       // Keep the generic words when the envelope itself is malformed.
     }
-    throw new Error(`${code}: ${message}${suffix}`);
+    // A stop is not a failure and the last stderr line is usually an unrelated
+    // setup warning (screen hovers, permissions). Do not append it to the stop.
+    throw new Error(`${code}: ${message}${code === 'INTERRUPTED' ? '' : suffix}`);
   }
   if (envelope.data === undefined) throw new Error(`The replay process printed an unexpected report${suffix}`);
   return envelope.data;
@@ -1463,7 +1465,10 @@ export async function startWorkbench(options: {
         } catch (error) {
           // The abort also interrupts a preparation step that is still waiting;
           // it ends this request now instead of after the wait.
-          if (guard.signal.aborted) {
+          if (guard.signal.aborted ||
+              (error instanceof Error && /^INTERRUPTED\b/.test(error.message))) {
+            // Escape in the replay overlay stops the CLI itself, not this
+            // request's guard. Both paths mean the operator stopped the run.
             sendStopped();
             return;
           }

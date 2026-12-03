@@ -874,6 +874,37 @@ test('a CLI error envelope is surfaced as its reason, not an unexpected report',
   assert.doesNotMatch(failed.error, /unexpected report/);
 });
 
+test('a CLI interrupt is returned as a stopped run, not a driver error', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cuekeeper-workbench-cli-stop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'run');
+  await mkdir(directory);
+  await writeFile(join(directory, 'flow.json'), JSON.stringify({
+    version: 2, id: 'cli-stop', name: 'CLI stop',
+    steps: [{
+      id: 'activate', kind: 'activate_app',
+      scope: { kind: 'app', app: 'com.example.App' },
+    }],
+  }, null, 2));
+  const stub = join(root, 'stop-cli.mjs');
+  await writeFile(stub, [
+    "process.stderr.write('屏幕坐标悬停 1 条：只移动指针并停留\\n');",
+    'process.stdout.write(JSON.stringify({ ok: false, error: {',
+    "  code: 'INTERRUPTED',",
+    "  message: 'The Swift driver was closed',",
+    '} }) + "\\n");',
+    'process.exitCode = 130;',
+    '',
+  ].join('\n'));
+  const { post } = await server(t, { root, cliPath: stub, allowLive: true });
+  const session = await post('import', { directory });
+  const stopped = await post('run', { session: session.id, mode: 'live', confirm: true });
+  assert.equal(stopped.status, 'failed');
+  assert.equal(stopped.stopped, true);
+  assert.deepEqual(stopped.entries, []);
+  assert.doesNotMatch(JSON.stringify(stopped), /Swift driver|屏幕坐标悬停/);
+});
+
 test('a checkpoint flow waits in the workbench and resumes when the page answers', async t => {
   const { root, directory, stub, argvFile } = await checkpointFixture(t);
   const { post } = await server(t, { root, cliPath: stub, allowLive: true });

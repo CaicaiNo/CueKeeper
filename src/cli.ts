@@ -1247,7 +1247,9 @@ try {
         error instanceof UsageFault ? error.code :
         error instanceof Fault ? error.code :
         error instanceof BatchError ? error.code : 'INPUT_ERROR',
-      message: reason,
+      // Closing the driver during a cancel is an implementation detail; the
+      // operator stopped the run, and that is the useful message.
+      message: signal.aborted ? 'Interrupted' : reason,
     } }));
   } else {
     console.error(reason);
