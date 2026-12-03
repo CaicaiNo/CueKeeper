@@ -203,6 +203,23 @@ test('one installed copy binds by canonical path and keeps the legacy app-scoped
     [app, app, app]);
 });
 
+test('activating an app that is still launching retries LAUNCH_FAILED', async () => {
+  const canonical = '/Applications/TextEdit.app';
+  let attempts = 0;
+  const { identity, opens } = identityFor(pathTarget(canonical), {
+    instances: [{ pid: 501, startedAt: '501.10', bundleId: app, bundlePath: canonical }],
+    windows: [{ number: 42, ownerPid: 501, title }],
+    onOpen() {
+      attempts += 1;
+      if (attempts === 1) throw new Fault('LAUNCH_FAILED', 'miscellaneous error');
+    },
+  });
+  await identity.preflight();
+  await identity.activate(fakeDesktop());
+  assert.equal(attempts, 2, 'the transient launch error was retried');
+  assert.equal(opens.filter(([path]) => path === canonical).length, 2);
+});
+
 test('with A and B running, selecting B reads and asserts only B', async () => {
   const aPath = '/Applications/A.app';
   const bPath = '/Users/sheng/B apps/B.app';

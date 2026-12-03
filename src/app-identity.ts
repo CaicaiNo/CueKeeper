@@ -630,10 +630,30 @@ export class AppIdentitySession {
   }
 
   /** Launches the selected copy by file URL and re-reads PID, marker and URL. */
+  /**
+   * `open -a` can answer LAUNCH_FAILED while LaunchServices is still bringing
+   * the same app up (a package double-click starts Installer just before an
+   * activate_app step). Retry that transient answer instead of failing the
+   * whole replay in under a second.
+   */
+  private async openWithLaunchRetry(path: string, activate: boolean, timeoutMs: number) {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      try {
+        await this.probe.open(path, activate);
+        return;
+      } catch (error) {
+        if (!(error instanceof Fault) || error.code !== 'LAUNCH_FAILED' ||
+            performance.now() >= deadline) throw error;
+        await this.wait(150);
+      }
+    }
+  }
+
   private async launch(activate: boolean, timeoutMs: number) {
     await this.ensurePathBound();
     if (!this.canonicalPath) throw new Fault('IDENTITY_DEPENDENCY', 'App identity preflight did not run', true);
-    await this.probe.open(this.canonicalPath, activate);
+    await this.openWithLaunchRetry(this.canonicalPath, activate, timeoutMs);
     const deadline = performance.now() + timeoutMs;
     for (;;) {
       const instances = await this.probe.instances(this.app);
@@ -742,7 +762,7 @@ export class AppIdentitySession {
       throw this.fault('APP_AMBIGUOUS', 'identity_unproven',
         '无法确认操作仍指向选中的副本，本轮已停止。');
     }
-    await this.probe.open(path, true);
+    await this.openWithLaunchRetry(path, true, 3_000);
     await this.verifyInstance();
     this.checked = true;
   }
