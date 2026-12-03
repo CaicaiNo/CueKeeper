@@ -1690,7 +1690,7 @@ function showV2Result(report) {
     ...(report.appIdentities ?? []).map(identity => muted(
       `${identity.app} · ${identity.status}${identity.code ? ` · ${identity.code}` : ''}` +
       (identity.reason ? ` · ${identity.reason}` : ''))),
-  ], '导出报告', exportReport);
+  ], '导出报告', exportReport, { wide: true });
 }
 
 /** Every v2 detail panel names the flow step it edits, so the id matches the row. */

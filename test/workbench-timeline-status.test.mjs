@@ -157,3 +157,16 @@ test('a timeline status is one icon in a fixed narrow column, never a text badge
   assert.match(css, /\.v2-row \{[^}]*grid-template-columns: 40px 72px minmax\(0, 1fr\) 28px auto;/,
     'the v2 row reserves the same narrow status track');
 });
+
+test('the replay report table wraps long actions instead of squeezing details', async () => {
+  const css = await readFile(new URL('../workbench/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.report-table table \{[^}]*table-layout: fixed;/,
+    'the report table must not let a long action name size the columns');
+  assert.match(css, /\.report-table th:nth-child\(2\) \{ width: 30%; \}/,
+    'the action column has a bounded share');
+  assert.match(css, /\.report-table th, \.report-table td \{[^}]*overflow-wrap: anywhere;/,
+    'long file names wrap inside their cell');
+  const app = await readFile(new URL('../workbench/app.js', import.meta.url), 'utf8');
+  assert.match(app, /'导出报告', exportReport, \{ wide: true \}\)/,
+    'the five-column report opens in the wide dialog');
+});

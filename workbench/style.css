@@ -882,11 +882,21 @@ body.batch-view .record-bar { display: none; }
   }
 }
 
-/* Replay report: a read-only table, sized to the dialog. */
+/* Replay report: a read-only table, sized to the dialog. A recorded file name
+   can be far longer than the action column; auto layout lets it push the detail
+   column to one character per line. Fixed columns wrap the label instead. */
 .report-table { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
-.report-table table { width: 100%; }
-.report-detail { max-width: 380px; word-break: break-word; font-family: var(--mono); font-size: 11.5px; }
-.report-summary { font-weight: 600; }
+.report-table table { width: 100%; table-layout: fixed; }
+.report-table th, .report-table td {
+  padding: 6px 8px; vertical-align: top;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.report-table th:nth-child(1) { width: 46px; }
+.report-table th:nth-child(2) { width: 30%; }
+.report-table th:nth-child(3) { width: 64px; }
+.report-table th:nth-child(4) { width: 72px; white-space: nowrap; }
+.report-detail { word-break: break-word; font-family: var(--mono); font-size: 11.5px; }
+.report-summary { font-weight: 600; overflow-wrap: anywhere; }
 
 /* First-run guide: a compact permission panel with a scrollable body. */
 dialog .modal-box.guide-box {
