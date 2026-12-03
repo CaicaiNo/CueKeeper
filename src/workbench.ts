@@ -1388,7 +1388,10 @@ export async function startWorkbench(options: {
         const sendStopped = () => send(response, 200, {
           version: 2, flowId: flow.id, flowSha256: hashFlowV2(flow),
           startedAt: new Date().toISOString(), mode: 'replay', status: 'failed',
-          stopped: true, entries: [],
+          stopped: true,
+          // A stop after some steps still exports what actually ran. The CLI
+          // streams one entry per finished step before the interrupt envelope.
+          entries: liveEntries,
         });
         /** Reports a stop that arrived while the run was still preparing. */
         const stoppedBeforeStart = () => {

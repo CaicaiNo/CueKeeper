@@ -889,6 +889,10 @@ test('a CLI interrupt is returned as a stopped run, not a driver error', async t
   const stub = join(root, 'stop-cli.mjs');
   await writeFile(stub, [
     "process.stderr.write('屏幕坐标悬停 1 条：只移动指针并停留\\n');",
+    "process.stdout.write(JSON.stringify({ kind: 'step', entry: {",
+    "  id: 'activate', kind: 'activate_app', status: 'passed', atMs: 0, durationMs: 9,",
+    "  scope: { kind: 'app', app: 'com.example.App' },",
+    '} }) + "\\n");',
     'process.stdout.write(JSON.stringify({ ok: false, error: {',
     "  code: 'INTERRUPTED',",
     "  message: 'The Swift driver was closed',",
@@ -901,7 +905,7 @@ test('a CLI interrupt is returned as a stopped run, not a driver error', async t
   const stopped = await post('run', { session: session.id, mode: 'live', confirm: true });
   assert.equal(stopped.status, 'failed');
   assert.equal(stopped.stopped, true);
-  assert.deepEqual(stopped.entries, []);
+  assert.deepEqual(stopped.entries.map(entry => [entry.id, entry.status]), [['activate', 'passed']]);
   assert.doesNotMatch(JSON.stringify(stopped), /Swift driver|屏幕坐标悬停/);
 });
 
