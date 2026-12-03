@@ -366,6 +366,7 @@ test('two apps and three windows replay in order; focus is handed over once per 
       // Launching Safari opens its browser window without taking focus; the
       // declared focusAfter is what brings it forward.
       afterOpen(state, path) {
+        if (path === appPaths[textedit]) return;
         assert.equal(path, appPaths[safari]);
         state.apps.set(safari, [{
           pid: 501, startedAt: '501.1', bundleId: safari, bundlePath: appPaths[safari],
@@ -398,8 +399,11 @@ test('two apps and three windows replay in order; focus is handed over once per 
   assert.deepEqual(entry(report, 'launch-browser').focusAfter, browserScope);
   assert.deepEqual(entry(report, 'switch-notes').focusAfter, notesScope);
 
-  // Launch is idempotent and path-pinned: exactly one open of the selected copy.
-  assert.deepEqual(callsOf(world, 'open'), [['open', appPaths[safari], false]]);
+  // Launch is idempotent and path-pinned; the app switch activates TextEdit.
+  assert.deepEqual(callsOf(world, 'open'), [
+    ['open', appPaths[safari], false],
+    ['open', appPaths[textedit], true],
+  ]);
   // One focus per window transition; steps in the already-focused window pay none.
   assert.deepEqual(callsOf(world, 'focusWindow').map(call => call[1]), ['w-11', 'w-21', 'w-22']);
   // Dispatch lands on the scope window's own controls, in flow order.

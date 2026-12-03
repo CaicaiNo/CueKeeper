@@ -1210,24 +1210,29 @@ class StepRunner {
               }),
               deadline, () => fail(problem, reads));
             if (binding.fallback) fallbackUsed = true;
-            // A choice that only landed after its deadline is refused here,
-            // before the stability budget starts and before focus is asked for.
             live(problem);
             if (selecting) {
-              // The window is chosen; the target's stability is what the proof
-              // now judges, so its budget starts here rather than having been
-              // spent on reading the candidates.
+              // The window is chosen. Foreground confirmation and the first
+              // target read are separate costs: bound the confirmation with
+              // the short proof deadline, then give the read its own budget.
               selecting = false;
               proofStartedAt = performance.now();
               deadline = proofStartedAt + readinessProofTimeoutMs;
               proofCapAt = proofStartedAt + readinessProofMaxTimeoutMs;
               arm(deadline);
             }
-            live(problem);
             await this.withinDeadline(
               this.resolver.confirmForeground(binding, cancel.signal, () => live(problem)),
               deadline, () => fail(problem, reads));
             live(problem);
+            if (reads === 0) {
+              // The foreground check is not a target read. A slow Finder focus
+              // check must not leave the tree read "0 reads" and no time.
+              proofStartedAt = performance.now();
+              deadline = proofStartedAt + readinessProofTimeoutMs;
+              proofCapAt = proofStartedAt + readinessProofMaxTimeoutMs;
+              arm(deadline);
+            }
             if (fallbackUsed && proved !== undefined && step.kind === 'click' && step.target.kind === 'element') {
               // Pin the control the fallback proof accepted. Later reads may
               // settle, but they may not silently switch to another selected row.
@@ -3033,6 +3038,15 @@ class StepRunner {
     if (step.kind === 'hover') return {};
     const declared = (step as { focusAfter?: ReportV2Entry['focusAfter'] }).focusAfter;
     if (declared?.kind === 'window') {
+      // `activate_app` means "bring the app forward". Doing only the window
+      // focus skipped that activation: the window was raised, but the app kept
+      // its previous front state and the next click into the recorded control
+      // could fail. Activate first, then choose the recorded window.
+      let activated = false;
+      if (step.kind === 'activate_app') {
+        await this.resolver.activateApp(step.scope.app);
+        activated = true;
+      }
       try {
         await this.resolver.focusAfter(declared);
         return { focusAfter: declared };
@@ -3047,7 +3061,7 @@ class StepRunner {
           ['AMBIGUOUS_TARGET', 'TIMEOUT', 'COMMAND_TIMEOUT'].includes(error.code) ||
           (opensApp && ['WINDOW_NOT_FOUND', 'WINDOW_CHANGED'].includes(error.code)));
         if (!tolerable || !(error instanceof Fault)) throw error;
-        await this.resolver.activateApp(declared.app);
+        if (!activated) await this.resolver.activateApp(declared.app);
         return {
           focusAfter: { kind: 'app', app: declared.app },
           message: error.code === 'WINDOW_NOT_FOUND' || error.code === 'WINDOW_CHANGED' ?
