@@ -22,6 +22,21 @@ const primaryColumnApps = new Set(['com.apple.ActivityMonitor']);
 /** The recording UI itself: its own window is never an operator focus steal. */
 const runnerBundleId = 'com.cuekeeper.app';
 
+/**
+ * Whether a window can stand in for an app activation. Finder keeps a 64×64
+ * unreadable helper window alongside its real windows; focusing it fails with
+ * WINDOW_NOT_FOUND and hides the useful window behind it. A titled window is
+ * always usable; an untitled window must at least have real surface area.
+ */
+export function isActivationWindow(window: WindowInfo): boolean {
+  if (window.minimized) return false;
+  const title = (window.title ?? '').trim();
+  if (title) return true;
+  const width = window.bounds?.width ?? 0;
+  const height = window.bounds?.height ?? 0;
+  return width > 64 || height > 64;
+}
+
 /** The recorded window title no longer names a window of the app. */
 export type WindowFallbackReason = 'only_window' | 'focused' | 'sole_normal' | 'target';
 
@@ -910,7 +925,8 @@ export class ScopeResolver {
     try {
       const windows = (await this.desktop.listWindows(app))
         .filter(window => window.processInstance === undefined ||
-          window.processInstance === instance.pid);
+          window.processInstance === instance.pid)
+        .filter(isActivationWindow);
       raisedId = (windows.find(window => window.isFocused === true) ?? windows[0])?.id;
     } catch {
       // No window (or an unreadable inventory): the loop below decides.
@@ -937,7 +953,7 @@ export class ScopeResolver {
     const focused = await this.observedForeground();
     if (!focused) return false;
     const owned = await this.identityFor(app).ownedWindows(this.desktop);
-    if (!owned.some(window => window.id === focused.id)) return false;
+    if (!owned.some(window => window.id === focused.id && isActivationWindow(window))) return false;
     this.expectForeground(focused.id);
     return true;
   }

@@ -9,7 +9,7 @@ import { DesktopFault } from '../dist/desktop.js';
 import { parseFlowV2 } from '../dist/flow-v2.js';
 import { Fault, parseSnapshot, parseSurface } from '../dist/locator.js';
 import { runFlowV2 } from '../dist/run-v2.js';
-import { RunLease } from '../dist/scope.js';
+import { RunLease, isActivationWindow } from '../dist/scope.js';
 
 // Cross-app replay is driven here by a fake desktop driver plus a fake identity
 // probe, so launch, focus and dispatch order are asserted without any GUI or
@@ -909,6 +909,14 @@ test('a focus timeout still brings the app forward for activate_app', async t =>
   assert.deepEqual(entry(report, 'activate').focusAfter, { kind: 'app', app: textedit });
   assert.match(entry(report, 'activate').message, /could not focus/);
   assert.deepEqual(callsOf(world, 'open'), [['open', appPaths[textedit], true]]);
+});
+
+test('a 64px auxiliary window never stands in for an app activation', () => {
+  const bounds = { x: 0, y: 456, width: 64, height: 64 };
+  assert.equal(isActivationWindow({ id: 'w-aux', title: '', bounds }), false);
+  assert.equal(isActivationWindow({ id: 'w-real', title: '', bounds: { ...bounds, width: 900 } }), true);
+  assert.equal(isActivationWindow({ id: 'w-titled', title: '下载', bounds }), true);
+  assert.equal(isActivationWindow({ id: 'w-min', title: '下载', minimized: true, bounds }), false);
 });
 
 test('an activate step opens the app when its recorded window is gone', async t => {
