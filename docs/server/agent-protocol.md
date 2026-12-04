@@ -43,6 +43,7 @@ cuekeeper agent update
 ```
 
 - 工作台按钮通过本地回环 `/api/agent/state|start|stop` 调用同一套逻辑；enrollment token 只在该回环请求里传递，不进入页面状态或日志。Agent 是工作台的子进程，工作台关闭时一并停止。通过工作台启动的 Agent 固定带 `--allow-shell --auto-update`，界面上不再提供这两个开关，也不提供单独的停止按钮。
+- 每个 `agent.json` 同一时间只允许一个 Agent：`agent.lock` 记录 pid，直接再启动会报 `AGENT_ALREADY_RUNNING`；工作台启动新 Agent 前会先停掉锁里属于同一 config 的旧进程，避免同一 clientId 出现两条 SSE。
 - 直接运行 CLI 的 `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。sync 只上报清单，不会自动上传文档；管理员在客户端详情勾选工作流后，服务端发送 `flow.upload`，agent 只上传所选摘要。

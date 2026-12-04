@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaultAgentConfigPath, defaultFlowsDir, readAgentConfig } from './agent/config.js';
+import { stopAgentFromLock } from './agent/lock.js';
 import { enrollAgent } from './agent/runtime.js';
 
 export interface AgentStartRequest {
@@ -76,6 +77,9 @@ export class WorkbenchAgent {
     }
     if (!config) throw new Error('No agent configuration; enroll this client first');
     const flowsDir = request.flowsDir ?? config.flowsDir ?? defaultFlowsDir(this.options.home);
+    // A previous app session can leave an orphaned agent behind. Stop only the
+    // process named by this config's lock before starting its replacement.
+    await stopAgentFromLock(this.configPath, 3_000);
     const cliPath = this.options.cliPath ?? fileURLToPath(new URL('./cli.js', import.meta.url));
     const args = ['agent', 'start', '--config', this.configPath, '--flows', flowsDir,
       request.allowShell === false ? '--no-allow-shell' : '--allow-shell'];

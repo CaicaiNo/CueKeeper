@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AgentRuntime, enrollAgent, readStatus } from './runtime.js';
+import { acquireAgentLock } from './lock.js';
 import { defaultAgentConfigPath, defaultFlowsDir, normalizeServer, publicAgentConfig, readAgentConfig } from './config.js';
 
 export interface AgentCliContext {
@@ -72,16 +73,21 @@ export async function runAgentCli(args: string[], context: AgentCliContext): Pro
     const path = configPath(values, home);
     const config = await readAgentConfig(path);
     if (!config) fail('No agent configuration; run cuekeeper agent enroll first');
-    const runtime = new AgentRuntime({
-      config, configPath: path,
-      allowShell: values['allow-shell'] === true && values['no-allow-shell'] !== true,
-      flowsDir: typeof values.flows === 'string' ? values.flows : config.flowsDir ?? defaultFlowsDir(home),
-      autoUpdate: values['auto-update'] === true,
-      ...(typeof values.workbench === 'string' ? { workbenchUrl: values.workbench } : {}),
-      log: (level, message) => (context.stderr ?? (value => process.stderr.write(value)))(`${level}: ${message}\n`),
-    });
-    write(context, `agent ${config.clientId} connecting to ${config.server}\n`);
-    await runtime.start(context.signal);
+    const lock = await acquireAgentLock(path);
+    try {
+      const runtime = new AgentRuntime({
+        config, configPath: path,
+        allowShell: values['allow-shell'] === true && values['no-allow-shell'] !== true,
+        flowsDir: typeof values.flows === 'string' ? values.flows : config.flowsDir ?? defaultFlowsDir(home),
+        autoUpdate: values['auto-update'] === true,
+        ...(typeof values.workbench === 'string' ? { workbenchUrl: values.workbench } : {}),
+        log: (level, message) => (context.stderr ?? (value => process.stderr.write(value)))(`${level}: ${message}\n`),
+      });
+      write(context, `agent ${config.clientId} connecting to ${config.server}\n`);
+      await runtime.start(context.signal);
+    } finally {
+      await lock.release();
+    }
     return;
   }
 
