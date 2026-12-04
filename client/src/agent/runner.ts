@@ -82,6 +82,7 @@ export class TaskRunner {
   private workRoot?: string;
   private flowReportValue?: Record<string, unknown>;
   private readonly taskLogLines: string[] = [];
+  private stepLogLines: string[] = [];
   private readonly now: () => number;
 
   constructor(task: TaskRecord, private readonly options: TaskRunnerOptions) {
@@ -141,6 +142,10 @@ export class TaskRunner {
   private appendTaskLog(section: string, text: string) {
     if (!text.trim()) return;
     this.taskLogLines.push(`===== ${section} =====\n${text}`);
+  }
+
+  private appendStepLog(text: string) {
+    if (text.trim()) this.stepLogLines.push(text);
   }
 
   /**
@@ -204,6 +209,8 @@ export class TaskRunner {
       const prior = this.stepState(index);
       if (prior && ['passed', 'failed', 'blocked', 'skipped', 'cancelled', 'interrupted'].includes(prior)) continue;
       const step = this.task.steps[index];
+      const stepStartedAt = this.now();
+      this.stepLogLines = ['started'];
       this.log.emit('step.started', { stepId: step.id, index, startedAt: nowIso() });
       await this.flush();
       let result: StepResult;
@@ -217,6 +224,15 @@ export class TaskRunner {
             message: error instanceof Error ? error.message : String(error),
           };
       }
+      const durationMs = Math.max(0, this.now() - stepStartedAt);
+      this.stepLogLines.push(
+        `[finished] ${result.state} · ${durationMs} ms` +
+        `${result.code ? ` · ${result.code}` : ''}${result.message ? ` — ${result.message}` : ''}`,
+      );
+      this.appendTaskLog(
+        `step ${String(index + 1).padStart(2, '0')} · ${step.kind} ${step.id}`,
+        this.stepLogLines.join('\n'),
+      );
       this.task.stepStates[index] = {
         ...(this.task.stepStates[index] ?? { stepId: step.id, kind: step.kind }),
         state: result.state,
@@ -357,6 +373,18 @@ export class TaskRunner {
             ...(typeof entry.message === 'string' ? { message: entry.message } : {}),
           };
           flowSteps.push(progress);
+          this.appendStepLog(
+            `[${String(flowSteps.length).padStart(2, '0')}] ${progress.kind} ${progress.id} · ${progress.status}` +
+            `${progress.durationMs === undefined ? '' : ` · ${progress.durationMs} ms`}` +
+            `${progress.code ? ` · ${progress.code}` : ''}${progress.message ? ` — ${progress.message}` : ''}`,
+          );
+          const shell = (entry as { shell?: { stdout?: { text?: unknown }; stderr?: { text?: unknown } } }).shell;
+          if (typeof shell?.stdout?.text === 'string' && shell.stdout.text) {
+            this.appendStepLog(`  stdout:\n${shell.stdout.text}`);
+          }
+          if (typeof shell?.stderr?.text === 'string' && shell.stderr.text) {
+            this.appendStepLog(`  stderr:\n${shell.stderr.text}`);
+          }
           this.log.emit('flow.step', { stepId, entry: progress });
           void this.log.flush().catch(() => undefined);
           return;
@@ -393,18 +421,7 @@ export class TaskRunner {
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
         this.current = undefined;
         const diagnostic = stderr.trim();
-        this.appendTaskLog(`flow ${stepId}`, stderr);
-        for (const entry of (finalReport?.entries ?? []) as Array<Record<string, unknown>>) {
-          const shell = entry.shell as
-            { stdout?: { text?: unknown }; stderr?: { text?: unknown } } | undefined;
-          const output = [
-            entry.stdout, entry.stderr,
-            typeof shell?.stdout?.text === 'string' ? `stdout:\n${shell.stdout.text}` : '',
-            typeof shell?.stderr?.text === 'string' ? `stderr:\n${shell.stderr.text}` : '',
-          ].filter((value): value is string => typeof value === 'string' && value.length > 0)
-            .join('\n');
-          if (output) this.appendTaskLog(`flow ${stepId} · ${String(entry.id ?? '')}`, output);
-        }
+        if (stderr) this.appendStepLog(`stderr:\n${stderr}`);
         if (this.cancelled) {
           resolve({ state: 'cancelled', code: 'TASK_CANCELLED', message: this.cancelReason, flowSteps });
           return;
@@ -554,10 +571,9 @@ export class TaskRunner {
         const state: StepResultState = this.cancelled ? 'cancelled'
           : timedOut ? 'failed'
             : exitCode === expected ? 'passed' : 'failed';
-        this.appendTaskLog(`shell ${step.id} (exit ${exitCode})`, [
-          stdout ? `stdout:\n${stdout}` : '',
-          stderr ? `stderr:\n${stderr}` : '',
-        ].filter(Boolean).join('\n'));
+        if (stdout) this.appendStepLog(`stdout:\n${stdout}`);
+        if (stderr) this.appendStepLog(`stderr:\n${stderr}`);
+        if (truncated) this.appendStepLog('(output truncated)');
         resolve({
           state,
           ...(state === 'cancelled' ? { code: 'TASK_CANCELLED', message: this.cancelReason }
