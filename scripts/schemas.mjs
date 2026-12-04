@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { schemas } from '../dist/contracts.js';
-import { schemasV2 } from '../dist/contracts-v2.js';
-import { schemasWorkbench } from '../dist/contracts-workbench.js';
+import { schemas } from '../shared/dist/contracts.js';
+import { schemasV2 } from '../shared/dist/contracts-v2.js';
+import { schemasWorkbench } from '../client/dist/contracts-workbench.js';
 
 // Both contract generations are published. Version 1 keeps its existing paths
 // and byte-identical files; version 2 adds versioned `-v2` filenames so an old

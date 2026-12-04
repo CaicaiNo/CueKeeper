@@ -1,7 +1,8 @@
 node_modules/
 dist/
-desktop/target/
-desktop/gen/
+client/dist/
+client/desktop/target/
+client/desktop/gen/
 out/
 release/
 coverage/

@@ -8,19 +8,19 @@
 set -e
 cd "$(dirname "$0")/.."
 
-if [ ! -f dist/cli.js ]; then
+if [ ! -f client/dist/cli.js ]; then
   echo "==> building CueKeeper"
   npm ci
   npm run build
 fi
 
-if [ ! -x dist/cuekeeper-capture ]; then
+if [ ! -x client/dist/cuekeeper-capture ]; then
   echo "==> building the capture helper"
   npm run build:recorder
 fi
 
 echo "==> checking environment (accessibility, input monitoring, desktop driver)"
-node dist/cli.js doctor || {
+node client/dist/cli.js doctor || {
   echo
   echo "doctor reported a problem. Grant the listed permissions in System Settings,"
   echo "then run: npm run quickstart"
@@ -28,7 +28,7 @@ node dist/cli.js doctor || {
 }
 
 echo "==> starting the workbench on http://127.0.0.1:17899"
-node dist/cli.js workbench --port 17899 &
+node client/dist/cli.js workbench --port 17899 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' INT TERM EXIT
 

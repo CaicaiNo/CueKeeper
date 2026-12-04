@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 swift scripts/make-icon.swift
 
-cd desktop/icons
+cd client/desktop/icons
 rm -rf AppIcon.iconset
 mkdir AppIcon.iconset
 sips -z 16 16 icon.png --out AppIcon.iconset/icon_16x16.png >/dev/null

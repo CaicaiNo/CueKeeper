@@ -6,7 +6,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "bin": {
-    "cuekeeper": "dist/cli.js"
+    "cuekeeper": "client/dist/cli.js"
   },
   "engines": {
     "node": ">=22",
@@ -14,9 +14,9 @@
   },
   "packageManager": "npm@11.6.2",
   "scripts": {
-    "build": "tsc && node scripts/schemas.mjs --check",
-    "schemas:write": "tsc && node scripts/schemas.mjs --write",
-    "test": "CUEKEEPER_NO_INDICATOR=1 node --test test/*.test.mjs",
+    "build": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --check",
+    "schemas:write": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --write",
+    "test": "CUEKEEPER_NO_INDICATOR=1 node --test client/test/*.test.mjs",
     "test:pointer": "sh scripts/test-recording-pointer.sh",
     "test:clock": "sh scripts/test-recording-clock.sh",
     "test:focus": "sh scripts/test-recording-focus.sh",
@@ -25,14 +25,16 @@
     "build:recorder": "sh scripts/build-recorder.sh",
     "package": "node scripts/package.mjs",
     "quickstart": "sh scripts/quickstart.sh",
-    "app:check": "sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo check --manifest-path desktop/Cargo.toml'",
-    "app:build": "sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path desktop/Cargo.toml'",
+    "app:check": "sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo check --manifest-path client/desktop/Cargo.toml'",
+    "app:build": "sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path client/desktop/Cargo.toml'",
     "app:package": "node scripts/package-app.mjs",
-    "app:icon": "sh scripts/make-icon.sh"
+    "app:icon": "sh scripts/make-icon.sh",
+    "build:shared": "tsc -p shared/tsconfig.json"
   },
   "dependencies": {
     "@sinclair/typebox": "0.34.41",
-    "fflate": "0.8.2"
+    "fflate": "0.8.2",
+    "@cuekeeper/shared": "file:shared"
   },
   "devDependencies": {
     "@types/node": "22.15.30",

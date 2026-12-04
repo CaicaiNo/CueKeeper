@@ -11,7 +11,6 @@ import { createHash } from 'node:crypto';
 import {
   chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -78,8 +77,7 @@ function fileDigest(path) {
 
 /** Resolve a dependency package directory the way Node loads it. */
 function packageDirectory(name) {
-  const require = createRequire(join(repoRoot, 'package.json'));
-  const entry = require.resolve(name);
+  const entry = fileURLToPath(import.meta.resolve(name));
   let directory = dirname(entry);
   for (;;) {
     const manifest = join(directory, 'package.json');
@@ -170,9 +168,9 @@ function main() {
   if (!options.skipBuild) run('npm', ['run', 'build']);
   if (!options.skipRecorder) run('sh', ['scripts/build-recorder.sh']);
 
-  const cli = join(repoRoot, 'dist', 'cli.js');
-  if (!existsSync(cli)) fail('dist/cli.js is missing; run without --skip-build');
-  const recorder = join(repoRoot, 'dist', 'cuekeeper-capture');
+  const cli = join(repoRoot, 'client', 'dist', 'cli.js');
+  if (!existsSync(cli)) fail('client/dist/cli.js is missing; run without --skip-build');
+  const recorder = join(repoRoot, 'client', 'dist', 'cuekeeper-capture');
   if (!existsSync(recorder)) {
     if (!options.allowMissingRecorder) {
       fail('dist/cuekeeper-capture is missing; build the recorder or pass --skip-recorder with a prebuilt binary');
@@ -186,8 +184,8 @@ function main() {
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
 
-  cpSync(join(repoRoot, 'dist'), join(staging, 'lib', 'dist'), { recursive: true, filter: ignore });
-  cpSync(join(repoRoot, 'workbench'), join(staging, 'lib', 'workbench'), { recursive: true, filter: ignore });
+  cpSync(join(repoRoot, 'client', 'dist'), join(staging, 'lib', 'dist'), { recursive: true, filter: ignore });
+  cpSync(join(repoRoot, 'client', 'workbench'), join(staging, 'lib', 'workbench'), { recursive: true, filter: ignore });
   copyFileSync(join(repoRoot, 'package.json'), join(staging, 'lib', 'package.json'));
   for (const file of ['README.md', 'LICENSE']) {
     if (existsSync(join(repoRoot, file))) copyFileSync(join(repoRoot, file), join(staging, file));

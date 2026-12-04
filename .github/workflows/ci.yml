@@ -79,6 +79,7 @@ jobs:
           name: ci-artifacts-${{ github.run_attempt }}
           path: |
             out/
-            dist/
+            client/dist/
+            shared/dist/
           if-no-files-found: ignore
           retention-days: 7

@@ -104,9 +104,9 @@ function main() {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
     fail(`invalid version ${String(version)}`);
   }
-  const tauri = JSON.parse(readFileSync(join(repoRoot, 'desktop', 'tauri.conf.json'), 'utf8'));
+  const tauri = JSON.parse(readFileSync(join(repoRoot, 'client', 'desktop', 'tauri.conf.json'), 'utf8'));
   if (tauri.version !== version) {
-    fail(`desktop/tauri.conf.json version ${tauri.version} does not match package.json ${version}`);
+    fail(`client/desktop/tauri.conf.json version ${tauri.version} does not match package.json ${version}`);
   }
 
   if (!options.skipBuild) run('npm', ['run', 'build']);
@@ -138,15 +138,15 @@ function main() {
 
   if (!options.skipRust) {
     run(findCargo(), [
-      'build', '--release', '--manifest-path', join(repoRoot, 'desktop', 'Cargo.toml'),
+      'build', '--release', '--manifest-path', join(repoRoot, 'client', 'desktop', 'Cargo.toml'),
     ], { MACOSX_DEPLOYMENT_TARGET: '11.0' });
   }
-  const binary = join(repoRoot, 'desktop', 'target', 'release', APP_NAME);
+  const binary = join(repoRoot, 'client', 'desktop', 'target', 'release', APP_NAME);
   if (!existsSync(binary)) {
     fail(`Rust app binary is missing: ${binary}${options.skipRust ? ' (run without --skip-rust)' : ''}`);
   }
 
-  const iconPath = join(repoRoot, 'desktop', 'icons', 'icon.icns');
+  const iconPath = join(repoRoot, 'client', 'desktop', 'icons', 'icon.icns');
   const appDir = assembleApp({
     releaseDir,
     binary,
