@@ -297,6 +297,12 @@ export class TaskService {
         if (flow.id !== step.flowId) {
           throw errors.badRequest(`Flow ${step.flowSha256} is ${flow.id}, not ${step.flowId}`);
         }
+        if (flow.gapCount) {
+          const where = flow.gapSteps?.length ? ` at ${flow.gapSteps.join(', ')}` : '';
+          throw errors.conflict('FLOW_HAS_GAPS',
+            `Flow ${flow.id} has ${flow.gapCount} unresolved capture gap${flow.gapCount === 1 ? '' : 's'}${where}; ` +
+            'resolve them in the client workbench before dispatching');
+        }
       }
     }
     const taskName = name === undefined ? `Task ${new Date().toISOString()}` : text(name, 'name', limits.maxNameLength) as string;

@@ -586,3 +586,32 @@ test('applies one edit operation to the client workbench', async t => {
   assert.equal(result.status, 200);
   assert.equal(result.body.result.ok, true);
 });
+
+test('a flow with capture gaps cannot be dispatched', async t => {
+  const { server } = await serverFor(t);
+  const document = JSON.parse(readFileSync(join(root, 'examples', 'cross-app.flow.json'), 'utf8'));
+  document.id = 'gap-demo';
+  document.name = 'Gap demo';
+  document.steps = [{ id: 's1', kind: 'gap', code: 'STALE_CAPTURE' }];
+  delete document.appPaths;
+  delete document.inputs;
+  const bytes = Buffer.from(JSON.stringify(document));
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${sha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: bytes,
+  });
+  assert.equal(upload.status, 200);
+
+  const flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  const record = flows.body.flows.find(flow => flow.sha256 === sha);
+  assert.equal(record.gapCount, 1);
+  assert.deepEqual(record.gapSteps, ['s1']);
+
+  const dispatch = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'gap task', clientIds: ['agent-1'], flowSha256: sha },
+  });
+  assert.equal(dispatch.status, 409);
+  assert.equal(dispatch.body.error.code, 'FLOW_HAS_GAPS');
+  assert.match(dispatch.body.error.message, /s1/);
+});

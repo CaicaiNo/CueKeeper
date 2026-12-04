@@ -210,6 +210,7 @@ async function loadFlows() {
 function flowMeta(flow) {
   const parts = [`${flow.stepCount ?? '?'} 步`];
   if (flow.shellCount) parts.push(`${flow.shellCount} 个 Shell`);
+  if (flow.gapCount) parts.push(`${flow.gapCount} 个缺口`);
   return parts.join(' · ');
 }
 
@@ -223,14 +224,14 @@ function renderFlows() {
     <tr>
       <td>${escape(flow.name)}<div class="mono">${escape(flow.id)}</div></td>
       <td class="mono">${shortSha(flow.sha256)}</td>
-      <td>${escape(flowMeta(flow))}${flow.shellCount ? ' <span class="badge badge-soft badge-warning badge-xs">Shell</span>' : ''}</td>
+      <td>${escape(flowMeta(flow))}${flow.shellCount ? ' <span class="badge badge-soft badge-warning badge-xs">Shell</span>' : ''}${flow.gapCount ? ` <span class="badge badge-soft badge-error badge-xs" title="${escape((flow.gapSteps ?? []).join(', '))}">缺口</span>` : ''}</td>
       <td>${formatBytes(flow.bytes)}</td>
       <td>${escape(flow.sourceClientId || '–')}</td>
       <td>${formatTime(flow.updatedAt)}</td>
       <td>
         <div class="button-group">
           <button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>
-          <button class="btn btn-primary btn-xs" data-flow-dispatch="${escape(flow.sha256)}" type="button">下发</button>
+          <button class="btn btn-primary btn-xs" data-flow-dispatch="${escape(flow.sha256)}" type="button"${flow.gapCount ? ' disabled title="有未解决的捕获缺口，不能下发"' : ''}>下发</button>
         </div>
       </td>
     </tr>`).join('');
@@ -800,8 +801,11 @@ function renderWorkflowMeta() {
     <span class="badge badge-soft">${escape(flow.id)}</span>
     <span class="badge badge-soft">${flow.stepCount ?? '?'} 步</span>
     ${flow.shellCount ? `<span class="badge badge-soft badge-warning">${flow.shellCount} 个 Shell</span>` : ''}
+    ${flow.gapCount ? `<span class="badge badge-soft badge-error">${flow.gapCount} 个缺口 · ${escape((flow.gapSteps ?? []).join(', '))}</span>` : ''}
     <span class="badge badge-soft">${formatBytes(flow.bytes)}</span>
     <span class="mono">${shortSha(flow.sha256)}</span>`;
+  const submit = $('#create-submit');
+  if (submit) submit.disabled = Boolean(flow?.gapCount);
 }
 
 function openCreateDialog(prefillFlow, prefillClient) {
@@ -826,6 +830,10 @@ function openCreateDialog(prefillFlow, prefillClient) {
 async function createTask() {
   const flow = selectedWorkflow();
   if (!flow) throw new Error('请选择工作流');
+  if (flow.gapCount) {
+    const where = (flow.gapSteps ?? []).join(', ');
+    throw new Error(`工作流有 ${flow.gapCount} 个未解决的捕获缺口${where ? `（${where}）` : ''}，不能下发`);
+  }
   const clientIds = [...document.querySelectorAll('#client-choices input[name="client"]:checked')].map(input => input.value);
   if (!clientIds.length) throw new Error('至少选择一个客户端');
   let inputs;

@@ -246,6 +246,10 @@ export interface FlowRecord {
   stepCount?: number;
   /** Number of shell steps (including embedded behavior calls is not expanded). */
   shellCount?: number;
+  /** Unresolved capture gaps; a flow with any gap cannot be dispatched. */
+  gapCount?: number;
+  /** Step ids of those gaps, for admin diagnostics. */
+  gapSteps?: string[];
   sourceClientId?: string;
   createdAt: string;
   updatedAt: string;
