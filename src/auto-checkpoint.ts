@@ -60,6 +60,43 @@ export async function findSecureDialog(desktop: Desktop): Promise<SecureDialog |
   return undefined;
 }
 
+/**
+ * A trusted authorization surface even when it has no secure text field yet.
+ * macOS shows the Touch ID / "使用密码…" stage before the password field; a
+ * recorded cancel button lives on this stage and must still be clickable.
+ */
+export async function findAuthorizationWindow(
+  desktop: Desktop,
+): Promise<{ window: { id: string; title: string }; snapshot: Awaited<ReturnType<Desktop['snapshotWindow']>> } | undefined> {
+  const [apps, windows] = await Promise.all([desktop.listApps(), desktop.listAllWindows()]);
+  const byPid = new Map(apps.filter(app => app.bundleId).map(app => [app.pid, app]));
+  const ordered = [
+    ...windows.filter(window => window.isFocused === true),
+    ...windows.filter(window => window.isFocused !== true),
+  ];
+  // This path is for the Touch ID / "使用密码…" surface, which belongs to
+  // SecurityAgent, not to the Installer window that asked for authorization.
+  const trusted = /securityagent|authoriz|coreservices/i;
+  const context = /授权|认证|authoriz/i;
+  for (const window of ordered) {
+    const owner = byPid.get(window.pid ?? window.processInstance ?? -1);
+    const ownerLabel = `${owner?.bundleId ?? ''} ${owner?.name ?? ''} ${window.appName ?? ''}`;
+    const trustedLabel = trusted.test(ownerLabel);
+    if (!trustedLabel && window.isFocused !== true) continue;
+    let snapshot;
+    try {
+      snapshot = await desktop.snapshotWindow(window.id);
+    } catch {
+      continue;
+    }
+    const contextual = window.isFocused === true &&
+      flatten(snapshot.tree).some(entry => context.test(entry.node.name ?? ''));
+    if (!trustedLabel && !contextual) continue;
+    return { window: { id: window.id, title: window.title }, snapshot };
+  }
+  return undefined;
+}
+
 export async function secureDialogVisible(desktop: Desktop): Promise<boolean> {
   return (await findSecureDialog(desktop)) !== undefined;
 }

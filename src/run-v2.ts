@@ -4,7 +4,7 @@ import { AppIdentitySession, IdentityFault } from './app-identity.js';
 import type { IdentityDeps } from './app-identity.js';
 import { evaluateAssertion } from './assertion.js';
 import type { AssertionObservation } from './assertion.js';
-import { findSecureDialog } from './auto-checkpoint.js';
+import { findAuthorizationWindow, findSecureDialog } from './auto-checkpoint.js';
 import type { AssertCheck, ElementLocator, LocatorContext } from './contracts.js';
 import { defaultCheckpointTimeoutMs, defaultFileQuietMs, defaultWaitTimeoutMs } from './contracts-v2.js';
 import type {
@@ -2488,6 +2488,43 @@ class StepRunner {
     }
   }
 
+  /** Click one resolved secure button inside a dialog that was already read. */
+  private async clickSecureElementIn(
+    dialog: { window: { id: string; title: string }; snapshot: Snapshot },
+    locator: ElementLocator,
+  ): Promise<StepOutcome> {
+    const resolved: Actionable = actionable(dialog.snapshot, locator);
+    const node = resolved.press ?? resolved.node;
+    if (node.secure) {
+      throw new Fault('UNSAFE_TARGET',
+        `${describeControl(node)} is a secure control; the run does not press it`);
+    }
+    let delivery: Delivery | undefined;
+    let via: string;
+    if (resolved.press?.ref) {
+      delivery = await this.desktop.click(resolved.press.ref);
+      via = describeControl(resolved.press);
+    } else if (node.bounds) {
+      const point: Point = [
+        Math.round(node.bounds.x + node.bounds.width / 2),
+        Math.round(node.bounds.y + node.bounds.height / 2),
+      ];
+      delivery = await this.desktop.clickScreen(point);
+      via = `${describeControl(node)} at ${point.join(',')}`;
+    } else {
+      throw new Fault('UNSAFE_POINT',
+        `${describeControl(node)} has no action reference or bounds in the authorization dialog`);
+    }
+    this.resolver.acceptHandoff();
+    return {
+      ...(delivery === undefined ? {} : { delivery }),
+      locator: locatorReport(locator, resolved.strategy ?? 'exact', resolved.matchedContext),
+      message: `clicked the secure ${describeControl(node)} inside authorization dialog ` +
+        `"${dialog.window.title || '(untitled)'}" (${dialog.window.id}) via ${via}; ` +
+        'no password was read or typed',
+    };
+  }
+
   /**
    * Replays a named secure button (usually 取消/关闭) inside the system
    * authorization dialog. The recorded scope names the app that asked for
@@ -2506,9 +2543,8 @@ class StepRunner {
     for (;;) {
       const dialog = await findSecureDialog(this.desktop).catch(() => undefined);
       if (dialog) {
-        let resolved: Actionable;
         try {
-          resolved = actionable(dialog.snapshot, locator);
+          return await this.clickSecureElementIn(dialog, locator);
         } catch (error) {
           const fault = toFault(error);
           if (fault.code === 'NOT_FOUND' && performance.now() < deadline) {
@@ -2518,37 +2554,39 @@ class StepRunner {
           }
           throw error;
         }
-        const node = resolved.press ?? resolved.node;
-        if (node.secure) {
-          throw new Fault('UNSAFE_TARGET',
-            `${describeControl(node)} is a secure control; the run does not press it`);
+      }
+      // Touch ID and "使用密码…" stages have no secure field yet. A recorded
+      // cancel/close button is still safe to press there; a confirm is not.
+      if (this.secureCancelIntent(step)) {
+        const authorization = await findAuthorizationWindow(this.desktop).catch(() => undefined);
+        if (authorization) {
+          const resolved = actionable(authorization.snapshot, locator);
+          const node = resolved.press ?? resolved.node;
+          let delivery: Delivery | undefined;
+          let via: string;
+          if (resolved.press?.ref) {
+            delivery = await this.desktop.click(resolved.press.ref);
+            via = describeControl(resolved.press);
+          } else if (node.bounds) {
+            const point: Point = [
+              Math.round(node.bounds.x + node.bounds.width / 2),
+              Math.round(node.bounds.y + node.bounds.height / 2),
+            ];
+            delivery = await this.desktop.clickScreen(point);
+            via = `${describeControl(node)} at ${point.join(',')}`;
+          } else {
+            throw new Fault('UNSAFE_POINT',
+              `${describeControl(node)} has no action reference or bounds in the authorization window`);
+          }
+          this.resolver.acceptHandoff();
+          return {
+            ...(delivery === undefined ? {} : { delivery }),
+            locator: locatorReport(locator, resolved.strategy ?? 'exact', resolved.matchedContext),
+            message: `clicked the secure ${describeControl(node)} inside authorization window ` +
+              `"${authorization.window.title || '(untitled)'}" (${authorization.window.id}) via ${via}; ` +
+              'no password was read or typed',
+          };
         }
-        let delivery: Delivery | undefined;
-        let via: string;
-        if (resolved.press?.ref) {
-          delivery = await this.desktop.click(resolved.press.ref);
-          via = describeControl(resolved.press);
-        } else if (node.bounds) {
-          const point: Point = [
-            Math.round(node.bounds.x + node.bounds.width / 2),
-            Math.round(node.bounds.y + node.bounds.height / 2),
-          ];
-          // The point is inside the dialog that was just read; click it as
-          // physical input instead of focusing the app window behind it.
-          delivery = await this.desktop.clickScreen(point);
-          via = `${describeControl(node)} at ${point.join(',')}`;
-        } else {
-          throw new Fault('UNSAFE_POINT',
-            `${describeControl(node)} has no action reference or bounds in the authorization dialog`);
-        }
-        this.resolver.acceptHandoff();
-        return {
-          ...(delivery === undefined ? {} : { delivery }),
-          locator: locatorReport(locator, resolved.strategy ?? 'exact', resolved.matchedContext),
-          message: `clicked the secure ${describeControl(node)} inside authorization dialog ` +
-            `"${dialog.window.title || '(untitled)'}" (${dialog.window.id}) via ${via}; ` +
-            'no password was read or typed',
-        };
       }
       if (this.ctx.allowSyntheticEscape && this.secureCancelIntent(step) &&
           performance.now() >= escapeAt) {

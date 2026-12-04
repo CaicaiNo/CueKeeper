@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { confirmSecureDialog, revealPasswordPrompt, secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
+import { confirmSecureDialog, findAuthorizationWindow, revealPasswordPrompt, secureDialogVisible, submitSecurePassword } from '../dist/auto-checkpoint.js';
 
 function snapshot(windowId, title, nodes) {
   return {
@@ -70,6 +70,22 @@ test('an Installer authorization sheet is detected without the global secure fla
     snapshots: { 'w-installer': secure },
   });
   assert.equal(await secureDialogVisible(desktop), true);
+});
+
+test('a Touch ID authorization window is found before it shows a secure field', async () => {
+  const touch = snapshot('w-touch', '未命名', [
+    { role: 'statictext', name: '使用触控ID或输入密码以继续', states: [], children: [], bounds: { x: 20, y: 40, width: 220, height: 20 } },
+    { role: 'button', name: '取消', ref: '@t:e7', states: [], children: [], bounds: { x: 20, y: 80, width: 220, height: 28 } },
+  ]);
+  const desktop = desktopFixture({
+    apps: [{ pid: 42, bundleId: 'com.apple.SecurityAgent', name: 'SecurityAgent' }],
+    windows: [{ id: 'w-touch', title: '未命名', pid: 42, isFocused: true }],
+    snapshots: { 'w-touch': touch },
+  });
+  assert.equal(await secureDialogVisible(desktop), false, 'there is no secure field yet');
+  const dialog = await findAuthorizationWindow(desktop);
+  assert.equal(dialog?.window.id, 'w-touch');
+  assert.equal(dialog?.snapshot.windowId, 'w-touch');
 });
 
 test('an Installer window without a secure field is not a password prompt', async () => {
