@@ -848,6 +848,12 @@ function clientFlowRow(flow, selected) {
 function renderClientPage(data) {
   state.clientPageData = data;
   $('#client-page-title').textContent = clientLabel(data.client);
+  $('#client-identity-status').innerHTML = statusHtml(data.client.status);
+  $('#client-identity-meta').innerHTML = [
+    `<span class="mono">${escape(data.client.id)}</span>`,
+    data.client.alias ? `<span>原始名称 ${escape(data.client.name)}</span>` : '',
+    `<span>${escape(data.client.hostname ?? '')}</span>`,
+  ].filter(Boolean).join('');
   $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
   const base = `#/clients/${encodeURIComponent(data.client.id)}`;
   $('#client-tab-overview').setAttribute('href', base);
@@ -888,9 +894,7 @@ function renderClientPage(data) {
 
   $('#client-detail').innerHTML = `
     <div class="detail-grid">
-      <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
       <div class="box"><span>客户端 ID</span><strong class="mono">${escape(data.client.id)}</strong></div>
-      <div class="box"><span>名称</span><strong>${escape(data.client.name)}</strong></div>
       <div class="box"><span>平台</span><strong>${escape(data.client.os)} / ${escape(data.client.arch)}</strong></div>
       <div class="box"><span>版本</span><strong>${escape(data.client.version)}</strong></div>
       <div class="box"><span>主机</span><strong>${escape(data.client.hostname)}</strong></div>

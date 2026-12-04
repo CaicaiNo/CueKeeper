@@ -137,8 +137,22 @@ main { padding: 14px 20px 40px; }
 
 body.client-route #stats,
 body.client-route .main-tabs { display: none; }
-#client-page .panel-head { align-items: flex-end; }
-.client-page-title { display: flex; flex-direction: column; gap: 4px; }
+#client-page .panel-head { align-items: center; margin-bottom: 10px; }
+.client-identity {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
+}
+.client-identity-main { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.client-identity-label { color: var(--muted); font-size: 10.5px; }
+.client-identity-name { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.client-identity-meta { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font: 10px var(--mono); }
+@media (max-width: 720px) {
+  .client-identity { flex-direction: column; align-items: flex-start; }
+}
 .back-link {
   color: var(--muted);
   font-size: 11px;
