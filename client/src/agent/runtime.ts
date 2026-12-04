@@ -445,9 +445,14 @@ export class AgentRuntime {
         headers: responseHeaders,
         bodyBase64: bytes.toString('base64'),
       });
-      // A save, import or recording changes the local flows; re-sync so the
-      // server library and the client cannot drift apart.
-      if (request.method !== 'GET' && request.method !== 'HEAD' && response.ok) this.scheduleSync(600);
+      // A save/edit changes the local inventory; refresh it. Reads are POST
+      // only because the workbench API is POST-only, so do not treat the
+      // status/state polls as mutations.
+      const readOnly = new Set(['/api/state', '/api/batch/state', '/api/run/status', '/api/run', '/api/stop']);
+      if (request.method !== 'GET' && request.method !== 'HEAD' && response.ok &&
+          !readOnly.has(request.path.split('?')[0])) {
+        this.scheduleSync(600);
+      }
     } catch (error) {
       this.log('warn', `workbench mirror failed: ${error instanceof Error ? error.message : String(error)}`);
       await respond(502, 'The client workbench did not answer');

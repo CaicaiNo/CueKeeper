@@ -288,9 +288,9 @@ test('workbench mirror requests are forwarded with the loopback origin and local
     },
     async *stream(signal) {
       yield { event: 'http.request', data: { request: {
-        requestId: 'pxy_1', method: 'POST', path: '/api/state',
+        requestId: 'pxy_1', method: 'POST', path: '/api/save',
         headers: { 'content-type': 'application/json', 'x-cuekeeper-workbench': '1' },
-        bodyBase64: record('{"session":null}'),
+        bodyBase64: record('{}'),
       } } };
       yield { event: 'http.request', data: { request: {
         requestId: 'pxy_2', method: 'POST', path: '/api/sudo/status',
@@ -308,7 +308,7 @@ test('workbench mirror requests are forwarded with the loopback origin and local
   controller.abort();
   await started;
   assert.equal(seen.length, 1, 'the blocked path must never reach the workbench');
-  assert.deepEqual(seen[0], { method: 'POST', url: '/api/state', origin, body: '{"session":null}' });
+  assert.deepEqual(seen[0], { method: 'POST', url: '/api/save', origin, body: '{}' });
   const byId = Object.fromEntries(answers.map(answer => [answer.requestId, answer]));
   assert.equal(byId.pxy_1.status, 200);
   assert.equal(JSON.parse(Buffer.from(byId.pxy_1.bodyBase64, 'base64').toString()).ok, true);
