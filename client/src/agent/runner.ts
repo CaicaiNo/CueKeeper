@@ -319,6 +319,7 @@ export class TaskRunner {
       let stdoutBuffer = '';
       let stderr = '';
       let finalReport: { status?: string; entries?: Array<{ id?: string; kind?: string; status?: string; code?: string; message?: string }> } | undefined;
+      let failure: { code: string; message: string } | undefined;
       const flowSteps: FlowStepProgress[] = [];
       const onLine = (line: string) => {
         if (!line.trim()) return;
@@ -340,6 +341,15 @@ export class TaskRunner {
           flowSteps.push(progress);
           this.log.emit('flow.step', { stepId, entry: progress });
           void this.log.flush().catch(() => undefined);
+          return;
+        }
+        if (value.ok === false && value.error && typeof value.error === 'object') {
+          const error = value.error as { code?: unknown; message?: unknown };
+          failure = {
+            code: typeof error.code === 'string' && error.code ? error.code : 'FLOW_ERROR',
+            message: typeof error.message === 'string' && error.message
+              ? error.message : 'The replay CLI reported a failure',
+          };
           return;
         }
         if (value.data && typeof value.data === 'object' &&
@@ -364,8 +374,17 @@ export class TaskRunner {
       };
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
         this.current = undefined;
+        const diagnostic = stderr.trim();
         if (this.cancelled) {
           resolve({ state: 'cancelled', code: 'TASK_CANCELLED', message: this.cancelReason, flowSteps });
+          return;
+        }
+        if (failure) {
+          resolve({
+            state: 'failed', code: failure.code, message: failure.message,
+            ...(diagnostic ? { stderr: diagnostic } : {}),
+            flowSteps,
+          });
           return;
         }
         if (finalReport) {
@@ -378,13 +397,19 @@ export class TaskRunner {
             state: status as StepResultState,
             ...(failed?.code === undefined ? {} : { code: failed.code }),
             ...(failed?.message === undefined ? {} : { message: failed.message }),
+            ...(status !== 'passed' && diagnostic ? { stderr: diagnostic } : {}),
             flowSteps,
           });
           return;
         }
+        const lastLine = diagnostic.split('\n').at(-1);
         resolve({
           state: code === 0 ? 'passed' : 'failed',
-          ...(code === 0 ? {} : { code: 'FLOW_EXIT', message: `Replay exited ${code ?? signal ?? 'unknown'}` }),
+          ...(code === 0 ? {} : {
+            code: 'FLOW_EXIT',
+            message: `Replay exited ${code ?? signal ?? 'unknown'}${lastLine ? `: ${lastLine}` : ''}`,
+            ...(diagnostic ? { stderr: diagnostic } : {}),
+          }),
           flowSteps,
         });
       };

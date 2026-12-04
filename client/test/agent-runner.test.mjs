@@ -216,6 +216,52 @@ process.exitCode = 1;
   assert.equal(runner.report().flowSha256, 'c'.repeat(64));
 });
 
+test('a CLI error envelope reaches the step result instead of a bare FLOW_EXIT', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-flow-error-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const flowPath = join(root, 'flow.json');
+  writeFileSync(flowPath, JSON.stringify({ version: 2, id: 'gap-flow', name: 'Gap flow', steps: [] }));
+  const cli = join(root, 'fake-cli.mjs');
+  writeFileSync(cli, `#!/usr/bin/env node
+process.stderr.write('Flow global-a35e5b1f has unresolved capture gaps at s7: CAPTURE_SCOPE_UNVERIFIED\\n');
+console.log(JSON.stringify({ ok: false, error: {
+  code: 'CAPTURE_GAP',
+  message: 'Flow global-a35e5b1f has unresolved capture gaps at s7: CAPTURE_SCOPE_UNVERIFIED',
+} }));
+process.exitCode = 1;
+`, { mode: 0o700 });
+  chmodSync(cli, 0o700);
+  const steps = [{ id: 's1', kind: 'flow', flowId: 'gap-flow', flowSha256: 'a'.repeat(64) }];
+  const { runner, events, cleanup } = harness(task(steps), {
+    cliPath: cli, flowFile: async () => flowPath,
+  });
+  t.after(cleanup);
+  const counts = await runner.run();
+  assert.equal(counts.failed, 1);
+  const finished = events.find(event => event.type === 'step.finished');
+  assert.equal(finished.code, 'CAPTURE_GAP');
+  assert.match(finished.message, /unresolved capture gaps at s7/);
+  assert.match(finished.stderr, /unresolved capture gaps at s7/);
+});
+
+test('the real CLI gap refusal is reported with its step ids', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-flow-real-gap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const flowPath = join(root, 'flow.json');
+  writeFileSync(flowPath, JSON.stringify({
+    version: 2, id: 'real-gap', name: 'Real gap',
+    steps: [{ id: 's7', kind: 'gap', code: 'CAPTURE_SCOPE_UNVERIFIED' }],
+  }));
+  const steps = [{ id: 's1', kind: 'flow', flowId: 'real-gap', flowSha256: 'a'.repeat(64) }];
+  const { runner, events, cleanup } = harness(task(steps), { flowFile: async () => flowPath });
+  t.after(cleanup);
+  const counts = await runner.run();
+  assert.equal(counts.failed, 1);
+  const finished = events.find(event => event.type === 'step.finished');
+  assert.equal(finished.code, 'CAPTURE_GAP');
+  assert.match(finished.message, /s7: CAPTURE_SCOPE_UNVERIFIED/);
+});
+
 test('event sequences start at the server lastSeq plus one', async t => {
   const record = task([{ id: 's1', kind: 'note', text: 'hello' }]);
   record.lastAgentSeq = 41;
