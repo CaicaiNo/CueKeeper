@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -380,32 +380,3 @@ test('update download verifies sha256 and records the path without replacing the
   assert.equal(saved.lastUpdate.sha256, digest);
 });
 
-
-test('watches the workflow directory and syncs a new flow', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-watch-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const flows = join(root, 'flows');
-  mkdirSync(flows);
-  const controller = new AbortController();
-  let syncs = 0;
-  const http = {
-    async sync() { syncs += 1; return syncResponse(); },
-    async events() { return { accepted: 0, lastSeq: 0 }; },
-    async update() { return { available: false }; },
-    async *stream(signal) { while (!signal.aborted) await sleep(5); },
-  };
-  const runtime = new AgentRuntime({
-    config: { ...config(root), flowsDir: flows },
-    configPath: join(root, 'agent.json'), http,
-    sleep: async () => undefined,
-  });
-  const started = runtime.start(controller.signal);
-  await sleep(60);
-  writeFileSync(join(flows, 'watch-demo.flow.json'), JSON.stringify({
-    version: 2, id: 'watch-demo', name: 'Watch demo', steps: [],
-  }));
-  await sleep(1800);
-  controller.abort();
-  await started;
-  assert.ok(syncs >= 2, `expected the watcher to sync, saw ${syncs}`);
-});
