@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -241,3 +241,40 @@ test('update download verifies sha256 and records the path without replacing the
   assert.equal(saved.lastUpdate.sha256, digest);
 });
 
+
+
+test('uploads only the workflows named by flow.upload', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-pick-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const flows = join(root, 'flows');
+  mkdirSync(flows);
+  const raw = Buffer.from(JSON.stringify({ version: 2, id: 'pick-demo', name: 'Pick demo', steps: [] }));
+  writeFileSync(join(flows, 'pick-demo.flow.json'), raw);
+  const sha = createHash('sha256').update(raw).digest('hex');
+  const uploads = [];
+  let release;
+  const uploaded = new Promise(resolve => { release = resolve; });
+  const controller = new AbortController();
+  const http = {
+    async sync() { return syncResponse(); },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async uploadFlow(name, bytes) { uploads.push({ name, bytes }); release(); },
+    async *stream(signal) {
+      yield { event: 'flow.upload', data: { sha256s: [sha] } };
+      while (!signal.aborted) await sleep(5);
+    },
+  };
+  const runtime = new AgentRuntime({
+    config: { ...config(root), flowsDir: flows },
+    configPath: join(root, 'agent.json'), http,
+    sleep: async () => undefined,
+  });
+  const started = runtime.start(controller.signal);
+  await Promise.race([uploaded, sleep(2_000)]);
+  controller.abort();
+  await started;
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].name, sha);
+  assert.deepEqual(Buffer.from(uploads[0].bytes), raw);
+});

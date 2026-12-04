@@ -172,7 +172,7 @@ test('enrollment, sync, flow upload and update manifest', async t => {
     },
   });
   assert.equal(synced.status, 200);
-  assert.deepEqual(synced.body.missingFlows, [flowSha]);
+  assert.deepEqual(synced.body.missingFlows, []);
   assert.equal(synced.body.client.id, enrolled.body.clientId);
 
   const uploaded = await uploadFlow(server, token);
@@ -682,4 +682,44 @@ test('prunes server flows that no client or task references', async t => {
   await call(server, `/api/v1/admin/tasks/${task.id}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
   await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token', method: 'DELETE' });
   assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), false);
+});
+
+test('asks the client to upload only the selected workflows', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  await syncAgent(server, 'agent-token', [{
+    id: flow.id, name: flow.name, sha256: flowSha, bytes: flowBytes.length, updatedAt: new Date().toISOString(),
+  }]);
+  let flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  assert.equal(flows.body.flows.some(record => record.sha256 === flowSha), false);
+
+  const request = await call(server, '/api/v1/admin/clients/agent-1/flows/upload', {
+    token: 'admin-token', method: 'POST', body: { sha256s: [flowSha] },
+  });
+  assert.equal(request.status, 200);
+  assert.equal(request.body.requested, 1);
+  const event = await agent.next('flow.upload');
+  assert.deepEqual(event.data.sha256s, [flowSha]);
+  assert.match(event.data.sha256s[0], /^[0-9a-f]{64}$/);
+
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${flowSha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: flowBytes,
+  });
+  assert.equal(upload.status, 200);
+  flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  assert.equal(flows.body.flows.some(record => record.sha256 === flowSha), true);
+
+  const unknown = await call(server, '/api/v1/admin/clients/agent-1/flows/upload', {
+    token: 'admin-token', method: 'POST', body: { sha256s: ['f'.repeat(64)] },
+  });
+  assert.equal(unknown.status, 400);
+
+  const enrolled = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST', body: { name: 'Offline', os: 'macos', arch: 'arm64' },
+  });
+  const offline = await call(server, `/api/v1/admin/clients/${enrolled.body.clientId}/flows/upload`, {
+    token: 'admin-token', method: 'POST', body: { sha256s: [flowSha] },
+  });
+  assert.equal(offline.status, 409);
 });

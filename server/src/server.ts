@@ -788,10 +788,10 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       admin.clientFlows(response, clientFlows[1]);
       return;
     }
-    const clientSync = /^\/api\/v1\/admin\/clients\/([^/]+)\/sync$/.exec(url.pathname);
-    if (clientSync) {
+    const clientFlowUpload = /^\/api\/v1\/admin\/clients\/([^/]+)\/flows\/upload$/.exec(url.pathname);
+    if (clientFlowUpload) {
       if (request.method !== 'POST') throw errors.notFound('Unknown API route');
-      sendJson(response, 200, await admin.requestFlowSync(clientSync[1]));
+      sendJson(response, 200, await admin.requestFlowUpload(clientFlowUpload[1], request));
       return;
     }
     const clientTasks = /^\/api\/v1\/admin\/clients\/([^/]+)\/tasks$/.exec(url.pathname);

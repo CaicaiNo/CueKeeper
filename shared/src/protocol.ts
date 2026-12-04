@@ -420,6 +420,7 @@ export type ServerEventType =
   | 'task.resumed'
   | 'task.cancelled'
   | 'flow.sync'
+  | 'flow.upload'
   | 'release.available'
   | 'server.notice'
   | 'http.request';
@@ -449,6 +450,12 @@ export interface TaskStateEvent extends ServerEventBase {
 
 export interface FlowSyncEvent extends ServerEventBase {
   type: 'flow.sync';
+}
+
+/** Upload the listed local workflows to the server on demand. */
+export interface FlowUploadEvent extends ServerEventBase {
+  type: 'flow.upload';
+  sha256s: string[];
 }
 
 export interface ReleaseAvailableEvent extends ServerEventBase {
@@ -490,6 +497,7 @@ export type ServerEvent =
   | TaskUpdatedEvent
   | TaskStateEvent
   | FlowSyncEvent
+  | FlowUploadEvent
   | ReleaseAvailableEvent
   | ServerNoticeEvent
   | HttpRequestEvent;
@@ -604,6 +612,7 @@ export const paths = {
   adminClients: '/api/v1/admin/clients',
   adminClient: (id: string) => `/api/v1/admin/clients/${id}`,
   adminClientFlows: (id: string) => `/api/v1/admin/clients/${id}/flows`,
+  adminClientFlowUpload: (id: string) => `/api/v1/admin/clients/${id}/flows/upload`,
   adminFlows: '/api/v1/admin/flows',
   adminFlow: (sha256: string) => `/api/v1/admin/flows/${sha256}`,
   adminTasks: '/api/v1/admin/tasks',

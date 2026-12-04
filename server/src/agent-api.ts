@@ -175,7 +175,9 @@ export class AgentApi {
     const value = await readJson(request, limits.maxFlowBytes);
     if (!isRecord(value)) throw errors.badRequest('Sync body must be an object');
     this.updateClient(client, value as AgentSyncRequest);
-    const missingFlows = await this.flows.sync(client, value.flows ?? []);
+    // Flow documents are uploaded only when the admin selects them; a sync
+    // just refreshes the inventory (and prunes stale library entries).
+    await this.flows.sync(client, value.flows ?? []);
     for (const task of this.tasksFor(client)) {
       if (task.state === 'queued') await this.tasks.dispatchNext(client.id);
     }
@@ -186,7 +188,7 @@ export class AgentApi {
       serverTime: new Date().toISOString(),
       client: this.tasks.clientView(client),
       tasks: this.tasksFor(client),
-      missingFlows,
+      missingFlows: [],
       settings: this.settings(),
       update: this.updateFor(client.version, client),
     };

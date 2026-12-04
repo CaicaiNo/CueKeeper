@@ -155,13 +155,29 @@ export class AdminApi {
     return this.tasks.clientView(client);
   }
 
-  async requestFlowSync(clientId: string) {
+  async requestFlowUpload(clientId: string, request: IncomingMessage) {
     const client = this.clientById(clientId);
     if (!this.hub.isAgentConnected(client.id)) throw errors.conflict('CLIENT_OFFLINE', 'The client is not connected');
+    const value = await readJson(request, 64 * 1024);
+    if (!isRecord(value) || !Array.isArray(value.sha256s) ||
+        value.sha256s.length < 1 || value.sha256s.length > 200) {
+      throw errors.badRequest('sha256s must contain 1 to 200 digests');
+    }
+    const known = new Set(client.flows.map(flow => flow.sha256));
+    const sha256s: string[] = [];
+    for (const sha of value.sha256s) {
+      if (typeof sha !== 'string' || !sha256Pattern.test(sha)) {
+        throw errors.badRequest('sha256 must be a lowercase hex digest');
+      }
+      if (!known.has(sha)) {
+        throw errors.badRequest(`Flow ${sha.slice(0, 12)} is not in the client's local inventory`);
+      }
+      if (!sha256s.includes(sha)) sha256s.push(sha);
+    }
     this.hub.sendAgent(client.id, {
-      seq: Date.now(), type: 'flow.sync', at: new Date().toISOString(),
+      seq: Date.now(), type: 'flow.upload', at: new Date().toISOString(), sha256s,
     });
-    return { requested: true };
+    return { requested: sha256s.length };
   }
 
   listFlows(response: ServerResponse) {

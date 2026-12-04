@@ -23,6 +23,9 @@ const state = {
   workbenchBusy: false,
   clientTaskFilter: 'all',
   clientPageData: null,
+  clientFlowClient: null,
+  clientFlowSelection: new Set(),
+  clientFlowSyncing: false,
 };
 
 const labels = {
@@ -769,9 +772,11 @@ function taskRow(task) {
   </div>`;
 }
 
-function clientFlowRow(flow) {
+function clientFlowRow(flow, selected) {
   return `<div class="list-row">
-    <span class="list-state">${flow.server ? '✓' : '…'}</span>
+    <span class="list-state">${flow.server
+      ? '✓'
+      : `<input class="checkbox checkbox-sm" type="checkbox" data-flow-select="${escape(flow.sha256)}"${selected ? ' checked' : ''}>`}</span>
     <div class="list-main">
       <span class="list-title" title="${escape(flow.name)}">${escape(flow.name)}</span>
       <span class="list-meta">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</span>
@@ -805,7 +810,23 @@ function renderClientPage(data) {
     .join('');
   const finished = counts.passed + counts.failed;
   const tasks = visible.map(taskRow).join('');
-  const flows = data.flows.map(clientFlowRow).join('');
+  if (state.clientFlowClient !== data.client.id) {
+    state.clientFlowClient = data.client.id;
+    state.clientFlowSelection = new Set();
+  }
+  const unsynced = data.flows.filter(flow => !flow.server);
+  state.clientFlowSelection = new Set(
+    [...state.clientFlowSelection].filter(sha => unsynced.some(flow => flow.sha256 === sha)),
+  );
+  const selectedFlows = state.clientFlowSelection;
+  const flows = data.flows.map(flow => clientFlowRow(flow, selectedFlows.has(flow.sha256))).join('');
+  const allSelected = unsynced.length > 0 && unsynced.every(flow => selectedFlows.has(flow.sha256));
+  const syncDisabled = state.clientFlowSyncing || selectedFlows.size === 0;
+  const flowControls = unsynced.length ? `
+    <div class="button-group">
+      <label class="check-row"><input id="client-flows-select-all" class="checkbox checkbox-sm" type="checkbox"${allSelected ? ' checked' : ''}>全选未同步 ${unsynced.length}</label>
+      <button class="btn btn-xs btn-primary" type="button" data-sync-flows${syncDisabled ? ' disabled' : ''}>${state.clientFlowSyncing ? '同步中…' : `同步所选 ${selectedFlows.size}`}</button>
+    </div>` : '';
 
   $('#client-detail').innerHTML = `
     <div class="detail-grid">
@@ -824,7 +845,10 @@ function renderClientPage(data) {
     </div>
     <div class="task-filters">${filters}</div>
     <div class="list-stack">${tasks || `<p class="hint">${data.tasks.length ? '这个分类下没有任务' : '没有任务'}</p>`}</div>
-    <h3><span class="sec">02</span>本地工作流</h3>
+    <div class="section-head">
+      <h3><span class="sec">02</span>本地工作流</h3>
+      ${flowControls}
+    </div>
     <div class="list-stack">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
 }
 
@@ -859,6 +883,31 @@ async function cleanupClientTasks(clientId) {
     await refreshAll();
   } catch (error) {
     toast(error.message, true);
+  }
+}
+
+async function syncSelectedFlows() {
+  const client = state.selectedClient;
+  const data = state.clientPageData;
+  if (!client || !data || state.clientFlowSyncing) return;
+  const unsynced = new Set(data.flows.filter(flow => !flow.server).map(flow => flow.sha256));
+  const sha256s = [...state.clientFlowSelection].filter(sha => unsynced.has(sha));
+  if (!sha256s.length) return;
+  state.clientFlowSyncing = true;
+  renderClientPage(data);
+  try {
+    const result = await api(`/api/v1/admin/clients/${encodeURIComponent(client.id)}/flows/upload`, {
+      method: 'POST', body: { sha256s },
+    });
+    toast(`已请求同步 ${result.requested} 个工作流`);
+    setTimeout(() => {
+      if (state.selectedClient?.id === client.id) void loadClientPage(client.id, true);
+    }, 600);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.clientFlowSyncing = false;
+    if (state.clientPageData) renderClientPage(state.clientPageData);
   }
 }
 
@@ -1151,6 +1200,12 @@ function bind() {
   $('#release-form').addEventListener('submit', uploadRelease);
 
   document.addEventListener('click', event => {
+    const syncFlows = event.target.closest('[data-sync-flows]');
+    if (syncFlows) {
+      event.preventDefault();
+      void syncSelectedFlows();
+      return;
+    }
     const taskFilter = event.target.closest('[data-client-task-filter]');
     if (taskFilter) {
       event.preventDefault();
@@ -1266,13 +1321,6 @@ function bind() {
       await refreshAll();
     } catch (error) { toast(error.message, true); }
   });
-  $('#client-sync').addEventListener('click', async () => {
-    if (!state.selectedClient) return;
-    try {
-      await api(`/api/v1/admin/clients/${encodeURIComponent(state.selectedClient.id)}/sync`, { method: 'POST', body: {} });
-      toast('已请求客户端同步工作流');
-    } catch (error) { toast(error.message, true); }
-  });
   $('#client-new-task').addEventListener('click', () => {
     openCreateDialog(undefined, state.selectedClient?.id);
   });
@@ -1294,6 +1342,22 @@ function bind() {
     });
   });
   $('#wb-stop').addEventListener('click', () => void workbenchAction('stop'));
+  document.addEventListener('change', event => {
+    const select = event.target.closest('[data-flow-select]');
+    if (select) {
+      if (select.checked) state.clientFlowSelection.add(select.dataset.flowSelect);
+      else state.clientFlowSelection.delete(select.dataset.flowSelect);
+      if (state.clientPageData) renderClientPage(state.clientPageData);
+      return;
+    }
+    if (event.target.id === 'client-flows-select-all' && state.clientPageData) {
+      const unsynced = state.clientPageData.flows.filter(flow => !flow.server);
+      state.clientFlowSelection = event.target.checked
+        ? new Set(unsynced.map(flow => flow.sha256))
+        : new Set();
+      renderClientPage(state.clientPageData);
+    }
+  });
   window.addEventListener('hashchange', () => { void route(); });
 }
 
