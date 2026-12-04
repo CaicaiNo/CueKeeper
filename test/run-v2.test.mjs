@@ -5264,6 +5264,26 @@ test('a recorded secure cancel presses the system authorization window', async t
   assert.match(entry(report, 'agree').message ?? '', /authorization dialog/);
 });
 
+test('a secure cancel works on the Touch ID stage before the password field appears', async t => {
+  const agent = securityAgentWindow();
+  // Touch ID first: SecurityAgent has the cancel button but no secure field.
+  agent.data.tree.children = agent.data.tree.children.filter(node => node.role !== 'textfield');
+  const clicks = [];
+  const world = installerWorld(t, {
+    windows: [installerWindow(), agent],
+    focused: 'w-190',
+    hooks: {
+      click(_state, ref) { clicks.push(ref); },
+    },
+  });
+  const report = await world.run(installerButtonFlow({ name: '取消' }, { secure: true }));
+
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(clicks, ['@w190:e1'], 'the recorded cancel is pressed in the authorization window');
+  assert.match(entry(report, 'agree').message ?? '', /authorization window/);
+  assert.deepEqual(callsOf(world.world, 'press'), [], 'no synthetic Escape is sent');
+});
+
 test('an unreadable system authorization window is cancelled with Escape', async t => {
   const world = installerWorld(t, {
     windows: [installerWindow(), securityAgentWindow()],
