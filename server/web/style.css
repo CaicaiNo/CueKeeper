@@ -364,6 +364,77 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .detail-grid .box strong { font-size: 12.5px; font-weight: 500; }
 .detail h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
 
+/* ── 任务详情时间线 ───────────────────────────────────────────────────── */
+
+.tl { list-style: none; margin: 0; padding: 0; }
+.tl-entry {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 9px;
+  position: relative;
+  padding-bottom: 9px;
+}
+.tl-rail { position: relative; }
+.tl-rail::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 18px;
+  bottom: -9px;
+  width: 2px;
+  background: var(--line-soft);
+}
+.tl-entry:last-child .tl-rail::before { display: none; }
+.tl-dot {
+  position: absolute;
+  left: 3px;
+  top: 13px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 2px var(--color-base-200);
+}
+.tl-entry.ok .tl-dot { background: var(--color-success); }
+.tl-entry.bad .tl-dot { background: var(--color-error); }
+.tl-entry.warn .tl-dot { background: var(--color-warning); }
+.tl-entry.muted .tl-dot { background: var(--muted); }
+.tl-entry.info .tl-dot { background: var(--color-info); }
+.tl-card {
+  min-width: 0;
+  background: var(--color-base-100);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+.tl-entry.ok .tl-card { border-color: color-mix(in oklab, var(--color-success) 28%, var(--line-soft)); }
+.tl-entry.bad .tl-card { border-color: color-mix(in oklab, var(--color-error) 32%, var(--line-soft)); }
+.tl-entry.warn .tl-card { border-color: color-mix(in oklab, var(--color-warning) 30%, var(--line-soft)); }
+.tl-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tl-idx { color: var(--muted); font: 10px var(--mono); }
+.tl-kind { color: var(--color-primary); font: 10px var(--mono); }
+.tl-time { margin-left: auto; color: var(--muted); font: 10px var(--mono); }
+.tl-title { font-size: 11.5px; margin-top: 3px; }
+.tl-title.mono { font: 10px var(--mono); color: var(--muted); }
+.tl-meta { font: 10px var(--mono); color: var(--muted); margin-top: 2px; word-break: break-all; }
+.tl-msg { margin-top: 5px; font-size: 11px; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+.tl-nested { margin-top: 8px; }
+.tl-nested .tl-card { background: var(--color-base-200); }
+.tl-nested .tl-dot { box-shadow: 0 0 0 2px var(--color-base-100); }
+.tl details { margin-top: 6px; }
+.tl summary { color: var(--muted); font-size: 10.5px; cursor: pointer; }
+.tl pre {
+  margin: 6px 0 0;
+  background: var(--color-base-200);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  padding: 7px;
+  font: 10px/1.45 var(--mono);
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
 /* ── 列表行（客户端任务 / 工作流） ────────────────────────────────────── */
 
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

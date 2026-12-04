@@ -299,32 +299,75 @@ async function openTask(taskId) {
   } catch (error) { toast(error.message, true); }
 }
 
+function timelineTone(status) {
+  if (['passed', 'resolved', 'verified'].includes(status)) return 'ok';
+  if (['failed', 'cancelled', 'interrupted'].includes(status)) return 'bad';
+  if (status === 'blocked') return 'warn';
+  if (status === 'skipped') return 'muted';
+  return 'info';
+}
+
+function stepDuration(step) {
+  if (!step.startedAt) return '';
+  const start = new Date(step.startedAt).getTime();
+  const end = step.finishedAt ? new Date(step.finishedAt).getTime() : Date.now();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return '';
+  const ms = Math.max(0, end - start);
+  return ms >= 1_000 ? `${(ms / 1_000).toFixed(2)}s` : `${ms} ms`;
+}
+
+function flowEntryRow(entry, index) {
+  const status = String(entry.status ?? '');
+  return `<li class="tl-entry ${timelineTone(status)}">
+    <span class="tl-rail"><i class="tl-dot"></i></span>
+    <div class="tl-card">
+      <div class="tl-head">
+        <span class="tl-idx">${String(index + 1).padStart(2, '0')}</span>
+        <span class="tl-kind">${escape(entry.kind ?? 'step')}</span>
+        ${statusHtml(status)}
+        <span class="tl-time">${entry.durationMs === undefined ? '' : `${entry.durationMs} ms`}</span>
+      </div>
+      <div class="tl-title mono">${escape(entry.id ?? '')}</div>
+      ${entry.code || entry.message ? `<div class="tl-msg">${escape([entry.code, entry.message].filter(Boolean).join(' — '))}</div>` : ''}
+    </div>
+  </li>`;
+}
+
+function taskStepRow(step, spec, index) {
+  const status = String(step.state ?? '');
+  const meta = spec.kind === 'flow'
+    ? `${spec.flowId ?? ''}${spec.flowSha256 ? ` · ${shortSha(spec.flowSha256)}` : ''}`
+    : spec.kind === 'shell' ? (spec.command || (spec.argv ?? []).join(' ')) : '';
+  const output = [step.stdout, step.stderr].filter(Boolean).join('\n');
+  const flowSteps = Array.isArray(step.flowSteps) ? step.flowSteps : [];
+  return `<li class="tl-entry ${timelineTone(status)}">
+    <span class="tl-rail"><i class="tl-dot"></i></span>
+    <div class="tl-card">
+      <div class="tl-head">
+        <span class="tl-idx">${String(index + 1).padStart(2, '0')}</span>
+        <span class="tl-kind">${escape(step.kind)}</span>
+        ${statusHtml(status)}
+        <span class="tl-time">${stepDuration(step)}</span>
+      </div>
+      <div class="tl-title">${escape(spec.name || step.stepId)}</div>
+      ${meta ? `<div class="tl-meta">${escape(meta)}</div>` : ''}
+      ${step.code || step.message ? `<div class="tl-msg">${escape([step.code, step.message].filter(Boolean).join(' — '))}</div>` : ''}
+      ${flowSteps.length ? `<ol class="tl tl-nested">${flowSteps.map(flowEntryRow).join('')}</ol>` : ''}
+      ${output ? `<details><summary>输出（${output.length} 字符）</summary><pre>${escape(output.slice(0, 4000))}</pre></details>` : ''}
+    </div>
+  </li>`;
+}
+
 function renderTaskDetail() {
   const task = state.selectedTask;
   if (!task) return;
   $('#task-dialog-title').textContent = task.name;
   const done = task.counts.passed + task.counts.failed + task.counts.blocked + task.counts.skipped;
   const percent = task.counts.total ? Math.round(done / task.counts.total * 100) : 0;
-  const steps = task.stepStates.map((step, index) => {
-    const spec = task.steps[index] || {};
-    const flowSteps = (step.flowSteps || []).map(entry => `
-      <div class="mono">${escape(entry.id)} · ${escape(entry.kind)} · ${escape(labels[entry.status] || entry.status)}${entry.code ? ` · ${escape(entry.code)}` : ''}${entry.message ? ` — ${escape(entry.message)}` : ''}</div>`).join('');
-    const output = [step.stdout, step.stderr].filter(Boolean).join('\n');
-    return `
-      <div class="step-line">
-        <span class="index">${index + 1}</span>
-        <span class="kind">${escape(step.kind)}</span>
-        <div>
-          <strong>${escape(spec.name || step.stepId)}</strong>
-          ${spec.kind === 'shell' ? `<div class="mono">${escape(spec.command || (spec.argv || []).join(' '))}</div>` : ''}
-          ${spec.kind === 'flow' ? `<div class="mono">${escape(spec.flowId)} · ${shortSha(spec.flowSha256)}</div>` : ''}
-          ${step.code || step.message ? `<div class="message">${escape(step.code || '')}${step.message ? ` — ${escape(step.message)}` : ''}</div>` : ''}
-          ${flowSteps ? `<div class="message">${flowSteps}</div>` : ''}
-          ${output ? `<pre>${escape(output.slice(0, 4000))}</pre>` : ''}
-        </div>
-        <div>${statusHtml(step.state)}</div>
-      </div>`;
-  }).join('');
+  const steps = task.stepStates.length
+    ? `<ol class="tl">${task.stepStates.map((step, index) =>
+      taskStepRow(step, task.steps[index] || {}, index)).join('')}</ol>`
+    : '<p class="hint">没有步骤</p>';
   const events = state.events.slice(-120).reverse().map(record => `
     <div class="event">
       <span>${formatTime(record.at)}</span>
