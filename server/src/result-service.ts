@@ -182,12 +182,24 @@ pre{margin:6px 0 0;background:#0f1216;border:1px solid #232a34;border-radius:9px
 }
 
 export class ResultService {
+  private uploadChain: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly store: ServerStore,
     private readonly tasks: TaskService,
   ) {}
 
-  async upload(task: TaskRecord, request: IncomingMessage) {
+  /** Serialize uploads so two concurrent retries cannot both attach a result. */
+  async upload(task: TaskRecord, request: IncomingMessage): Promise<TaskResult> {
+    const run = this.uploadChain.then(
+      () => this.uploadOnce(task, request),
+      () => this.uploadOnce(task, request),
+    );
+    this.uploadChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async uploadOnce(task: TaskRecord, request: IncomingMessage): Promise<TaskResult> {
     const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
     const zip = type === 'application/zip' || type === 'application/x-zip-compressed';
     const json = type === 'application/json' || type === 'text/json';

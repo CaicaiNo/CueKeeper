@@ -276,7 +276,9 @@ export class AgentApi {
       }
       return event as unknown as AgentEvent;
     });
-    const result = await this.tasks.applyEvents(client, events);
+    // Event batches can arrive concurrently (a retry overlapping a progress
+    // flush). Serialize them so the per-task lastAgentSeq check is atomic.
+    const result = await this.store.locked(() => this.tasks.applyEvents(client, events));
     this.hub.broadcastAdmin({ type: 'client.updated', at: new Date().toISOString(), clientId: client.id });
     return { protocol: protocolVersion, ...result, serverTime: new Date().toISOString() };
   }
