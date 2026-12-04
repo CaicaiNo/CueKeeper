@@ -355,7 +355,11 @@ test('dispatches one workflow file and collects its report', async t => {
     headers: { Authorization: 'Bearer admin-token' },
   });
   assert.equal(viewer.status, 200);
-  assert.match(await viewer.text(), /Workflow only/);
+  const viewerHtml = await viewer.text();
+  assert.match(viewerHtml, /Workflow only/);
+  assert.match(viewerHtml, /class="timeline"/);
+  assert.match(viewerHtml, /click-body/);
+  assert.match(viewerHtml, /chip ok/);
 
   const enrolled = await call(server, '/api/v1/agent/enroll', {
     token: 'enroll-token', method: 'POST', body: { name: 'Other', os: 'macos', arch: 'arm64' },

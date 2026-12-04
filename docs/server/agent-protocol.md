@@ -248,7 +248,7 @@ Content-Type: application/zip
 Content-Length: <bytes>
 ```
 
-- JSON：`report.json`（v1 或 v2 schema），上限 16 MiB。适合工作流包含 Shell、无法打包 ZIP 的情况；服务端生成只读结果页。
+- JSON：`report.json`（v1 或 v2 schema），上限 16 MiB。适合工作流包含 Shell、无法打包 ZIP 的情况；服务端生成的只读结果页按时间线展示每一步的偏移、耗时、状态和字段。
 - ZIP：`report pack` 生成的包（`index.html`、`report.json`、`flow.json`、`manifest.json`），上限 256 MiB；服务端按不可信归档校验，并保留预渲染查看器。
 - 如果任务绑定了一个工作流，报告的 `flowSha256` 必须与该工作流的规范化摘要一致，否则返回 `409 TASK_REPORT_FLOW_MISMATCH`。
 - 同一任务可以重传；摘要相同的重复上传幂等返回。
