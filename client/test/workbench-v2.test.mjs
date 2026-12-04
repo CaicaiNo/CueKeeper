@@ -15,11 +15,19 @@ import {
   assertCheck, checkLabel, checkpointWaitFacts, defaultLibraryExpanded, diffSummary, dragSummary,
   filterStepsByScope, libraryGroups, locatorDetail, pickCandidateLabel, roleLabel, scopeDescription,
   scopeKey, scopeOptions, stateCheckLabel, statusMap, stepTemplate, stepTiming, targetLabel,
-  toggleLibraryGroup, v2StepLabel,
+  toggleLibraryGroup, v2StepLabel, V2_INSERT_KINDS,
 } from '../workbench/model.js';
 
 const examplePath = name => new URL(`../../examples/${name}.json`, import.meta.url);
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
+
+test('the insert menu only offers steps without element or assertion payloads', () => {
+  assert.deepEqual([...V2_INSERT_KINDS.keys()], ['wait', 'launch_app', 'activate_app', 'focus_window']);
+  assert.equal(V2_INSERT_KINDS.has('click'), false);
+  assert.equal(V2_INSERT_KINDS.has('type'), false);
+  assert.equal(V2_INSERT_KINDS.has('assert'), false);
+  assert.equal(V2_INSERT_KINDS.has('key'), false);
+});
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'cuekeeper-workbench-v2-'));

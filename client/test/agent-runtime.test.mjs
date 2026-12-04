@@ -68,7 +68,8 @@ test('hello starts the heartbeat and task events pause, resume and cancel one ru
   });
   t.after(() => runtime.stop());
   const started = runtime.start(controller.signal);
-  await sleep(30);
+  const deadline = Date.now() + 1_000;
+  while (runnerCalls.length < 3 && Date.now() < deadline) await sleep(5);
   controller.abort();
   await started;
   assert.deepEqual(runnerCalls, ['pause', 'resume', 'cancel:operator']);

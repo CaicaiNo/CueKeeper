@@ -541,8 +541,7 @@ export function v2StepLabel(step, appName = id => id) {
 export const V2_TARGET_KINDS = new Set(['click', 'type', 'scroll', 'drag', 'hover', 'paste']);
 /** The steps the P2 insert operation accepts. */
 export const V2_INSERT_KINDS = new Map([
-  ['wait', '等待'], ['assert', '断言'], ['click', '点击'], ['type', '输入'],
-  ['key', '快捷键'], ['launch_app', '启动应用'], ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'],
+  ['wait', '等待'], ['launch_app', '启动应用'], ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'],
 ]);
 /** The steps a duplicate can insert again. */
 export const V2_COPYABLE_KINDS = new Set([

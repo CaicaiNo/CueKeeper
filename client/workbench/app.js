@@ -2510,24 +2510,10 @@ function v2InsertDialog() {
   const keyBox = field('windowKey', key);
   const timeout = el('input', { type: 'number', className: 'input input-sm', min: '1000', max: '1800000', step: '1000', value: '15000' });
   const timeoutBox = field('等待超时（毫秒）', timeout);
-  const picker = locatorFields(anchor?.target);
-  const targetBox = el('div', { className: 'stack-list' }, ...picker.controls);
-  const assertFields = v2AssertFields(undefined);
-  const assertBox = el('div', { className: 'stack-list' }, ...assertFields.controls);
-  // A check is useful at the end of a flow; the desktop assertion still has to
-  // follow a step with a scope, so the position only matters for system checks.
-  const position = select([['after', anchor ? `插到 ${anchor.id} 之后` : '流程末尾'], ['end', '流程末尾']]);
-  position.value = anchor ? 'after' : 'end';
-  const positionBox = field('插入位置', position);
   const sync = () => {
     const appScope = kind.value === 'launch_app' || kind.value === 'activate_app';
-    // Every group is disabled while hidden: the element locator's `role` is
-    // required, and a hidden one would block a system check from submitting.
     showControlGroup(titleBox, !appScope);
     showControlGroup(keyBox, !appScope);
-    showControlGroup(targetBox, ['click', 'type'].includes(kind.value));
-    assertFields.setVisible(kind.value === 'assert');
-    showControlGroup(positionBox, kind.value === 'assert');
     showControlGroup(timeoutBox, kind.value === 'wait');
   };
   kind.onchange = sync;
@@ -2541,40 +2527,16 @@ function v2InsertDialog() {
     return { kind: 'window', app: app.value.trim(), windowTitle: title.value.trim(), windowKey: key.value.trim() };
   };
   openDialog('插入步骤', [
-    field('类型', kind), field('App 标识', app), titleBox, keyBox,
-    targetBox, assertBox, positionBox, timeoutBox,
-    muted(anchor ? `插入到 ${anchor.id} 之后，或改为流程末尾。` : '插入到流程末尾。'),
+    field('类型', kind), field('App 标识', app), titleBox, keyBox, timeoutBox,
+    muted(anchor ? `插入到 ${anchor.id} 之后。` : '插入到流程末尾。'),
   ], '插入', async () => {
     const index = anchor ? v2Steps().findIndex(entry => entry.id === anchor.id) + 1 : v2Steps().length;
-    if (kind.value === 'assert') {
-      const value = assertFields.value();
-      const atEnd = position.value === 'end' || !anchor;
-      // A system check carries its own scope and can be appended to any flow.
-      if (value.scope) {
-        const step = {
-          id: id('assert'), kind: 'assert', scope: value.scope, check: value.check,
-          ...(anchor?.atMs === undefined ? {} : { atMs: anchor.atMs }),
-        };
-        return v2Edit({ kind: 'insert', index: atEnd ? v2Steps().length : index, step });
-      }
-      if (!atEnd) {
-        if (anchor.kind === 'gap') throw new Error('桌面断言要接在一个有目标窗口的步骤之后。');
-        return v2Edit({ kind: 'assert', afterStepId: anchor.id, check: value.check });
-      }
-      // Appending a desktop assertion needs the window it observes.
-      const step = {
-        id: id('assert'), kind: 'assert', scope: scopeValue(), check: value.check,
-        ...(anchor?.atMs === undefined ? {} : { atMs: anchor.atMs }),
-      };
-      return v2Edit({ kind: 'insert', index: v2Steps().length, step });
-    }
     const timeoutMs = Number(timeout.value);
     if (kind.value === 'wait' && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 1800000)) {
       throw new Error('超时需为 1000–1800000 毫秒。');
     }
     const step = stepTemplate(kind.value, {
       id: id(kind.value), scope: scopeValue(),
-      target: ['click', 'type'].includes(kind.value) ? picker.value() : undefined,
       timeoutMs, atMs: anchor?.atMs,
     });
     return v2Edit({ kind: 'insert', index, step });
