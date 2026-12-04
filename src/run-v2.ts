@@ -75,6 +75,11 @@ export interface FlowV2RunOptions {
   secureInputActive?: () => Promise<boolean>;
   /** Read-only visibility of supported macOS system dialogs. */
   systemDialogVisible?: () => Promise<boolean>;
+  /**
+   * Whether a secure cancel may press Escape as a last resort. When the replay
+   * overlay is active, that Escape would hit the overlay's own stop hot key.
+   */
+  allowSyntheticEscape?: boolean;
 }
 
 type StepOutcome = Omit<StepResult, 'status'> & { status?: 'passed' | 'failed' };
@@ -973,6 +978,8 @@ class StepRunner {
     systemDialogVisible?: () => Promise<boolean>;
     /** True when a checkpoint in the flow makes secure-state proof mandatory. */
     requireSecureState: boolean;
+    /** False while the replay overlay owns Escape as its stop key. */
+    allowSyntheticEscape: boolean;
   }) {}
 
   private get desktop() { return this.ctx.desktop; }
@@ -2462,7 +2469,8 @@ class StepRunner {
             'its CGWindow bounds are not usable for a point proof');
         }
       }
-      if (this.secureCancelIntent(step) && performance.now() >= escapeAt) {
+      if (this.ctx.allowSyntheticEscape && this.secureCancelIntent(step) &&
+          performance.now() >= escapeAt) {
         const delivery = await this.pressEscapeGlobal();
         this.resolver.acceptHandoff();
         return {
@@ -2542,7 +2550,8 @@ class StepRunner {
             'no password was read or typed',
         };
       }
-      if (this.secureCancelIntent(step) && performance.now() >= escapeAt) {
+      if (this.ctx.allowSyntheticEscape && this.secureCancelIntent(step) &&
+          performance.now() >= escapeAt) {
         const delivery = await this.pressEscapeGlobal();
         this.resolver.acceptHandoff();
         return {
@@ -3823,6 +3832,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     ...(options.secureInputActive === undefined ? {} : { secureInputActive: options.secureInputActive }),
     ...(systemDialogVisible === undefined ? {} : { systemDialogVisible }),
     requireSecureState: flow.steps.some(step => step.kind === 'manual_checkpoint'),
+    allowSyntheticEscape: options.allowSyntheticEscape ?? true,
   });
 
   let status: ReportV2['status'] = 'passed';

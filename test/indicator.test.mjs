@@ -32,6 +32,7 @@ setTimeout(() => {
 `);
   const events = [];
   const indicator = startReplayIndicator({ helper: path, onCancel: () => events.push('cancel') });
+  assert.equal(indicator.active, true, 'the running overlay owns Escape');
   t.after(() => indicator.stop());
   const deadline = Date.now() + 2000;
   while (events.length === 0 && Date.now() < deadline) {
@@ -47,6 +48,7 @@ test('a disabled overlay never starts a helper', async t => {
     enabled: false,
     onCancel: () => assert.fail('must not cancel'),
   });
+  assert.equal(indicator.active, false, 'a disabled overlay owns no stop key');
   indicator.stop();
   indicator.stop();
 });

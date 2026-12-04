@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export interface ReplayIndicator {
+  /** Whether the helper process is actually running. */
+  active: boolean;
   /** Removes the overlay; safe to call more than once. */
   stop(): void;
 }
@@ -22,13 +24,13 @@ export function startReplayIndicator(options: {
   const helper = options.helper ?? fileURLToPath(new URL('./cuekeeper-capture', import.meta.url));
   if (options.enabled === false || process.platform !== 'darwin' ||
       process.env.CUEKEEPER_NO_INDICATOR === '1' || !existsSync(helper)) {
-    return { stop() {} };
+    return { active: false, stop() {} };
   }
   let child: ChildProcess | undefined;
   try {
     child = spawn(helper, ['--replay-indicator'], { stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
-    return { stop() {} };
+    return { active: false, stop() {} };
   }
   let pending = '';
   let cancelled = false;
@@ -47,6 +49,7 @@ export function startReplayIndicator(options: {
   child.once('error', () => {});
   let stopped = false;
   return {
+    active: true,
     stop() {
       if (stopped) return;
       stopped = true;

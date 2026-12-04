@@ -580,6 +580,7 @@ async function main() {
         report = await withDesktop({ headed: values.headed ?? false, signal }, desktop =>
           runFlowV2(flow, {
             desktop, signal, baselineDir,
+            allowSyntheticEscape: !indicator.active,
             ...(inputs ? { inputs } : {}),
             checkpoints: checkpointEvents ? eventsCheckpointChannel() : terminalCheckpointChannel(),
             secureInputActive,
