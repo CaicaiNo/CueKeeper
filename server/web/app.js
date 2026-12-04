@@ -27,6 +27,7 @@ const state = {
   clientFlowClient: null,
   clientFlowSelection: new Set(),
   clientFlowSyncing: false,
+  taskDeleteConfirmSeen: false,
 };
 
 const labels = {
@@ -909,8 +910,38 @@ function renderClientPage(data) {
     <div class="list-stack">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
 }
 
+function confirmInPage({ title, message, confirmLabel = '确认', danger = true }) {
+  const dialog = $('#confirm-dialog');
+  $('#confirm-title').textContent = title;
+  $('#confirm-message').textContent = message;
+  const ok = $('#confirm-ok');
+  ok.textContent = confirmLabel;
+  ok.className = `btn btn-sm ${danger ? 'btn-error' : 'btn-primary'}`;
+  if (dialog.open) dialog.close();
+  dialog.showModal();
+  return new Promise(resolve => {
+    let settled = false;
+    const done = value => {
+      if (settled) return;
+      settled = true;
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    ok.addEventListener('click', () => done(true), { once: true });
+    dialog.addEventListener('close', () => done(false), { once: true });
+  });
+}
+
 async function deleteTask(taskId) {
-  if (!confirm(`删除任务 ${taskId}？事件日志和结果文件会一起删除。`)) return;
+  if (!state.taskDeleteConfirmSeen) {
+    const ok = await confirmInPage({
+      title: '删除任务',
+      message: `删除任务 ${taskId}？事件日志、结果包和执行日志会一起删除。确认后本次会话内不再提示。`,
+      confirmLabel: '删除',
+    });
+    if (!ok) return;
+    state.taskDeleteConfirmSeen = true;
+  }
   try {
     await api(`/api/v1/admin/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
     if (state.selectedTask?.id === taskId) {
@@ -928,7 +959,15 @@ async function cleanupClientTasks(clientId) {
   const data = state.clientPageData;
   const count = data ? data.tasks.filter(taskTerminal).length : 0;
   if (!count) return;
-  if (!confirm(`清理 ${count} 个已结束任务？事件日志和结果文件会一起删除。`)) return;
+  if (!state.taskDeleteConfirmSeen) {
+    const ok = await confirmInPage({
+      title: '清理已结束任务',
+      message: `清理 ${count} 个已结束任务？事件日志、结果包和执行日志会一起删除。确认后本次会话内不再提示。`,
+      confirmLabel: '清理',
+    });
+    if (!ok) return;
+    state.taskDeleteConfirmSeen = true;
+  }
   try {
     const result = await api(
       `/api/v1/admin/clients/${encodeURIComponent(clientId)}/tasks?finished=1`,
@@ -1237,6 +1276,7 @@ function bind() {
   $('#new-task-from-flow').addEventListener('click', () => openCreateDialog());
   $('#task-close').addEventListener('click', () => $('#task-dialog').close());
   $('#create-close').addEventListener('click', () => $('#create-dialog').close());
+  $('#confirm-cancel').addEventListener('click', () => $('#confirm-dialog').close());
   $('#create-cancel').addEventListener('click', () => $('#create-dialog').close());
   $('#task-pause').addEventListener('click', () => void taskAction('pause'));
   $('#task-resume').addEventListener('click', () => void taskAction('resume'));

@@ -261,6 +261,18 @@
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
+  <dialog id="confirm-dialog" class="modal">
+    <div class="modal-box">
+      <h2 id="confirm-title" class="card-title">确认</h2>
+      <p id="confirm-message" class="hint"></p>
+      <div class="modal-action">
+        <button id="confirm-cancel" class="btn btn-sm" type="button">取消</button>
+        <button id="confirm-ok" class="btn btn-sm btn-error" type="button">确认</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
   <script src="/admin/app.js"></script>
 </body>
