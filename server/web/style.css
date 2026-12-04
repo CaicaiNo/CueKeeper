@@ -226,7 +226,7 @@ body.client-route .main-tabs { display: none; }
 .wb-kind { font: 10px var(--mono); color: var(--color-primary); }
 .wb-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .wb-time { color: var(--muted); font: 10px var(--mono); text-align: right; }
-.wb-status .status { font-size: 10px; }
+.wb-status .state-badge { font-size: 10px; }
 .wb-step-meta { font-size: 10px; color: var(--muted); word-break: break-all; }
 .wb-form { display: flex; flex-direction: column; gap: 8px; }
 .wb-form .field { font-size: 10.5px; }
@@ -264,17 +264,19 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .mono { font: 11px var(--mono); color: var(--muted); }
 .truncate { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.status { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; white-space: nowrap; }
-.status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
-.status.online, .status.passed, .status.ready { color: var(--color-success); }
-.status.online::before, .status.passed::before, .status.ready::before { background: var(--color-success); }
-.status.busy, .status.running, .status.assigned, .status.paused { color: var(--color-warning); }
-.status.busy::before, .status.running::before, .status.assigned::before, .status.paused::before { background: var(--color-warning); }
-.status.failed, .status.blocked, .status.cancelled, .status.interrupted, .status.offline { color: var(--color-error); }
-.status.failed::before, .status.blocked::before, .status.cancelled::before, .status.interrupted::before { background: var(--color-error); }
-.status.queued { color: var(--color-secondary); }
-.status.queued::before { background: var(--color-secondary); }
-.status.disabled { color: var(--muted); }
+.state-badge { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; white-space: nowrap; }
+.state-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.state-badge.online, .state-badge.passed, .state-badge.ready { color: var(--color-success); }
+.state-badge.online::before, .state-badge.passed::before, .state-badge.ready::before { background: var(--color-success); }
+.state-badge.busy, .state-badge.running, .state-badge.assigned, .state-badge.paused { color: var(--color-warning); }
+.state-badge.busy::before, .state-badge.running::before, .state-badge.assigned::before, .state-badge.paused::before { background: var(--color-warning); }
+.state-badge.failed, .state-badge.blocked, .state-badge.cancelled, .state-badge.interrupted,
+.state-badge.offline { color: var(--color-error); }
+.state-badge.failed::before, .state-badge.blocked::before, .state-badge.cancelled::before,
+.state-badge.interrupted::before, .state-badge.offline::before { background: var(--color-error); }
+.state-badge.queued { color: var(--color-secondary); }
+.state-badge.queued::before { background: var(--color-secondary); }
+.state-badge.disabled { color: var(--muted); }
 
 .progress { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .progress-bar {

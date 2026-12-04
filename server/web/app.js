@@ -54,7 +54,7 @@ function formatTime(iso) {
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 function statusHtml(value) {
-  return `<span class="status ${escape(value)}">${escape(labels[value] ?? value)}</span>`;
+  return `<span class="state-badge ${escape(value)}">${escape(labels[value] ?? value)}</span>`;
 }
 function clientLabel(client) {
   return client?.alias || client?.name || client?.id || '–';
