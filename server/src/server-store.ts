@@ -385,6 +385,14 @@ export class ServerStore {
     return this.flowsBySha.get(sha256);
   }
 
+  removeTask(taskId: string) {
+    const task = this.tasksById.get(taskId);
+    if (!task) return undefined;
+    this.state.tasks = this.state.tasks.filter(candidate => candidate.id !== taskId);
+    this.tasksById.delete(taskId);
+    return task;
+  }
+
   releaseFor(releaseId: string) {
     return this.releasesById.get(releaseId);
   }

@@ -615,3 +615,37 @@ test('a flow with capture gaps cannot be dispatched', async t => {
   assert.equal(dispatch.body.error.code, 'FLOW_HAS_GAPS');
   assert.match(dispatch.body.error.message, /s1/);
 });
+
+test('deletes finished tasks but refuses an active one', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const create = body => call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST', body,
+  });
+  const wait = { id: 'w', kind: 'wait', durationMs: 1000 };
+  const first = (await create({ name: 'first', clientIds: ['agent-1'], steps: [wait], queueOnly: true })).body.tasks[0].id;
+  const second = (await create({ name: 'second', clientIds: ['agent-1'], steps: [wait], queueOnly: true })).body.tasks[0].id;
+  for (const id of [first, second]) {
+    await call(server, `/api/v1/admin/tasks/${id}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+  }
+  const removed = await call(server, `/api/v1/admin/tasks/${first}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  let list = await call(server, '/api/v1/admin/tasks?limit=100', { token: 'admin-token' });
+  assert.equal(list.body.tasks.some(task => task.id === first), false);
+  assert.equal(list.body.tasks.some(task => task.id === second), true);
+
+  const bulk = await call(server, '/api/v1/admin/clients/agent-1/tasks?finished=1', {
+    token: 'admin-token', method: 'DELETE',
+  });
+  assert.equal(bulk.status, 200);
+  assert.equal(bulk.body.deleted, 1);
+  list = await call(server, '/api/v1/admin/tasks?limit=100', { token: 'admin-token' });
+  assert.equal(list.body.tasks.some(task => task.id === second), false);
+
+  const active = (await create({ name: 'active', clientIds: ['agent-1'], steps: [wait] })).body.tasks[0].id;
+  const refused = await call(server, `/api/v1/admin/tasks/${active}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, 'TASK_RUNNING');
+  await call(server, `/api/v1/admin/tasks/${active}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+});

@@ -504,6 +504,7 @@ export type AdminEventType =
   | 'task.updated'
   | 'task.event'
   | 'task.finished'
+  | 'task.deleted'
   | 'flow.updated'
   | 'release.updated';
 
@@ -607,6 +608,7 @@ export const paths = {
   adminFlow: (sha256: string) => `/api/v1/admin/flows/${sha256}`,
   adminTasks: '/api/v1/admin/tasks',
   adminTask: (id: string) => `/api/v1/admin/tasks/${id}`,
+  adminClientTasks: (id: string) => `/api/v1/admin/clients/${id}/tasks`,
   adminTaskEvents: (id: string) => `/api/v1/admin/tasks/${id}/events`,
   adminTaskReport: (id: string) => `/api/v1/admin/tasks/${id}/report`,
   adminTaskViewer: (id: string) => `/api/v1/admin/tasks/${id}/viewer`,

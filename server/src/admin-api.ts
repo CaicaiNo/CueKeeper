@@ -257,6 +257,15 @@ export class AdminApi {
     await this.results.viewer(task, response);
   }
 
+  async deleteTask(taskId: string) {
+    await this.tasks.remove(taskId);
+    return { deleted: taskId };
+  }
+
+  async deleteFinishedTasks(clientId: string) {
+    return this.tasks.removeFinished(clientId);
+  }
+
   async patchTask(taskId: string, request: IncomingMessage) {
     const value = await readJson(request, limits.maxTaskBytes + 128 * 1024);
     if (!isRecord(value)) throw errors.badRequest('Task patch must be an object');

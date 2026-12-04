@@ -793,6 +793,15 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       sendJson(response, 200, await admin.requestFlowSync(clientSync[1]));
       return;
     }
+    const clientTasks = /^\/api\/v1\/admin\/clients\/([^/]+)\/tasks$/.exec(url.pathname);
+    if (clientTasks) {
+      if (request.method !== 'DELETE') throw errors.notFound('Unknown API route');
+      if (url.searchParams.get('finished') !== '1') {
+        throw errors.badRequest('Only finished tasks can be deleted');
+      }
+      sendJson(response, 200, await admin.deleteFinishedTasks(clientTasks[1]));
+      return;
+    }
     const clientWorkbench = /^\/api\/v1\/admin\/clients\/([^/]+)\/workbench$/.exec(url.pathname);
     if (clientWorkbench) {
       if (request.method === 'GET') {
@@ -841,6 +850,10 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       }
       if (request.method === 'PATCH') {
         sendJson(response, 200, await admin.patchTask(taskMatch[1], request));
+        return;
+      }
+      if (request.method === 'DELETE') {
+        sendJson(response, 200, await admin.deleteTask(taskMatch[1]));
         return;
       }
       throw errors.notFound('Unknown API route');

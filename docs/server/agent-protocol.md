@@ -415,6 +415,8 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | POST | `/api/v1/admin/tasks` | 下发任务；首选 `{ name, clientIds, flowSha256, inputs? }`，也接受显式 `steps` |
 | GET | `/api/v1/admin/tasks/{id}` | 任务 + 客户端 |
 | PATCH | `/api/v1/admin/tasks/{id}` | 实时修改（见上） |
+| DELETE | `/api/v1/admin/tasks/{id}` | 删除一个已结束任务（连同事件和结果文件） |
+| DELETE | `/api/v1/admin/clients/{id}/tasks?finished=1` | 清理该客户端所有已结束任务 |
 | POST | `/api/v1/admin/tasks/{id}/cancel` | `{ reason? }` |
 | POST | `/api/v1/admin/tasks/{id}/pause` | 暂停 |
 | POST | `/api/v1/admin/tasks/{id}/resume` | 恢复 |
@@ -428,4 +430,4 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | PUT | `/api/v1/admin/releases/{id}/artifact` | 上传发布包 |
 | DELETE | `/api/v1/admin/releases/{id}` | 删除发布包 |
 
-管理台 SSE 事件类型：`client.updated`、`client.online`、`client.offline`、`client.flows`、`task.created`、`task.updated`、`task.event`、`task.finished`、`flow.updated`、`release.updated`。`task.event` 的载荷含完整 `task` 和原始 agent `event`，便于表格增量更新。
+管理台 SSE 事件类型：`client.updated`、`client.online`、`client.offline`、`client.flows`、`task.created`、`task.updated`、`task.event`、`task.finished`、`task.deleted`、`flow.updated`、`release.updated`。`task.event` 的载荷含完整 `task` 和原始 agent `event`，便于表格增量更新。

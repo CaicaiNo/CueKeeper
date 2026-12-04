@@ -21,6 +21,8 @@ const state = {
   workbenchReport: null,
   workbenchPoll: null,
   workbenchBusy: false,
+  clientTaskFilter: 'all',
+  clientPageData: null,
 };
 
 const labels = {
@@ -32,7 +34,7 @@ const labels = {
   'step.output': '输出', 'flow.step': '流程步骤', 'step.finished': '步骤完成',
   'task.finished': '任务结束', 'task.created': '任务创建', 'task.assigned': '任务下发',
   'task.updated': '任务更新', 'task.paused': '任务暂停', 'task.resumed': '任务继续',
-  'task.cancelled': '任务取消', 'task.result': '结果回传',
+  'task.cancelled': '任务取消', 'task.deleted': '任务删除', 'task.result': '结果回传',
 };
 
 function text(value) { return value === undefined || value === null || value === '' ? '–' : String(value); }
@@ -197,7 +199,10 @@ function renderTasks() {
       <td>${progressHtml(task)}</td>
       <td>${resultHtml(task)}</td>
       <td>${formatTime(task.createdAt)}</td>
-      <td><button class="btn btn-sm" data-open-task="${escape(task.id)}" type="button">详情</button></td>
+      <td><div class="button-group">
+        <button class="btn btn-sm" data-open-task="${escape(task.id)}" type="button">详情</button>
+        ${taskTerminal(task) ? `<button class="btn btn-sm btn-soft btn-error" data-delete-task="${escape(task.id)}" type="button">删除</button>` : ''}
+      </div></td>
     </tr>`).join('');
 }
 
@@ -740,26 +745,68 @@ async function loadClientPage(clientId, quiet = false) {
   }
 }
 
+function taskGroup(task) {
+  if (['queued', 'assigned', 'running', 'paused'].includes(task.state)) return 'active';
+  return task.state === 'passed' ? 'passed' : 'failed';
+}
+
+function taskTerminal(task) {
+  return !['queued', 'assigned', 'running', 'paused'].includes(task.state);
+}
+
+function taskRow(task) {
+  const progress = `${task.counts?.passed ?? 0}/${task.counts?.total ?? 0}`;
+  return `<div class="list-row">
+    <span class="list-state">${statusHtml(task.state)}</span>
+    <div class="list-main">
+      <span class="list-title" title="${escape(task.name)}">${escape(task.name)}</span>
+      <span class="list-meta">${escape(task.id)} · ${progress}${task.result ? ' · 有结果包' : ''}</span>
+    </div>
+    <div class="list-actions">
+      <button class="btn btn-ghost btn-xs" data-open-task="${escape(task.id)}" type="button">详情</button>
+      ${taskTerminal(task) ? `<button class="btn btn-ghost btn-xs btn-soft btn-error" data-delete-task="${escape(task.id)}" type="button">删除</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function clientFlowRow(flow) {
+  return `<div class="list-row">
+    <span class="list-state">${flow.server ? '✓' : '…'}</span>
+    <div class="list-main">
+      <span class="list-title" title="${escape(flow.name)}">${escape(flow.name)}</span>
+      <span class="list-meta">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</span>
+    </div>
+    <div class="list-actions">
+      ${flow.server ? `<button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
+    </div>
+  </div>`;
+}
+
 function renderClientPage(data) {
+  state.clientPageData = data;
   $('#client-page-title').textContent = clientLabel(data.client);
   $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
   const base = `#/clients/${encodeURIComponent(data.client.id)}`;
   $('#client-tab-overview').setAttribute('href', base);
   $('#client-tab-workbench').setAttribute('href', `${base}/workbench`);
-  const tasks = data.tasks.map(task => `
-    <div class="step-line">
-      <span class="index">${statusHtml(task.state)}</span>
-      <span class="kind">${escape(task.flowName || task.flowId || task.name)}</span>
-      <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}${task.result ? ' · 有结果包' : ''}</div>
-      <button class="btn btn-ghost btn-xs" data-open-task="${escape(task.id)}" type="button">详情</button>
-    </div>`).join('');
-  const flows = data.flows.map(flow => `
-    <div class="step-line">
-      <span class="index">${flow.server ? '✓' : '…'}</span>
-      <span class="kind">${escape(flow.name)}</span>
-      <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</div>
-      ${flow.server ? `<button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
-    </div>`).join('');
+
+  const counts = { all: data.tasks.length, active: 0, passed: 0, failed: 0 };
+  for (const task of data.tasks) counts[taskGroup(task)] += 1;
+  const filter = ['all', 'active', 'passed', 'failed'].includes(state.clientTaskFilter)
+    ? state.clientTaskFilter : 'all';
+  const order = { active: 0, failed: 1, passed: 2 };
+  const sorted = [...data.tasks].sort((left, right) =>
+    order[taskGroup(left)] - order[taskGroup(right)] ||
+    right.createdAt.localeCompare(left.createdAt) ||
+    left.id.localeCompare(right.id));
+  const visible = filter === 'all' ? sorted : sorted.filter(task => taskGroup(task) === filter);
+  const filters = [['all', '全部'], ['active', '进行中'], ['passed', '成功'], ['failed', '失败']]
+    .map(([key, label]) => `<button class="btn btn-xs ${filter === key ? 'btn-primary' : 'btn-ghost'}" type="button" data-client-task-filter="${key}">${label} ${counts[key]}</button>`)
+    .join('');
+  const finished = counts.passed + counts.failed;
+  const tasks = visible.map(taskRow).join('');
+  const flows = data.flows.map(clientFlowRow).join('');
+
   $('#client-detail').innerHTML = `
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
@@ -771,10 +818,48 @@ function renderClientPage(data) {
       <div class="box"><span>最后在线</span><strong>${formatTime(data.client.lastSeenAt)}</strong></div>
       <div class="box"><span>工作流</span><strong>${data.flows.length}</strong></div>
     </div>
-    <h3><span class="sec">01</span>任务</h3>
-    <div class="steps">${tasks || '<p class="hint">没有任务</p>'}</div>
+    <div class="section-head">
+      <h3><span class="sec">01</span>任务</h3>
+      ${finished ? `<button class="btn btn-ghost btn-xs" type="button" data-cleanup-tasks="${escape(data.client.id)}">清理已结束 ${finished}</button>` : ''}
+    </div>
+    <div class="task-filters">${filters}</div>
+    <div class="list-stack">${tasks || `<p class="hint">${data.tasks.length ? '这个分类下没有任务' : '没有任务'}</p>`}</div>
     <h3><span class="sec">02</span>本地工作流</h3>
-    <div class="steps">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
+    <div class="list-stack">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
+}
+
+async function deleteTask(taskId) {
+  if (!confirm(`删除任务 ${taskId}？事件日志和结果文件会一起删除。`)) return;
+  try {
+    await api(`/api/v1/admin/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+    if (state.selectedTask?.id === taskId) {
+      state.selectedTask = null;
+      $('#task-dialog').close();
+    }
+    toast('任务已删除');
+    await refreshAll();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function cleanupClientTasks(clientId) {
+  const data = state.clientPageData;
+  const count = data ? data.tasks.filter(taskTerminal).length : 0;
+  if (!count) return;
+  if (!confirm(`清理 ${count} 个已结束任务？事件日志和结果文件会一起删除。`)) return;
+  try {
+    const result = await api(
+      `/api/v1/admin/clients/${encodeURIComponent(clientId)}/tasks?finished=1`,
+      { method: 'DELETE' },
+    );
+    state.selectedTask = null;
+    $('#task-dialog').close();
+    toast(`已清理 ${result.deleted} 个任务`);
+    await refreshAll();
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function selectedWorkflow() {
@@ -976,9 +1061,14 @@ function handleStreamFrame(frame) {
       renderTaskDetail();
     }
   }
+  if (type === 'task.deleted' && state.selectedTask?.id === payload.taskId) {
+    state.selectedTask = null;
+    $('#task-dialog').close();
+  }
   if (type === 'client.online' || type === 'client.offline' || type === 'client.updated' ||
       type === 'task.created' || type === 'task.updated' || type === 'task.finished' ||
-      type === 'flow.updated' || type === 'release.updated' || type === 'task.event') {
+      type === 'task.deleted' || type === 'flow.updated' || type === 'release.updated' ||
+      type === 'task.event') {
     scheduleRefresh();
   }
 }
@@ -1043,6 +1133,25 @@ function bind() {
   $('#release-form').addEventListener('submit', uploadRelease);
 
   document.addEventListener('click', event => {
+    const taskFilter = event.target.closest('[data-client-task-filter]');
+    if (taskFilter) {
+      event.preventDefault();
+      state.clientTaskFilter = taskFilter.dataset.clientTaskFilter;
+      if (state.clientPageData) renderClientPage(state.clientPageData);
+      return;
+    }
+    const deleteTaskButton = event.target.closest('[data-delete-task]');
+    if (deleteTaskButton) {
+      event.preventDefault();
+      void deleteTask(deleteTaskButton.dataset.deleteTask);
+      return;
+    }
+    const cleanupTasks = event.target.closest('[data-cleanup-tasks]');
+    if (cleanupTasks) {
+      event.preventDefault();
+      void cleanupClientTasks(cleanupTasks.dataset.cleanupTasks);
+      return;
+    }
     const wbOpen = event.target.closest('[data-wb-open]');
     if (wbOpen) {
       event.preventDefault();

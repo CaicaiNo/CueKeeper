@@ -363,6 +363,34 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .detail-grid .box span { display: block; color: var(--muted); font-size: 10.5px; margin-bottom: 3px; }
 .detail-grid .box strong { font-size: 12.5px; font-weight: 500; }
 .detail h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
+
+/* ── 列表行（客户端任务 / 工作流） ────────────────────────────────────── */
+
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.section-head h3 { margin: 0; }
+.task-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.list-stack { display: flex; flex-direction: column; gap: 6px; }
+.list-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--color-base-100);
+}
+.list-state { min-width: 0; }
+.list-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.list-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.list-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10px var(--mono);
+  color: var(--muted);
+}
+.list-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .steps { display: flex; flex-direction: column; gap: 6px; }
 .step-line {
   display: grid;

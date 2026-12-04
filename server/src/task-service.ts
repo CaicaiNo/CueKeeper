@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import type {
   AdminTaskPatchRequest, AgentEvent, ClientRecord, FlowStepSpec, TaskCounts, TaskRecord,
   TaskStep, TaskStepState,
@@ -421,6 +422,38 @@ export class TaskService {
     await this.store.persist();
     if (task.state === 'queued') await this.dispatchNext(task.clientId);
     return task;
+  }
+
+  /** Delete one finished task and its event/report files. */
+  async remove(taskId: string) {
+    const task = this.store.taskFor(taskId);
+    if (!task) throw errors.notFound(`Unknown task: ${taskId}`);
+    if (!terminalStates.has(task.state)) {
+      throw errors.conflict('TASK_RUNNING', 'Only a finished task can be deleted');
+    }
+    this.store.removeTask(task.id);
+    await rm(this.store.eventPath(task.id), { force: true }).catch(() => undefined);
+    await rm(this.store.taskResultDir(task.id), { recursive: true, force: true }).catch(() => undefined);
+    await this.store.persist();
+    this.broadcast('task.deleted', { taskId: task.id, clientId: task.clientId });
+    return task;
+  }
+
+  /** Delete every finished task for one client, keeping active ones. */
+  async removeFinished(clientId: string) {
+    if (!this.store.clientFor(clientId)) throw errors.notFound(`Unknown client: ${clientId}`);
+    const finished = this.store.tasksForClient(clientId)
+      .filter(task => terminalStates.has(task.state));
+    for (const task of finished) {
+      this.store.removeTask(task.id);
+      await rm(this.store.eventPath(task.id), { force: true }).catch(() => undefined);
+      await rm(this.store.taskResultDir(task.id), { recursive: true, force: true }).catch(() => undefined);
+    }
+    if (finished.length) await this.store.persist();
+    for (const task of finished) {
+      this.broadcast('task.deleted', { taskId: task.id, clientId: task.clientId });
+    }
+    return { deleted: finished.length };
   }
 
   async cancel(taskId: string, reason?: string) {
