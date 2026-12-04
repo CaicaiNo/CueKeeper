@@ -884,6 +884,10 @@ function renderWorkflowMeta() {
   const flow = selectedWorkflow();
   if (!flow) {
     $('#workflow-meta').innerHTML = '<span class="badge badge-soft badge-warning">没有可用工作流</span>';
+    const submit = $('#create-submit');
+    if (submit) submit.disabled = true;
+    const warning = $('#workflow-warning');
+    if (warning) { warning.hidden = true; warning.textContent = ''; }
     return;
   }
   $('#workflow-meta').innerHTML = `
