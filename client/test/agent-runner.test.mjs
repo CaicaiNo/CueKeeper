@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -69,6 +69,24 @@ test('the local shell gate blocks before any process is started', async t => {
   assert.equal(existsSync(join(root, 'should-not-exist')), false);
 });
 
+test('a task creates its missing work root before spawning a shell step', async t => {
+  const parent = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-root-'));
+  const workRoot = join(parent, 'nested', 'agent-work');
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const steps = [{
+    id: 's1', kind: 'shell', captureOutput: true,
+    command: `${JSON.stringify(process.execPath)} -e "process.stdout.write(process.cwd())"`,
+  }];
+  const { runner, events, cleanup } = harness(task(steps), { workRoot });
+  t.after(cleanup);
+  const counts = await runner.run();
+  assert.equal(existsSync(workRoot), true);
+  assert.equal(counts.failed, 0);
+  const finished = events.find(event => event.type === 'step.finished');
+  assert.equal(finished.state, 'passed');
+  assert.equal(finished.stdout, realpathSync(workRoot));
+});
+
 test('shell output is captured in order and truncated at the protocol limit', async t => {
   const steps = [{
     id: 's1', kind: 'shell', captureOutput: true,
@@ -98,7 +116,7 @@ const args = process.argv.slice(2);
 const inputs = args.includes('--inputs') ? readFileSync(args[args.indexOf('--inputs') + 1], 'utf8') : '';
 writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify({ args, inputs }));
 console.log(JSON.stringify({ kind: 'step', entry: { id: 'inner-1', kind: 'click', status: 'passed', durationMs: 4 } }));
-console.log(JSON.stringify({ ok: true, data: { status: 'passed', entries: [{ id: 'inner-1', status: 'passed' }] } }));
+console.log(JSON.stringify({ ok: true, data: { flowId: 'agent-flow', flowSha256: '${'b'.repeat(64)}', status: 'passed', mode: 'replay', entries: [{ id: 'inner-1', status: 'passed' }] } }));
 `, { mode: 0o700 });
   chmodSync(cli, 0o700);
   const steps = [{
@@ -124,6 +142,35 @@ console.log(JSON.stringify({ ok: true, data: { status: 'passed', entries: [{ id:
   const finished = events.find(event => event.type === 'step.finished');
   assert.equal(finished.state, 'passed');
   assert.deepEqual(finished.flowSteps.map(step => step.id), ['inner-1']);
+  const report = runner.report();
+  assert.equal(report.flowSha256, 'b'.repeat(64));
+  assert.equal(JSON.parse(report.body).flowId, 'agent-flow');
+});
+
+test('a failed flow keeps the report the CLI emitted with ok:false', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-flow-fail-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const flowPath = join(root, 'flow.json');
+  writeFileSync(flowPath, JSON.stringify({ version: 2, id: 'agent-flow', name: 'Agent flow', steps: [] }));
+  const cli = join(root, 'fake-cli.mjs');
+  writeFileSync(cli, `#!/usr/bin/env node
+console.log(JSON.stringify({ ok: false, data: {
+  flowId: 'agent-flow', flowSha256: '${'c'.repeat(64)}', status: 'failed', mode: 'replay',
+  entries: [{ id: 'inner-1', status: 'failed', code: 'CLICK_FAILED', message: 'window gone' }],
+} }));
+process.exitCode = 1;
+`, { mode: 0o700 });
+  chmodSync(cli, 0o700);
+  const steps = [{ id: 's1', kind: 'flow', flowId: 'agent-flow', flowSha256: 'a'.repeat(64) }];
+  const { runner, events, cleanup } = harness(task(steps), {
+    cliPath: cli, flowFile: async () => flowPath,
+  });
+  t.after(cleanup);
+  const counts = await runner.run();
+  assert.equal(counts.failed, 1);
+  const finished = events.find(event => event.type === 'step.finished');
+  assert.equal(finished.code, 'CLICK_FAILED');
+  assert.equal(runner.report().flowSha256, 'c'.repeat(64));
 });
 
 test('event sequences start at the server lastSeq plus one', async t => {

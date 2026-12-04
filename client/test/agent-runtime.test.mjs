@@ -75,6 +75,47 @@ test('hello starts the heartbeat and task events pause, resume and cancel one ru
   assert.ok(events.length >= 0);
 });
 
+test('a finished task uploads its workflow report once', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const uploads = [];
+  const task = {
+    id: 'tsk_report', clientId: 'cli_test', name: 'report test', state: 'assigned', revision: 1,
+    flowId: 'f', flowSha256: 'a'.repeat(64), flowHash: 'b'.repeat(64),
+    steps: [{ id: 's1', kind: 'flow', flowId: 'f', flowSha256: 'a'.repeat(64) }],
+    stepStates: [{ stepId: 's1', kind: 'flow', state: 'pending' }],
+    counts: { total: 1, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: 1 },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  let firstSync = true;
+  const http = {
+    async sync() {
+      const tasks = firstSync ? [task] : [];
+      firstSync = false;
+      return syncResponse({ tasks });
+    },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async uploadReport(taskId, body) { uploads.push({ taskId, body }); return {}; },
+    async *stream(signal) { while (!signal.aborted) await sleep(5); },
+  };
+  const runtime = new AgentRuntime({
+    config: config(root), configPath: join(root, 'agent.json'), http,
+    sleep: async () => undefined,
+    runner: () => ({
+      update() {}, pause() {}, resume() {}, cancel() {},
+      run: async () => ({ total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, notCompleted: 0 }),
+      report: () => ({ body: '{"flowId":"f"}', flowSha256: 'b'.repeat(64) }),
+    }),
+  });
+  const started = runtime.start(controller.signal);
+  await sleep(30);
+  controller.abort();
+  await started;
+  assert.deepEqual(uploads, [{ taskId: 'tsk_report', body: '{"flowId":"f"}' }]);
+});
+
 test('reconnect retries the stream with backoff and accepts a fresh hello', async t => {
   const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

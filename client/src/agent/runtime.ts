@@ -227,11 +227,27 @@ export class AgentRuntime {
     this.active = { runner, task: next };
     void runner.run().then(async () => {
       this.active = undefined;
+      await this.uploadReport(runner, next);
       await this.sync(signal).catch(() => undefined);
     }, async error => {
       this.log('warn', `task ${next.id} stopped: ${error instanceof Error ? error.message : String(error)}`);
       this.active = undefined;
     });
+  }
+
+  /** Upload a workflow report after its task finishes; report failures never retry the task. */
+  private async uploadReport(runner: TaskRunner, task: TaskRecord): Promise<void> {
+    const report = typeof runner.report === 'function' ? runner.report() : undefined;
+    if (!report) return;
+    if (task.flowHash !== undefined && report.flowSha256 !== undefined && report.flowSha256 !== task.flowHash) {
+      this.log('warn', `report for ${task.id} belongs to another workflow; not uploaded`);
+      return;
+    }
+    try {
+      await this.http.uploadReport(task.id, report.body);
+    } catch (error) {
+      this.log('warn', `report upload for ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async handleServerEvent(event: string, data: unknown, signal: AbortSignal) {

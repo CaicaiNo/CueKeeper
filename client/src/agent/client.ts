@@ -1,6 +1,6 @@
 import type {
   AgentEvent, AgentHello, AgentSyncRequest, AgentSyncResponse, EnrollRequest, EnrollResponse,
-  UpdateManifest,
+  TaskResult, UpdateManifest,
 } from '@cuekeeper/shared/protocol';
 import { paths } from '@cuekeeper/shared/protocol';
 
@@ -174,6 +174,15 @@ export class AgentHttp {
       method: 'PUT', body: Buffer.from(bytes),
       headers: { 'Content-Type': 'application/json' },
     });
+  }
+
+  /** Upload the final workflow report (v1/v2 JSON) for a finished task. */
+  async uploadReport(taskId: string, body: string): Promise<TaskResult> {
+    const response = await this.request(paths.agentTaskReport(taskId), {
+      method: 'PUT', body,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    return await response.json() as TaskResult;
   }
 
   async downloadFlow(sha256: string): Promise<Uint8Array> {

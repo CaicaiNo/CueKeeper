@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +78,8 @@ export class TaskRunner {
   private resumeWaiters: Array<() => void> = [];
   private readonly sleep: Sleep;
   private readonly spawn: SpawnLike;
-  private readonly workRoot?: string;
+  private workRoot?: string;
+  private flowReportValue?: Record<string, unknown>;
   private readonly now: () => number;
 
   constructor(task: TaskRecord, private readonly options: TaskRunnerOptions) {
@@ -128,6 +129,20 @@ export class TaskRunner {
   get state() { return this.task.state; }
   get id() { return this.task.id; }
 
+  /**
+   * The final workflow report the CLI emitted for the last flow step, if any.
+   * The runtime uploads it after the task finishes so the server can show the
+   * full result; it is never embedded in task step state or events.
+   */
+  report(): { body: string; flowSha256?: string } | undefined {
+    if (!this.flowReportValue) return undefined;
+    return {
+      body: JSON.stringify(this.flowReportValue),
+      ...(typeof this.flowReportValue.flowSha256 === 'string'
+        ? { flowSha256: this.flowReportValue.flowSha256 } : {}),
+    };
+  }
+
   private async waitWhilePaused(): Promise<void> {
     while (this.paused && !this.cancelled) {
       await new Promise<void>(resolve => this.resumeWaiters.push(resolve));
@@ -147,7 +162,23 @@ export class TaskRunner {
     return this.task.stepStates[index]?.state as StepResultState | undefined;
   }
 
+  /**
+   * The runtime points every task at `~/.cuekeeper/agent-work`, which may not
+   * exist yet. A missing cwd makes spawn fail with a misleading ENOENT, and
+   * mkdtemp cannot create a flow directory below a missing parent. If the
+   * directory cannot be made, fall back to the system temp directory.
+   */
+  private async prepareWorkRoot(): Promise<void> {
+    if (!this.workRoot) return;
+    try {
+      await mkdir(this.workRoot, { recursive: true, mode: 0o700 });
+    } catch {
+      this.workRoot = undefined;
+    }
+  }
+
   async run(): Promise<TaskCounts> {
+    await this.prepareWorkRoot();
     this.log.emit('task.started');
     await this.flush();
     let start = this.task.stepStates.findIndex(state =>
@@ -310,8 +341,12 @@ export class TaskRunner {
           void this.log.flush().catch(() => undefined);
           return;
         }
-        if (value.ok === true && value.data && typeof value.data === 'object') {
+        if (value.data && typeof value.data === 'object' &&
+            typeof (value.data as { status?: unknown }).status === 'string') {
+          // `success()` emits { ok: false, data: report } on a failed replay,
+          // so key off the report shape rather than the ok flag.
           finalReport = value.data as typeof finalReport;
+          this.flowReportValue = value.data as Record<string, unknown>;
         }
       };
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {

@@ -46,6 +46,7 @@ cuekeeper agent update
 - `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
+- 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传失败只记日志，不重跑任务。纯 `shell` 任务的步骤结果仍通过事件回传。
 
 ## 接入流程
 
@@ -203,7 +204,7 @@ Content-Type: application/json
 
 ### 5. 结果回收
 
-任务结束后，agent 应把完整报告传回服务端。服务端按内容类型接受两种格式：
+任务结束后，agent 应把完整报告传回服务端。客户端 agent 对包含 `flow` 步骤的任务会自动上传 `cuekeeper run --json` 产生的报告（`dry-run` 也上传）；纯 `shell`/`wait`/`note` 任务没有工作流报告，步骤结果仍通过事件回收。服务端按内容类型接受两种格式：
 
 ```http
 PUT /api/v1/agent/tasks/{taskId}/report
