@@ -133,6 +133,20 @@ main { padding: 14px 20px 40px; }
 .panel-head .card-title { font-size: 13.5px; font-weight: 600; }
 .button-group { display: flex; gap: 8px; }
 
+/* ── 客户端详情页（路由跳转，不弹窗） ─────────────────────────────────── */
+
+body.client-route #stats,
+body.client-route .main-tabs { display: none; }
+#client-page .panel-head { align-items: flex-end; }
+.client-page-title { display: flex; flex-direction: column; gap: 4px; }
+.back-link {
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: none;
+  width: fit-content;
+}
+.back-link:hover { color: var(--color-primary); }
+
 .table-wrap {
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-box);

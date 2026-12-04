@@ -136,6 +136,21 @@
         </div>
       </div>
     </section>
+
+    <section class="panel" id="client-page" aria-label="客户端详情">
+      <div class="panel-head">
+        <div class="client-page-title">
+          <a class="back-link" id="client-back" href="#/clients">← 客户端列表</a>
+          <h2 id="client-page-title" class="card-title">客户端</h2>
+        </div>
+        <div class="button-group">
+          <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
+          <button class="btn btn-sm" type="button" id="client-sync">同步工作流</button>
+          <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
+        </div>
+      </div>
+      <div id="client-detail" class="detail panel-card"></div>
+    </section>
   </main>
 
   <dialog id="token-dialog" class="modal">
@@ -166,22 +181,6 @@
         <button class="btn btn-sm" type="button" id="task-pause">暂停</button>
         <button class="btn btn-sm" type="button" id="task-resume">继续</button>
         <button class="btn btn-sm btn-error btn-soft" type="button" id="task-cancel">取消任务</button>
-      </div>
-    </div>
-    <form method="dialog" class="modal-backdrop"><button>close</button></form>
-  </dialog>
-
-  <dialog id="client-dialog" class="modal">
-    <div class="modal-box wide-box">
-      <div class="dialog-head">
-        <h2 id="client-dialog-title" class="card-title">客户端</h2>
-        <button class="btn btn-ghost btn-sm btn-square" type="button" id="client-close">✕</button>
-      </div>
-      <div id="client-detail" class="detail"></div>
-      <div class="modal-action">
-        <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
-        <button class="btn btn-sm" type="button" id="client-sync">同步工作流</button>
-        <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>

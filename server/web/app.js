@@ -145,7 +145,7 @@ function renderClients() {
       <td>${client.activeTaskId ? `<button class="btn btn-ghost btn-xs" data-open-task="${escape(client.activeTaskId)}" type="button">${escape(shortSha(client.activeTaskId))}</button>` : '–'}</td>
       <td>${client.queuedTaskCount}</td>
       <td>${formatTime(client.lastSeenAt)}</td>
-      <td><button class="btn btn-sm" data-open-client="${escape(client.id)}" type="button">详情</button></td>
+      <td><a class="btn btn-sm" href="#/clients/${encodeURIComponent(client.id)}">详情</a></td>
     </tr>`).join('');
 }
 
@@ -246,6 +246,8 @@ function renderReleases() {
 async function refreshAll() {
   try {
     await Promise.all([loadOverview(), loadClients(), loadTasks(), loadFlows(), loadReleases()]);
+    const next = currentRoute();
+    if (next.view === 'client') await loadClientPage(next.id, true);
   } catch (error) {
     if (!/missing token|unauthorized/.test(error.message)) toast(error.message, true);
   }
@@ -337,42 +339,86 @@ function renderTaskDetail() {
   $('#task-cancel').disabled = terminal;
 }
 
-async function openClient(clientId) {
+function currentRoute() {
+  const match = /^#\/clients\/([^/?#]+)$/.exec(location.hash);
+  if (!match) return { view: 'tabs' };
+  try {
+    return { view: 'client', id: decodeURIComponent(match[1]) };
+  } catch {
+    return { view: 'tabs' };
+  }
+}
+
+function showClientRoute(active) {
+  document.body.classList.toggle('client-route', active);
+  $('#client-page').classList.toggle('active', active);
+  if (active) {
+    $$('.panel').forEach(panel => {
+      if (panel.id !== 'client-page') panel.classList.remove('active');
+    });
+  }
+}
+
+async function route() {
+  const next = currentRoute();
+  if (next.view === 'client') {
+    showClientRoute(true);
+    await loadClientPage(next.id);
+    return;
+  }
+  showClientRoute(false);
+  if (location.hash === '#/clients' || location.hash === '') state.activeTab = 'clients';
+  switchTab(state.activeTab);
+}
+
+async function loadClientPage(clientId, quiet = false) {
   try {
     const data = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}`);
+    const next = currentRoute();
+    if (next.view !== 'client' || next.id !== clientId) return;
     state.selectedClient = data.client;
-    $('#client-dialog-title').textContent = data.client.name;
-    $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
-    const tasks = data.tasks.map(task => `
-      <div class="step-line">
-        <span class="index">${statusHtml(task.state)}</span>
-        <span class="kind">${escape(task.flowName || task.flowId || task.name)}</span>
-        <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}${task.result ? ' · 有结果包' : ''}</div>
-        <button class="btn btn-ghost btn-xs" data-open-task="${escape(task.id)}" type="button">详情</button>
-      </div>`).join('');
-    const flows = data.flows.map(flow => `
-      <div class="step-line">
-        <span class="index">${flow.server ? '✓' : '…'}</span>
-        <span class="kind">${escape(flow.name)}</span>
-        <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</div>
-        ${flow.server ? `<button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
-      </div>`).join('');
-    $('#client-detail').innerHTML = `
-      <div class="detail-grid">
-        <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
-        <div class="box"><span>平台</span><strong>${escape(data.client.os)} / ${escape(data.client.arch)}</strong></div>
-        <div class="box"><span>版本</span><strong>${escape(data.client.version)}</strong></div>
-        <div class="box"><span>主机</span><strong>${escape(data.client.hostname)}</strong></div>
-        <div class="box"><span>最后在线</span><strong>${formatTime(data.client.lastSeenAt)}</strong></div>
-        <div class="box"><span>工作流</span><strong>${data.flows.length}</strong></div>
-      </div>
-      <h3><span class="sec">01</span>任务</h3>
-      <div class="steps">${tasks || '<p class="hint">没有任务</p>'}</div>
-      <h3><span class="sec">02</span>本地工作流</h3>
-      <div class="steps">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
-    const dialog = $('#client-dialog');
-    if (!dialog.open) dialog.showModal();
-  } catch (error) { toast(error.message, true); }
+    renderClientPage(data);
+  } catch (error) {
+    if (!quiet) toast(error.message, true);
+    const next = currentRoute();
+    if (next.view === 'client' && next.id === clientId &&
+        !/missing token|unauthorized/.test(error.message)) {
+      location.hash = '#/clients';
+    }
+  }
+}
+
+function renderClientPage(data) {
+  $('#client-page-title').textContent = data.client.name;
+  $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
+  const tasks = data.tasks.map(task => `
+    <div class="step-line">
+      <span class="index">${statusHtml(task.state)}</span>
+      <span class="kind">${escape(task.flowName || task.flowId || task.name)}</span>
+      <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}${task.result ? ' · 有结果包' : ''}</div>
+      <button class="btn btn-ghost btn-xs" data-open-task="${escape(task.id)}" type="button">详情</button>
+    </div>`).join('');
+  const flows = data.flows.map(flow => `
+    <div class="step-line">
+      <span class="index">${flow.server ? '✓' : '…'}</span>
+      <span class="kind">${escape(flow.name)}</span>
+      <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</div>
+      ${flow.server ? `<button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
+    </div>`).join('');
+  $('#client-detail').innerHTML = `
+    <div class="detail-grid">
+      <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
+      <div class="box"><span>客户端 ID</span><strong class="mono">${escape(data.client.id)}</strong></div>
+      <div class="box"><span>平台</span><strong>${escape(data.client.os)} / ${escape(data.client.arch)}</strong></div>
+      <div class="box"><span>版本</span><strong>${escape(data.client.version)}</strong></div>
+      <div class="box"><span>主机</span><strong>${escape(data.client.hostname)}</strong></div>
+      <div class="box"><span>最后在线</span><strong>${formatTime(data.client.lastSeenAt)}</strong></div>
+      <div class="box"><span>工作流</span><strong>${data.flows.length}</strong></div>
+    </div>
+    <h3><span class="sec">01</span>任务</h3>
+    <div class="steps">${tasks || '<p class="hint">没有任务</p>'}</div>
+    <h3><span class="sec">02</span>本地工作流</h3>
+    <div class="steps">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
 }
 
 function selectedWorkflow() {
@@ -597,7 +643,7 @@ function bind() {
     state.token = token;
     sessionStorage.setItem('cuekeeper-admin-token', token);
     $('#token-dialog').close();
-    void refreshAll().then(connectStream);
+    void refreshAll().then(() => route()).then(connectStream);
   });
   $('#token-cancel').addEventListener('click', () => $('#token-dialog').close());
   $('#token-button').addEventListener('click', openToken);
@@ -612,7 +658,6 @@ function bind() {
   $('#new-task').addEventListener('click', () => openCreateDialog());
   $('#new-task-from-flow').addEventListener('click', () => openCreateDialog(state.flows[0]?.sha256));
   $('#task-close').addEventListener('click', () => $('#task-dialog').close());
-  $('#client-close').addEventListener('click', () => $('#client-dialog').close());
   $('#create-close').addEventListener('click', () => $('#create-dialog').close());
   $('#create-cancel').addEventListener('click', () => $('#create-dialog').close());
   $('#task-pause').addEventListener('click', () => void taskAction('pause'));
@@ -637,8 +682,6 @@ function bind() {
   document.addEventListener('click', event => {
     const task = event.target.closest('[data-open-task]');
     if (task) { event.preventDefault(); void openTask(task.dataset.openTask); return; }
-    const client = event.target.closest('[data-open-client]');
-    if (client) { event.preventDefault(); void openClient(client.dataset.openClient); return; }
     const flowOpen = event.target.closest('[data-flow-open]');
     if (flowOpen) {
       event.preventDefault();
@@ -691,16 +734,16 @@ function bind() {
     } catch (error) { toast(error.message, true); }
   });
   $('#client-new-task').addEventListener('click', () => {
-    const clientId = state.selectedClient?.id;
-    $('#client-dialog').close();
-    openCreateDialog(undefined, clientId);
+    openCreateDialog(undefined, state.selectedClient?.id);
   });
+  window.addEventListener('hashchange', () => { void route(); });
 }
 
 async function start() {
   bind();
   if (!state.token) { openToken(); return; }
   await refreshAll();
+  await route();
   await connectStream();
 }
 
