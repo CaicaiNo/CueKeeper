@@ -1,4 +1,6 @@
 import { hostname, arch as osArch, platform } from 'node:os';
+import { watch } from 'node:fs';
+import type { FSWatcher } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
@@ -71,7 +73,8 @@ export class AgentRuntime {
   private active?: { runner: TaskRunner; task: TaskRecord };
   private heartbeat?: NodeJS.Timeout;
   private updateTimer?: NodeJS.Timeout;
-  private workbenchSyncTimer?: NodeJS.Timeout;
+  private syncTimer?: NodeJS.Timeout;
+  private flowWatcher?: FSWatcher;
   private reconnectAttempt = 0;
   private connectedSinceHello = false;
   private stopped = false;
@@ -110,6 +113,7 @@ export class AgentRuntime {
 
   async start(signal: AbortSignal): Promise<void> {
     this.stopped = false;
+    this.watchFlows();
     let delay = this.options.reconnectBaseMs ?? 1_000;
     for (;;) {
       if (signal.aborted || this.stopped) return;
@@ -143,8 +147,10 @@ export class AgentRuntime {
     this.stopped = true;
     this.clearHeartbeat();
     this.clearUpdateTimer();
-    if (this.workbenchSyncTimer) clearTimeout(this.workbenchSyncTimer);
-    this.workbenchSyncTimer = undefined;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = undefined;
+    this.flowWatcher?.close();
+    this.flowWatcher = undefined;
     this.active?.runner.cancel('Agent stopped');
   }
 
@@ -163,6 +169,7 @@ export class AgentRuntime {
     signal?.throwIfAborted();
     this.settings = response.settings;
     this.startUpdateTimer(response.settings.updateCheckIntervalMs, signal);
+    if (!this.flowWatcher) this.watchFlows();
     this.options.config.lastSyncAt = new Date().toISOString();
     this.options.config.lastVersion = version;
     await writeAgentConfig(this.options.config, this.configPath).catch(() => undefined);
@@ -433,23 +440,44 @@ export class AgentRuntime {
       });
       // A save, import or recording changes the local flows; re-sync so the
       // server library and the client cannot drift apart.
-      if (request.method !== 'GET' && request.method !== 'HEAD' && response.ok) this.scheduleWorkbenchSync();
+      if (request.method !== 'GET' && request.method !== 'HEAD' && response.ok) this.scheduleSync(600);
     } catch (error) {
       this.log('warn', `workbench mirror failed: ${error instanceof Error ? error.message : String(error)}`);
       await respond(502, 'The client workbench did not answer');
     }
   }
 
-  private scheduleWorkbenchSync() {
+  private scheduleSync(delayMs: number) {
     if (this.stopped) return;
-    if (this.workbenchSyncTimer) clearTimeout(this.workbenchSyncTimer);
-    this.workbenchSyncTimer = setTimeout(() => {
-      this.workbenchSyncTimer = undefined;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = undefined;
       void this.sync().catch(error => {
-        this.log('warn', `workbench sync failed: ${error instanceof Error ? error.message : String(error)}`);
+        this.log('warn', `workflow sync failed: ${error instanceof Error ? error.message : String(error)}`);
       });
-    }, 600);
-    this.workbenchSyncTimer.unref?.();
+    }, delayMs);
+    this.syncTimer.unref?.();
+  }
+
+  /**
+   * A recording or a local edit writes `*.flow.json` next to the others; push
+   * it to the server without waiting for a restart or a manual sync.
+   */
+  private watchFlows() {
+    if (this.flowWatcher || this.stopped) return;
+    try {
+      this.flowWatcher = watch(this.flowsDir, { persistent: false }, (_event, filename) => {
+        if (typeof filename === 'string' && !filename.endsWith('.flow.json')) return;
+        this.scheduleSync(1_200);
+      });
+      this.flowWatcher.on('error', error => {
+        this.log('warn', `workflow watcher stopped: ${error instanceof Error ? error.message : String(error)}`);
+        this.flowWatcher?.close();
+        this.flowWatcher = undefined;
+      });
+    } catch (error) {
+      this.log('warn', `cannot watch the workflow directory: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async connect(signal: AbortSignal): Promise<void> {

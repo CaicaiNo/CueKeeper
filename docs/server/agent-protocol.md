@@ -46,8 +46,9 @@ cuekeeper agent update
 - 直接运行 CLI 的 `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
+- agent 会监听工作流目录：录制完成或本地保存修订后自动 debounce sync；管理台的「立即同步」只是强制重扫的兜底，正常不需要点。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传前在 `~/.cuekeeper/agent-reports/` 保留一份 0600 本地副本，并带上 `X-Report-Sha256`。瞬时失败按指数退避重试；最终失败只记日志并保留本地副本，不重跑任务。报告摘要与任务工作流不一致时不上传。纯 `shell` 任务的步骤结果仍通过事件回传。
-- 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、镜像页标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
+- 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、工作台标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
 
 ## 远程工作台镜像
 
