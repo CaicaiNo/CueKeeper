@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
-  AgentEvent, AgentHello, AgentSyncRequest, AgentSyncResponse, EnrollRequest, EnrollResponse,
+  AgentEvent, AgentHello, AgentHttpResponse, AgentSyncRequest, AgentSyncResponse, EnrollRequest, EnrollResponse,
   TaskResult, UpdateManifest,
 } from '@cuekeeper/shared/protocol';
 import { paths } from '@cuekeeper/shared/protocol';
@@ -185,6 +185,11 @@ export class AgentHttp {
       headers: { 'Content-Type': 'application/json', 'X-Report-Sha256': sha256 },
     });
     return await response.json() as TaskResult;
+  }
+
+  /** Answer one `http.request` from the server's workbench mirror. */
+  async proxyResponse(payload: AgentHttpResponse): Promise<void> {
+    await this.request(paths.agentProxy, { method: 'POST', body: JSON.stringify(payload) });
   }
 
   async downloadFlow(sha256: string): Promise<Uint8Array> {

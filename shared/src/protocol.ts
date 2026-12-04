@@ -26,6 +26,7 @@ export const limits = {
   maxReportJsonBytes: 16_777_216,
   maxReportBundleBytes: 268_435_456,
   maxReleaseBytes: 1_073_741_824,
+  maxProxyBodyBytes: 8_388_608,
   maxNameLength: 256,
   maxIdLength: 64,
 } as const;
@@ -212,6 +213,8 @@ export interface ClientFlowSummary {
 export interface ClientRecord {
   id: string;
   name: string;
+  /** Server-side display name; the enrollment name stays in `name`. */
+  alias?: string;
   hostname?: string;
   os?: string;
   arch?: string;
@@ -414,7 +417,8 @@ export type ServerEventType =
   | 'task.cancelled'
   | 'flow.sync'
   | 'release.available'
-  | 'server.notice';
+  | 'server.notice'
+  | 'http.request';
 
 export interface ServerEventBase {
   seq: number;
@@ -454,13 +458,37 @@ export interface ServerNoticeEvent extends ServerEventBase {
   message: string;
 }
 
+/** One HTTP request the server forwards to the client's local workbench. */
+export interface AgentHttpRequest {
+  requestId: string;
+  method: string;
+  /** Absolute path on the workbench, including the query string. */
+  path: string;
+  headers: Record<string, string>;
+  bodyBase64?: string;
+}
+
+/** The client's answer to an `http.request`, relayed back to the admin browser. */
+export interface AgentHttpResponse {
+  requestId: string;
+  status: number;
+  headers: Record<string, string>;
+  bodyBase64: string;
+}
+
+export interface HttpRequestEvent extends ServerEventBase {
+  type: 'http.request';
+  request: AgentHttpRequest;
+}
+
 export type ServerEvent =
   | TaskAssignedEvent
   | TaskUpdatedEvent
   | TaskStateEvent
   | FlowSyncEvent
   | ReleaseAvailableEvent
-  | ServerNoticeEvent;
+  | ServerNoticeEvent
+  | HttpRequestEvent;
 
 /** Admin SSE messages; task events carry the raw agent event for live tables. */
 export type AdminEventType =
@@ -565,11 +593,13 @@ export const paths = {
   agentEvents: '/api/v1/agent/events',
   agentFlow: (sha256: string) => `/api/v1/agent/flows/${sha256}`,
   agentTaskReport: (taskId: string) => `/api/v1/agent/tasks/${taskId}/report`,
+  agentProxy: '/api/v1/agent/proxy',
   agentUpdate: '/api/v1/agent/update',
   adminOverview: '/api/v1/admin/overview',
   adminClients: '/api/v1/admin/clients',
   adminClient: (id: string) => `/api/v1/admin/clients/${id}`,
   adminClientFlows: (id: string) => `/api/v1/admin/clients/${id}/flows`,
+  adminClientRemote: (id: string) => `/api/v1/admin/clients/${id}/remote`,
   adminFlows: '/api/v1/admin/flows',
   adminFlow: (sha256: string) => `/api/v1/admin/flows/${sha256}`,
   adminTasks: '/api/v1/admin/tasks',

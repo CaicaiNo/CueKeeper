@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -253,6 +254,69 @@ test('a report whose workflow digest does not match the task is not uploaded', a
   controller.abort();
   await started;
   assert.deepEqual(uploads, []);
+});
+
+test('workbench mirror requests are forwarded with the loopback origin and local config is refused', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const seen = [];
+  const workbench = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      seen.push({ method: request.method, url: request.url, origin: request.headers.origin, body });
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ ok: true, body }));
+    });
+  });
+  await new Promise(resolve => workbench.listen(0, '127.0.0.1', resolve));
+  t.after(() => workbench.close());
+  const origin = `http://127.0.0.1:${workbench.address().port}`;
+  const controller = new AbortController();
+  const answers = [];
+  let synced = 0;
+  let resolveAnswers;
+  const answered = new Promise(resolve => { resolveAnswers = resolve; });
+  const record = body => Buffer.from(body).toString('base64');
+  const http = {
+    async sync() { synced += 1; return syncResponse(); },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async proxyResponse(payload) {
+      answers.push(payload);
+      if (answers.length === 2) resolveAnswers();
+    },
+    async *stream(signal) {
+      yield { event: 'http.request', data: { request: {
+        requestId: 'pxy_1', method: 'POST', path: '/api/state',
+        headers: { 'content-type': 'application/json', 'x-cuekeeper-workbench': '1' },
+        bodyBase64: record('{"session":null}'),
+      } } };
+      yield { event: 'http.request', data: { request: {
+        requestId: 'pxy_2', method: 'POST', path: '/api/sudo/status',
+        headers: { 'content-type': 'application/json', 'x-cuekeeper-workbench': '1' },
+      } } };
+      while (!signal.aborted) await sleep(5);
+    },
+  };
+  const runtime = new AgentRuntime({
+    config: config(root), configPath: join(root, 'agent.json'), http,
+    workbenchUrl: origin, sleep: async () => undefined,
+  });
+  const started = runtime.start(controller.signal);
+  await Promise.race([answered, sleep(2_000)]);
+  controller.abort();
+  await started;
+  assert.equal(seen.length, 1, 'the blocked path must never reach the workbench');
+  assert.deepEqual(seen[0], { method: 'POST', url: '/api/state', origin, body: '{"session":null}' });
+  const byId = Object.fromEntries(answers.map(answer => [answer.requestId, answer]));
+  assert.equal(byId.pxy_1.status, 200);
+  assert.equal(JSON.parse(Buffer.from(byId.pxy_1.bodyBase64, 'base64').toString()).ok, true);
+  assert.equal(byId.pxy_2.status, 403);
+  assert.match(JSON.parse(Buffer.from(byId.pxy_2.bodyBase64, 'base64').toString()).error, /client-local/);
+  // A successful mutating request re-syncs so server and client agree.
+  await sleep(750);
+  assert.ok(synced >= 2, `expected a follow-up sync, saw ${synced}`);
 });
 
 test('reconnect retries the stream with backoff and accepts a fresh hello', async t => {

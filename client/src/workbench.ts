@@ -1723,6 +1723,7 @@ export async function startWorkbench(options: {
       const address = server.address();
       if (!address || typeof address === 'string') return reject(new Error('Could not bind workbench'));
       origin = `http://127.0.0.1:${address.port}`;
+      agent.workbenchUrl = origin;
       resolve();
     });
   });
