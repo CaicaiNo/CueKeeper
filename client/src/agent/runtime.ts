@@ -1,6 +1,4 @@
 import { hostname, arch as osArch, platform } from 'node:os';
-import { watch } from 'node:fs';
-import type { FSWatcher } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
@@ -70,7 +68,6 @@ export class AgentRuntime {
   private heartbeat?: NodeJS.Timeout;
   private updateTimer?: NodeJS.Timeout;
   private syncTimer?: NodeJS.Timeout;
-  private flowWatcher?: FSWatcher;
   private reconnectAttempt = 0;
   private connectedSinceHello = false;
   private stopped = false;
@@ -107,7 +104,6 @@ export class AgentRuntime {
 
   async start(signal: AbortSignal): Promise<void> {
     this.stopped = false;
-    this.watchFlows();
     let delay = this.options.reconnectBaseMs ?? 1_000;
     for (;;) {
       if (signal.aborted || this.stopped) return;
@@ -143,8 +139,6 @@ export class AgentRuntime {
     this.clearUpdateTimer();
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = undefined;
-    this.flowWatcher?.close();
-    this.flowWatcher = undefined;
     this.active?.runner.cancel('Agent stopped');
   }
 
@@ -163,7 +157,6 @@ export class AgentRuntime {
     signal?.throwIfAborted();
     this.settings = response.settings;
     this.startUpdateTimer(response.settings.updateCheckIntervalMs, signal);
-    if (!this.flowWatcher) this.watchFlows();
     this.options.config.lastSyncAt = new Date().toISOString();
     this.options.config.lastVersion = version;
     await writeAgentConfig(this.options.config, this.configPath).catch(() => undefined);
@@ -417,27 +410,6 @@ export class AgentRuntime {
       });
     }, delayMs);
     this.syncTimer.unref?.();
-  }
-
-  /**
-   * A recording or a local edit writes `*.flow.json` next to the others; push
-   * it to the server without waiting for a restart or a manual sync.
-   */
-  private watchFlows() {
-    if (this.flowWatcher || this.stopped) return;
-    try {
-      this.flowWatcher = watch(this.flowsDir, { persistent: false }, (_event, filename) => {
-        if (typeof filename === 'string' && !filename.endsWith('.flow.json')) return;
-        this.scheduleSync(1_200);
-      });
-      this.flowWatcher.on('error', error => {
-        this.log('warn', `workflow watcher stopped: ${error instanceof Error ? error.message : String(error)}`);
-        this.flowWatcher?.close();
-        this.flowWatcher = undefined;
-      });
-    } catch (error) {
-      this.log('warn', `cannot watch the workflow directory: ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
 
   private async connect(signal: AbortSignal): Promise<void> {
