@@ -84,7 +84,34 @@ export class FlowService {
     }
     const flows = inventory.map(summary);
     client.flows = flows;
-    return flows.filter(flow => !this.store.flowFor(flow.sha256)).map(flow => flow.sha256);
+    const missing = flows.filter(flow => !this.store.flowFor(flow.sha256)).map(flow => flow.sha256);
+    await this.prune();
+    return missing;
+  }
+
+  /**
+   * The library is the union of what clients currently have plus documents an
+   * existing task still references. Old recording/edit revisions disappear on
+   * the next sync instead of accumulating forever.
+   */
+  async prune() {
+    const live = new Set<string>();
+    for (const client of this.store.state.clients) {
+      for (const flow of client.flows) live.add(flow.sha256);
+    }
+    for (const task of this.store.state.tasks) {
+      if (task.flowSha256) live.add(task.flowSha256);
+      for (const step of task.steps) {
+        if (step.kind === 'flow') live.add(step.flowSha256);
+      }
+    }
+    const stale = this.store.state.flows.filter(flow => !live.has(flow.sha256));
+    for (const flow of stale) {
+      this.store.removeFlow(flow.sha256);
+      await rm(this.store.flowPath(flow.sha256), { force: true }).catch(() => undefined);
+    }
+    if (stale.length) await this.store.persist();
+    return stale.length;
   }
 
   /**

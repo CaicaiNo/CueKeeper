@@ -653,3 +653,33 @@ test('deletes finished tasks but refuses an active one', async t => {
   assert.equal(refused.body.error.code, 'TASK_RUNNING');
   await call(server, `/api/v1/admin/tasks/${active}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
 });
+
+test('prunes server flows that no client or task references', async t => {
+  const { server } = await serverFor(t);
+  const upload = async () => {
+    const response = await fetch(`${server.url}/api/v1/agent/flows/${flowSha}`, {
+      method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: flowBytes,
+    });
+    assert.equal(response.status, 200);
+  };
+  const flowList = async () => (await call(server, '/api/v1/admin/flows', { token: 'admin-token' })).body.flows;
+
+  await upload();
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), true);
+  await syncAgent(server, 'agent-token', []);
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), false);
+  const gone = await call(server, `/api/v1/admin/flows/${flowSha}`, { token: 'admin-token' });
+  assert.equal(gone.status, 404);
+
+  await upload();
+  const task = (await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'keeps flow', clientIds: ['agent-1'], flowSha256: flowSha, queueOnly: true },
+  })).body.tasks[0];
+  await syncAgent(server, 'agent-token', []);
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), true);
+
+  await call(server, `/api/v1/admin/tasks/${task.id}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+  await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), false);
+});

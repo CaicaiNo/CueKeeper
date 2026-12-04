@@ -259,11 +259,14 @@ export class AdminApi {
 
   async deleteTask(taskId: string) {
     await this.tasks.remove(taskId);
+    await this.flows.prune();
     return { deleted: taskId };
   }
 
   async deleteFinishedTasks(clientId: string) {
-    return this.tasks.removeFinished(clientId);
+    const result = await this.tasks.removeFinished(clientId);
+    await this.flows.prune();
+    return result;
   }
 
   async patchTask(taskId: string, request: IncomingMessage) {

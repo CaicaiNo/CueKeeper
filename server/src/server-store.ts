@@ -393,6 +393,14 @@ export class ServerStore {
     return task;
   }
 
+  removeFlow(sha256: string) {
+    const flow = this.flowsBySha.get(sha256);
+    if (!flow) return undefined;
+    this.state.flows = this.state.flows.filter(candidate => candidate.sha256 !== sha256);
+    this.flowsBySha.delete(sha256);
+    return flow;
+  }
+
   releaseFor(releaseId: string) {
     return this.releasesById.get(releaseId);
   }

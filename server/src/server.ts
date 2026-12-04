@@ -272,6 +272,7 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
   const tasks = new TaskService(store, hub, eventLog, config.settings);
   const flows = new FlowService(store);
   await flows.hydrate();
+  await flows.prune();
   const releases = new ReleaseService(store, config.settings);
   const results = new ResultService(store, tasks);
   const remote = new RemoteService(hub);
