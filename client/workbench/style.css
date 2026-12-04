@@ -123,7 +123,7 @@ button:disabled { cursor: default; }
 .brand { display: flex; align-items: center; gap: 9px; flex: none; font-weight: 700; font-size: 15px; letter-spacing: -.02em; }
 .mark {
   width: 28px; height: 28px; flex: none;
-  background: url('/icon.png') center / contain no-repeat;
+  background: url('icon.png') center / contain no-repeat;
 }
 .topbar-divider { width: 1px; height: 20px; flex: none; background: var(--line); }
 .session-name {

@@ -47,6 +47,27 @@ cuekeeper agent update
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传失败只记日志，不重跑任务。纯 `shell` 任务的步骤结果仍通过事件回传。
+- 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、镜像页标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
+
+## 远程工作台镜像
+
+管理台客户端详情页的「工作台」标签打开的是客户端本机的真实工作台页面，用于查看当前录制/回放进度并编辑、保存、运行流程。
+
+```text
+浏览器 /admin/remote/<clientId>/
+  -> 服务端 RemoteService
+  -> SSE http.request 帧
+  -> agent fetch http://127.0.0.1:<workbench-port>/<path>
+  -> POST /api/v1/agent/proxy 回传状态、头和 base64 响应体
+```
+
+- `POST /api/v1/admin/clients/{id}/remote` 需要 admin token，且客户端必须在线；返回带一次性 key 的入口 URL。
+- 首次导航用 key 换一个 `HttpOnly`、`Path=/admin/remote/<id>/` 的会话 cookie，有效期 15 分钟并在每次请求时续期；子资源靠 cookie 鉴权。
+- 请求体上限 8 MiB；普通请求 60 秒超时，`/api/run` 允许 15 分钟。管理台只做隧道，不复制客户端的业务逻辑。
+- **客户端本地配置不开放给服务端**：`/api/import`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp` 会被 agent 直接拒绝（403）；`/api/batch/open` 仍允许，因为它是从客户端队列里选中一条工作流来编辑。页面在镜像模式下还会隐藏导入目录、连接服务器、使用引导入口，并标注「本地配置只读」。
+- 一致性：镜像页里任何成功的非 GET 操作（保存、编辑、录制、批量修改）都会让 agent 在 600 ms 后自动 `sync` 一次，把新增/修改的工作流按 SHA-256 上报，避免服务端库存与客户端本地文件长期不一致。
+- 服务端下发/修改的任务仍走原有 `task.assigned` / `task.updated` SSE；断线重连后用 sync 快照恢复，不需要镜像通道。
+- Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有镜像，`http.request` 会返回 503。
 
 ## 接入流程
 
@@ -381,7 +402,7 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | GET | `/api/v1/admin/overview` | 汇总计数 |
 | GET | `/api/v1/admin/clients` | 客户端列表（不含 token 摘要） |
 | GET | `/api/v1/admin/clients/{id}` | 客户端 + 任务 + 本地工作流 |
-| PATCH | `/api/v1/admin/clients/{id}` | 改名、标签、禁用 |
+| PATCH | `/api/v1/admin/clients/{id}` | 设置别名（`alias`，留空清除）、enrollment 名称、标签、禁用 |
 | GET | `/api/v1/admin/tasks?clientId=&state=&limit=` | 任务列表 |
 | POST | `/api/v1/admin/tasks` | 下发任务；首选 `{ name, clientIds, flowSha256, inputs? }`，也接受显式 `steps` |
 | GET | `/api/v1/admin/tasks/{id}` | 任务 + 客户端 |

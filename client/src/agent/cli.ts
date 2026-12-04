@@ -33,7 +33,7 @@ export async function runAgentCli(args: string[], context: AgentCliContext): Pro
   if (!subcommand || subcommand === 'help' || subcommand === '--help') {
     write(context, [
       ' Usage: cuekeeper agent enroll --server <url> --token <enrollment-token> --name <name>',
-      '        cuekeeper agent start [--config <path>] [--allow-shell|--no-allow-shell] [--flows <dir>] [--auto-update]',
+      '        cuekeeper agent start [--config <path>] [--allow-shell|--no-allow-shell] [--flows <dir>] [--auto-update] [--workbench <url>]',
       '        cuekeeper agent status [--config <path>]',
       '        cuekeeper agent update [--config <path>]',
       '',
@@ -66,7 +66,7 @@ export async function runAgentCli(args: string[], context: AgentCliContext): Pro
       args: rest,
       options: {
         config: { type: 'string' }, 'allow-shell': { type: 'boolean' }, 'no-allow-shell': { type: 'boolean' },
-        flows: { type: 'string' }, 'auto-update': { type: 'boolean' },
+        flows: { type: 'string' }, 'auto-update': { type: 'boolean' }, workbench: { type: 'string' },
       },
     });
     const path = configPath(values, home);
@@ -77,6 +77,7 @@ export async function runAgentCli(args: string[], context: AgentCliContext): Pro
       allowShell: values['allow-shell'] === true && values['no-allow-shell'] !== true,
       flowsDir: typeof values.flows === 'string' ? values.flows : config.flowsDir ?? defaultFlowsDir(home),
       autoUpdate: values['auto-update'] === true,
+      ...(typeof values.workbench === 'string' ? { workbenchUrl: values.workbench } : {}),
       log: (level, message) => (context.stderr ?? (value => process.stderr.write(value)))(`${level}: ${message}\n`),
     });
     write(context, `agent ${config.clientId} connecting to ${config.server}\n`);

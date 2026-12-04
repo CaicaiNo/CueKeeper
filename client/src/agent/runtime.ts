@@ -2,8 +2,10 @@ import { hostname, arch as osArch, platform } from 'node:os';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  AgentEvent, AgentHello, AgentSettings, AgentSyncResponse, ServerEvent, TaskRecord, UpdateManifest,
+  AgentEvent, AgentHello, AgentHttpRequest, AgentHttpResponse, AgentSettings, AgentSyncResponse, ServerEvent,
+  TaskRecord, UpdateManifest,
 } from '@cuekeeper/shared/protocol';
+import { limits } from '@cuekeeper/shared/protocol';
 import { AgentApiError, AgentHttp } from './client.js';
 import type { AgentConfig } from './config.js';
 import { readAgentConfig, writeAgentConfig, defaultFlowsDir, defaultAgentConfigPath } from './config.js';
@@ -29,6 +31,8 @@ export interface AgentRuntimeOptions {
   allowShell?: boolean;
   flowsDir?: string;
   autoUpdate?: boolean;
+  /** Local workbench origin for the server's mirrored view (loopback only). */
+  workbenchUrl?: string;
   http?: AgentHttp;
   sleep?: Sleep;
   runner?: (task: TaskRecord, allowShell: boolean) => TaskRunner;
@@ -63,6 +67,7 @@ export class AgentRuntime {
   private active?: { runner: TaskRunner; task: TaskRecord };
   private heartbeat?: NodeJS.Timeout;
   private updateTimer?: NodeJS.Timeout;
+  private workbenchSyncTimer?: NodeJS.Timeout;
   private reconnectAttempt = 0;
   private connectedSinceHello = false;
   private stopped = false;
@@ -70,6 +75,7 @@ export class AgentRuntime {
   private readonly flowsDir: string;
   private readonly allowShell: boolean;
   private readonly configPath: string;
+  private readonly workbenchUrl?: string;
 
   constructor(private readonly options: AgentRuntimeOptions) {
     this.http = options.http ?? new AgentHttp({ server: options.config.server, token: options.config.token });
@@ -80,6 +86,7 @@ export class AgentRuntime {
     this.flowsDir = options.flowsDir ?? options.config.flowsDir ?? defaultFlowsDir();
     this.allowShell = options.allowShell === true;
     this.configPath = options.configPath ?? defaultAgentConfigPath();
+    this.workbenchUrl = options.workbenchUrl?.replace(/\/+$/, '');
   }
 
   status(): AgentStatus {
@@ -130,6 +137,8 @@ export class AgentRuntime {
     this.stopped = true;
     this.clearHeartbeat();
     this.clearUpdateTimer();
+    if (this.workbenchSyncTimer) clearTimeout(this.workbenchSyncTimer);
+    this.workbenchSyncTimer = undefined;
     this.active?.runner.cancel('Agent stopped');
   }
 
@@ -304,7 +313,103 @@ export class AgentRuntime {
     if (event === 'server.notice') {
       const value = data as { level?: string; message?: string };
       if (value.message) this.log(value.level === 'warning' ? 'warn' : 'info', value.message);
+      return;
     }
+    if (event === 'http.request') {
+      const value = data as { request?: AgentHttpRequest };
+      if (value.request) void this.forwardWorkbenchRequest(value.request, signal);
+    }
+  }
+
+  /** Workbench operations that only make sense on the client's own machine. */
+  private localOnlyPath(path: string): boolean {
+    const pathname = path.split('?')[0];
+    if (pathname === '/mcp' || pathname === '/api/import' || pathname === '/api/report/export') return true;
+    return ['/api/guide/', '/api/sudo/', '/api/batch/reveal',
+      '/api/batch/alias', '/api/batch/copy', '/api/batch/delete']
+      .some(prefix => pathname === prefix || pathname.startsWith(prefix));
+  }
+
+  private async forwardWorkbenchRequest(request: AgentHttpRequest, signal: AbortSignal): Promise<void> {
+    const respond = (status: number, message: string) => this.http.proxyResponse({
+      requestId: request.requestId,
+      status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      bodyBase64: Buffer.from(JSON.stringify({ error: message })).toString('base64'),
+    }).catch(() => undefined);
+    if (!this.workbenchUrl) {
+      await respond(503, 'The workbench is not running on this client');
+      return;
+    }
+    if (typeof request.path !== 'string' || !request.path.startsWith('/') || this.localOnlyPath(request.path)) {
+      await respond(403, 'This is client-local configuration and cannot be changed from the server');
+      return;
+    }
+    let target: URL;
+    try {
+      target = new URL(request.path, `${this.workbenchUrl}/`);
+    } catch {
+      await respond(400, 'The mirrored path is invalid');
+      return;
+    }
+    const base = new URL(this.workbenchUrl);
+    if (target.origin !== base.origin) {
+      await respond(403, 'The mirrored path leaves the workbench origin');
+      return;
+    }
+    const body = request.bodyBase64 === undefined ? undefined : Buffer.from(request.bodyBase64, 'base64');
+    if (body !== undefined && body.byteLength > limits.maxProxyBodyBytes) {
+      await respond(413, 'The mirrored request body is too large');
+      return;
+    }
+    const headers = new Headers();
+    for (const name of ['content-type', 'accept', 'x-cuekeeper-workbench', 'x-cuekeeper-mcp']) {
+      const value = request.headers?.[name];
+      if (typeof value === 'string') headers.set(name, value);
+    }
+    // The workbench stamps its own origin on POST requests; the browser's
+    // origin is the server, so present the loopback origin the client expects.
+    headers.set('origin', base.origin);
+    try {
+      const response = await fetch(target, {
+        method: request.method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]),
+      });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.byteLength > limits.maxProxyBodyBytes * 2) {
+        await respond(502, 'The workbench response is too large to mirror');
+        return;
+      }
+      const responseHeaders: Record<string, string> = {};
+      const type = response.headers.get('content-type');
+      if (type) responseHeaders['content-type'] = type;
+      await this.http.proxyResponse({
+        requestId: request.requestId,
+        status: response.status,
+        headers: responseHeaders,
+        bodyBase64: bytes.toString('base64'),
+      });
+      // A save, import or recording changes the local flows; re-sync so the
+      // server library and the client cannot drift apart.
+      if (request.method !== 'GET' && request.method !== 'HEAD' && response.ok) this.scheduleWorkbenchSync();
+    } catch (error) {
+      this.log('warn', `workbench mirror failed: ${error instanceof Error ? error.message : String(error)}`);
+      await respond(502, 'The client workbench did not answer');
+    }
+  }
+
+  private scheduleWorkbenchSync() {
+    if (this.stopped) return;
+    if (this.workbenchSyncTimer) clearTimeout(this.workbenchSyncTimer);
+    this.workbenchSyncTimer = setTimeout(() => {
+      this.workbenchSyncTimer = undefined;
+      void this.sync().catch(error => {
+        this.log('warn', `workbench sync failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }, 600);
+    this.workbenchSyncTimer.unref?.();
   }
 
   private async connect(signal: AbortSignal): Promise<void> {

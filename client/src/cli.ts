@@ -72,7 +72,7 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper ime unlock --run <run-id> [--json]
   cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--auto-checkpoints] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
   cuekeeper agent enroll --server <url> --token <enrollment-token> --name <name>
-  cuekeeper agent start [--config <path>] [--allow-shell|--no-allow-shell] [--flows <dir>] [--auto-update]
+  cuekeeper agent start [--config <path>] [--allow-shell|--no-allow-shell] [--flows <dir>] [--auto-update] [--workbench <url>]
   cuekeeper agent status [--config <path>]
   cuekeeper agent update [--config <path>]
   cuekeeper mcp                              (stdio MCP bridge for external AI clients)

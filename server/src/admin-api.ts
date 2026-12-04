@@ -134,9 +134,11 @@ export class AdminApi {
     const value = await readJson(request, 128 * 1024);
     if (!isRecord(value)) throw errors.badRequest('Client patch must be an object');
     const name = text(value.name, 'name', limits.maxNameLength);
+    const alias = text(value.alias, 'alias', limits.maxNameLength);
     const labels = value.labels;
     const disabled = bool(value.disabled, 'disabled');
     if (name !== undefined) client.name = name;
+    if (alias !== undefined) client.alias = alias.trim() || undefined;
     if (labels !== undefined) {
       if (!Array.isArray(labels) || labels.length > 32 ||
           labels.some(item => typeof item !== 'string' || item.length > 256)) {

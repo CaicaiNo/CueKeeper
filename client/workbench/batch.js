@@ -2,6 +2,10 @@ import { createDom } from './dom.js';
 
 const { el, button, muted, empty } = createDom(document);
 
+// File/folder management stays on the client; a server mirror can still pick,
+// run and read reports through the queue.
+const remote = window.__CUEKEEPER_REMOTE__ === true;
+
 const TONES = { passed: 'success', failed: 'error', blocked: 'warning', error: 'error', interrupted: 'error' };
 const LABELS = {
   passed: '通过', failed: '失败', blocked: '阻塞', error: '错误', interrupted: '已中断', pending: '待运行',
@@ -128,6 +132,7 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
     $('batch-export').onclick = exportSummary;
     $('batch-open-summary').onclick = openSummary;
     $('batch-delete-selected').onclick = deleteSelectedDialog;
+    if (remote) $('batch-delete-selected').hidden = true;
     $('batch-select-all').onchange = event => {
       for (const item of state.snapshot?.items ?? []) {
         state.picks.set(item.path, event.target.checked);
@@ -341,10 +346,12 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         el('strong', {}, item.name),
         el('small', {}, item.file)),
       menuItem('打开工作流', () => void openFlow(item.path)),
-      menuItem('打开文件夹', () => void revealFolder(item)),
-      menuItem('改别名', () => renameDialog(item), { disabled: locked }),
-      menuItem('复制工作流', () => void copyWorkflow(item), { disabled: locked }),
-      menuItem('删除工作流', () => deleteDialog(item), { disabled: locked, danger: true }),
+      ...(remote ? [] : [
+        menuItem('打开文件夹', () => void revealFolder(item)),
+        menuItem('改别名', () => renameDialog(item), { disabled: locked }),
+        menuItem('复制工作流', () => void copyWorkflow(item), { disabled: locked }),
+        menuItem('删除工作流', () => deleteDialog(item), { disabled: locked, danger: true }),
+      ]),
     );
     contextMenu.hidden = false;
     const width = contextMenu.offsetWidth;
@@ -433,14 +440,16 @@ export function createBatchView({ api, status, dialog, setMode, openFlow, appLab
         ? `${categoryLabel(failure)} · ${failure.stepId ?? failure.code ?? '—'}`
         : (last?.status === 'passed' ? '—' : '')),
       el('span', { className: 'cell-report' },
-        button('', () => void copyWorkflow(item), {
-          style: 'small', icon: 'copy', iconOnly: true, title: '复制工作流',
-          disabled: state.busy || state.snapshot?.running,
-        }),
-        button('', () => deleteDialog(item), {
-          style: 'small danger', icon: 'trash', iconOnly: true, title: '删除工作流',
-          disabled: state.busy || state.snapshot?.running,
-        }))));
+        ...(remote ? [] : [
+          button('', () => void copyWorkflow(item), {
+            style: 'small', icon: 'copy', iconOnly: true, title: '复制工作流',
+            disabled: state.busy || state.snapshot?.running,
+          }),
+          button('', () => deleteDialog(item), {
+            style: 'small danger', icon: 'trash', iconOnly: true, title: '删除工作流',
+            disabled: state.busy || state.snapshot?.running,
+          }),
+        ]))));
   }
 
   function detail() {

@@ -146,6 +146,27 @@ body.client-route .main-tabs { display: none; }
   width: fit-content;
 }
 .back-link:hover { color: var(--color-primary); }
+.client-view-tabs { margin: 0 0 12px; width: fit-content; }
+.client-view-tabs .tab { font-size: 12px; }
+.client-remote { display: flex; flex-direction: column; gap: 8px; }
+.remote-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.remote-bar .button-group { flex: none; }
+#client-frame {
+  width: 100%;
+  height: calc(100vh - 216px);
+  min-height: 480px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+  background: var(--color-base-100);
+  box-shadow: var(--shadow-1);
+}
 
 .table-wrap {
   border: 1px solid var(--line-soft);

@@ -6,6 +6,8 @@
  */
 
 const healthHeader = 'x-cuekeeper-workbench';
+// Empty locally; the server mirror sets it to /admin/remote/<clientId>.
+const API_BASE = window.__CUEKEEPER_API_BASE__ ?? '';
 
 const permissionCopy = {
   accessibility: {
@@ -93,7 +95,7 @@ export function createGuide({ dialog, dom, onStart }) {
 
   async function requestPermissions() {
     try {
-      await fetch('/api/guide/request-recorder-permissions', {
+      await fetch(`${API_BASE}/api/guide/request-recorder-permissions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [healthHeader]: '1' },
         body: '{}',
@@ -111,7 +113,7 @@ export function createGuide({ dialog, dom, onStart }) {
     await revealRecorder();
     await new Promise(resolve => setTimeout(resolve, 220));
     try {
-      await fetch('/api/guide/open-settings', {
+      await fetch(`${API_BASE}/api/guide/open-settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [healthHeader]: '1' },
         body: JSON.stringify({ id }),
@@ -124,7 +126,7 @@ export function createGuide({ dialog, dom, onStart }) {
 
   async function revealRecorder() {
     try {
-      await fetch('/api/guide/reveal-recorder', {
+      await fetch(`${API_BASE}/api/guide/reveal-recorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [healthHeader]: '1' },
         body: '{}',
@@ -139,7 +141,7 @@ export function createGuide({ dialog, dom, onStart }) {
     try {
       // Copy through the workbench: pbcopy is the clipboard System Settings
       // pastes from, and it does not depend on WKWebView clipboard support.
-      const response = await fetch('/api/guide/copy-recorder-path', {
+      const response = await fetch(`${API_BASE}/api/guide/copy-recorder-path`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [healthHeader]: '1' },
         body: '{}',
@@ -175,7 +177,7 @@ export function createGuide({ dialog, dom, onStart }) {
     checking = true;
     renderHealth();
     try {
-      const response = await fetch('/api/record/health', { headers: { [healthHeader]: '1' } });
+      const response = await fetch(`${API_BASE}/api/record/health`, { headers: { [healthHeader]: '1' } });
       health = await response.json();
     } catch {
       health = undefined;

@@ -144,12 +144,27 @@
           <h2 id="client-page-title" class="card-title">客户端</h2>
         </div>
         <div class="button-group">
+          <button class="btn btn-sm" type="button" id="client-alias">设置别名</button>
           <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
           <button class="btn btn-sm" type="button" id="client-sync">同步工作流</button>
           <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
         </div>
       </div>
+      <div class="tabs tabs-box client-view-tabs" role="tablist" aria-label="客户端视图">
+        <a class="tab tab-active" id="client-tab-overview" href="#/clients" role="tab" aria-selected="true">任务概览</a>
+        <a class="tab" id="client-tab-workbench" href="#/clients" role="tab" aria-selected="false">工作台</a>
+      </div>
       <div id="client-detail" class="detail panel-card"></div>
+      <div id="client-remote" class="client-remote" hidden>
+        <div class="remote-bar">
+          <span>客户端工作台的实时镜像；录制、回放和流程编辑都在客户端本机执行。</span>
+          <div class="button-group">
+            <button class="btn btn-sm" type="button" id="client-frame-reload">重新加载</button>
+            <button class="btn btn-sm" type="button" id="client-frame-open">新标签打开</button>
+          </div>
+        </div>
+        <iframe id="client-frame" title="客户端工作台"></iframe>
+      </div>
     </section>
   </main>
 

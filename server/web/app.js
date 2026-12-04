@@ -50,6 +50,9 @@ function formatTime(iso) {
 function statusHtml(value) {
   return `<span class="status ${escape(value)}">${escape(labels[value] ?? value)}</span>`;
 }
+function clientLabel(client) {
+  return client?.alias || client?.name || client?.id || '–';
+}
 function toast(message, bad = false) {
   const element = $('#toast');
   element.textContent = message;
@@ -139,7 +142,7 @@ function renderClients() {
   body.innerHTML = state.clients.map(client => `
     <tr>
       <td>${statusHtml(client.status)}</td>
-      <td>${escape(client.name)}<div class="mono">${escape(client.id)}</div></td>
+      <td>${escape(clientLabel(client))}<div class="mono">${escape(client.id)}</div></td>
       <td>${escape(client.version)}</td>
       <td>${escape(client.os)} / ${escape(client.arch)}</td>
       <td>${client.activeTaskId ? `<button class="btn btn-ghost btn-xs" data-open-task="${escape(client.activeTaskId)}" type="button">${escape(shortSha(client.activeTaskId))}</button>` : '–'}</td>
@@ -176,7 +179,7 @@ function renderTasks() {
     <tr>
       <td>${statusHtml(task.state)}</td>
       <td>${escape(task.name)}<div class="mono">${escape(task.flowName || task.flowId || task.id)}</div></td>
-      <td>${escape(state.clients.find(client => client.id === task.clientId)?.name || task.clientId)}</td>
+      <td>${escape(clientLabel(state.clients.find(client => client.id === task.clientId) ?? { id: task.clientId }))}</td>
       <td>${progressHtml(task)}</td>
       <td>${resultHtml(task)}</td>
       <td>${formatTime(task.createdAt)}</td>
@@ -319,7 +322,7 @@ function renderTaskDetail() {
   $('#task-detail').innerHTML = `
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(task.state)}</strong></div>
-      <div class="box"><span>客户端</span><strong>${escape(state.selectedClient?.name || task.clientId)}</strong></div>
+      <div class="box"><span>客户端</span><strong>${escape(clientLabel(state.selectedClient ?? { id: task.clientId }))}</strong></div>
       <div class="box"><span>进度</span><strong>${done}/${task.counts.total} · ${percent}%</strong></div>
       <div class="box"><span>工作流</span><strong>${escape(task.flowName || task.flowId || '–')}</strong></div>
       <div class="box"><span>开始</span><strong>${formatTime(task.startedAt)}</strong></div>
@@ -340,10 +343,10 @@ function renderTaskDetail() {
 }
 
 function currentRoute() {
-  const match = /^#\/clients\/([^/?#]+)$/.exec(location.hash);
+  const match = /^#\/clients\/([^/?#]+)(\/workbench)?$/.exec(location.hash);
   if (!match) return { view: 'tabs' };
   try {
-    return { view: 'client', id: decodeURIComponent(match[1]) };
+    return { view: 'client', id: decodeURIComponent(match[1]), workbench: match[2] === '/workbench' };
   } catch {
     return { view: 'tabs' };
   }
@@ -359,16 +362,42 @@ function showClientRoute(active) {
   }
 }
 
+function setClientView(workbench) {
+  $('#client-tab-overview').classList.toggle('tab-active', !workbench);
+  $('#client-tab-overview').setAttribute('aria-selected', String(!workbench));
+  $('#client-tab-workbench').classList.toggle('tab-active', workbench);
+  $('#client-tab-workbench').setAttribute('aria-selected', String(workbench));
+  $('#client-detail').hidden = workbench;
+  $('#client-remote').hidden = !workbench;
+}
+
 async function route() {
   const next = currentRoute();
   if (next.view === 'client') {
     showClientRoute(true);
+    setClientView(next.workbench === true);
     await loadClientPage(next.id);
+    if (next.workbench === true) await openWorkbench(next.id);
     return;
   }
   showClientRoute(false);
   if (location.hash === '#/clients' || location.hash === '') state.activeTab = 'clients';
   switchTab(state.activeTab);
+}
+
+async function openWorkbench(clientId, force = false) {
+  const frame = $('#client-frame');
+  if (!force && frame.dataset.clientId === clientId && frame.getAttribute('src')) return;
+  try {
+    const { url } = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}/remote`, {
+      method: 'POST', body: {},
+    });
+    frame.dataset.clientId = clientId;
+    frame.src = url;
+  } catch (error) {
+    toast(error.message, true);
+    location.hash = `#/clients/${encodeURIComponent(clientId)}`;
+  }
 }
 
 async function loadClientPage(clientId, quiet = false) {
@@ -389,8 +418,11 @@ async function loadClientPage(clientId, quiet = false) {
 }
 
 function renderClientPage(data) {
-  $('#client-page-title').textContent = data.client.name;
+  $('#client-page-title').textContent = clientLabel(data.client);
   $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
+  const base = `#/clients/${encodeURIComponent(data.client.id)}`;
+  $('#client-tab-overview').setAttribute('href', base);
+  $('#client-tab-workbench').setAttribute('href', `${base}/workbench`);
   const tasks = data.tasks.map(task => `
     <div class="step-line">
       <span class="index">${statusHtml(task.state)}</span>
@@ -409,6 +441,7 @@ function renderClientPage(data) {
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
       <div class="box"><span>客户端 ID</span><strong class="mono">${escape(data.client.id)}</strong></div>
+      <div class="box"><span>名称</span><strong>${escape(data.client.name)}</strong></div>
       <div class="box"><span>平台</span><strong>${escape(data.client.os)} / ${escape(data.client.arch)}</strong></div>
       <div class="box"><span>版本</span><strong>${escape(data.client.version)}</strong></div>
       <div class="box"><span>主机</span><strong>${escape(data.client.hostname)}</strong></div>
@@ -430,7 +463,7 @@ function renderClientChoices(prefillClient) {
   const choices = state.clients.map(client => `
     <label class="choice-card">
       <input class="checkbox checkbox-sm" type="checkbox" name="client" value="${escape(client.id)}" ${client.id === prefillClient ? 'checked' : ''}>
-      <span>${escape(client.name)}<small>${escape(client.id)} · ${statusHtml(client.status)}</small></span>
+      <span>${escape(clientLabel(client))}<small>${escape(client.id)} · ${statusHtml(client.status)}</small></span>
     </label>`).join('');
   $('#client-choices').innerHTML = choices || '<p class="hint">还没有客户端。先启动 agent 并完成 enrollment。</p>';
 }
@@ -713,6 +746,20 @@ function bind() {
     }
   });
 
+  $('#client-alias').addEventListener('click', async () => {
+    const client = state.selectedClient;
+    if (!client) return;
+    const value = prompt('客户端别名（留空恢复 enrollment 名称）', client.alias ?? '');
+    if (value === null) return;
+    try {
+      const result = await api(`/api/v1/admin/clients/${encodeURIComponent(client.id)}`, {
+        method: 'PATCH', body: { alias: value.trim() },
+      });
+      state.selectedClient = result.client;
+      toast('别名已更新');
+      await refreshAll();
+    } catch (error) { toast(error.message, true); }
+  });
   $('#client-disable').addEventListener('click', async () => {
     if (!state.selectedClient) return;
     const disabled = state.selectedClient.status !== 'disabled';
@@ -735,6 +782,13 @@ function bind() {
   });
   $('#client-new-task').addEventListener('click', () => {
     openCreateDialog(undefined, state.selectedClient?.id);
+  });
+  $('#client-frame-reload').addEventListener('click', () => {
+    if (state.selectedClient) void openWorkbench(state.selectedClient.id, true);
+  });
+  $('#client-frame-open').addEventListener('click', () => {
+    const frame = $('#client-frame');
+    if (frame.getAttribute('src')) window.open(frame.src, '_blank', 'noopener');
   });
   window.addEventListener('hashchange', () => { void route(); });
 }

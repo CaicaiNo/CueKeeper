@@ -37,6 +37,8 @@ export class WorkbenchAgent {
   private output: string[] = [];
   private error?: string;
   private readonly configPath: string;
+  /** Set once the workbench server is listening; the agent mirrors this origin. */
+  workbenchUrl?: string;
 
   constructor(private readonly options: {
     configPath?: string;
@@ -78,6 +80,7 @@ export class WorkbenchAgent {
     const args = ['agent', 'start', '--config', this.configPath, '--flows', flowsDir,
       request.allowShell === true ? '--allow-shell' : '--no-allow-shell'];
     if (request.autoUpdate === true) args.push('--auto-update');
+    if (this.workbenchUrl) args.push('--workbench', this.workbenchUrl);
     this.output = [];
     this.error = undefined;
     const child = spawn(process.execPath, [cliPath, ...args], {

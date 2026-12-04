@@ -14,6 +14,8 @@ import { createGuide } from './guide.js';
 import { startRecording } from './record.js';
 
 const $ = name => document.getElementById(name);
+// Empty locally; the server mirror sets it to /admin/remote/<clientId>.
+const API_BASE = window.__CUEKEEPER_API_BASE__ ?? '';
 const dialog = $('dialog');
 // The picker stacks over the step editor instead of replacing it, so the
 // editor's unsaved fields survive a cancelled or failed pick.
@@ -285,7 +287,7 @@ function status(message, type = '') {
 }
 
 async function api(route, data = {}) {
-  const response = await fetch(`/api/${route}`, {
+  const response = await fetch(`${API_BASE}/api/${route}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1' },
     body: JSON.stringify(data),
   });
@@ -3744,6 +3746,24 @@ $('guide-button').onclick = () => guide.open();
 const refreshButton = document.getElementById('refresh-button');
 if (refreshButton) refreshButton.onclick = () => window.location.reload();
 
+// The server mirrors this page for an admin. Client-local configuration stays
+// on the client: hide the import, enrollment and permission entries, and keep
+// the page focused on the workflow and its run state.
+function applyRemoteMode() {
+  if (window.__CUEKEEPER_REMOTE__ !== true) return;
+  document.body.classList.add('remote-workbench');
+  for (const id of ['import-button', 'agent-button', 'guide-button']) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = true;
+  }
+  const header = document.querySelector('header.topbar');
+  if (header) header.append(el('span', {
+    className: 'badge badge-soft badge-warning badge-sm remote-badge',
+    title: '服务端镜像页面：导入目录、权限、Agent 连接和钥匙串仍由客户端本机管理',
+  }, '远程镜像 · 本地配置只读'));
+}
+applyRemoteMode();
+
 try {
   const initial = await api('state');
   state.library = initial.library ?? { builtin: [], custom: [] };
@@ -3764,7 +3784,7 @@ try {
 // First visit: open the four-step guide once. A missing global (tests, embedded
 // pages) must not turn this into a blocking error.
 try {
-  if (!localStorage.getItem('cuekeeper.guide.v1')) guide.open();
+  if (window.__CUEKEEPER_REMOTE__ !== true && !localStorage.getItem('cuekeeper.guide.v1')) guide.open();
 } catch {
   // The header button still opens it.
 }

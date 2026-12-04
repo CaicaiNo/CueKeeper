@@ -454,3 +454,65 @@ test('enforces admin/agent auth and hides token digests', async t => {
   });
   assert.equal(badFlow.status, 409);
 });
+
+test('mirrors one client workbench through the agent tunnel', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+
+  const opened = await call(server, '/api/v1/admin/clients/agent-1/remote', {
+    token: 'admin-token', method: 'POST', body: {},
+  });
+  assert.equal(opened.status, 200);
+  const first = await fetch(new URL(opened.body.url, server.url), { redirect: 'manual' });
+  assert.equal(first.status, 302);
+  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0];
+  assert.match(cookie, /^ck_remote=/);
+
+  const pending = fetch(`${server.url}/admin/remote/agent-1/style.css`, { headers: { cookie } });
+  const frame = await agent.next('http.request');
+  assert.equal(frame.data.request.method, 'GET');
+  assert.equal(frame.data.request.path, '/style.css');
+  const reply = await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: {
+      requestId: frame.data.request.requestId,
+      status: 200,
+      headers: { 'content-type': 'text/css; charset=utf-8' },
+      bodyBase64: Buffer.from('body{}').toString('base64'),
+    },
+  });
+  assert.equal(reply.status, 200);
+  const mirrored = await pending;
+  assert.equal(mirrored.status, 200);
+  assert.equal(mirrored.headers.get('content-type'), 'text/css; charset=utf-8');
+  assert.equal(await mirrored.text(), 'body{}');
+  assert.match(mirrored.headers.get('content-security-policy') ?? '', /frame-ancestors 'self'/);
+
+  const denied = await fetch(`${server.url}/admin/remote/agent-1/style.css`, { redirect: 'manual' });
+  assert.equal(denied.status, 401);
+  const otherAgent = await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: { requestId: 'pxy_unknown', status: 200, headers: {}, bodyBase64: '' },
+  });
+  assert.equal(otherAgent.status, 404);
+});
+
+test('sets a client alias and keeps the enrollment name', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const patched = await call(server, '/api/v1/admin/clients/agent-1', {
+    token: 'admin-token', method: 'PATCH', body: { alias: '  机房 A  ' },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.client.alias, '机房 A');
+  assert.equal(patched.body.client.name, 'Agent one');
+  await syncAgent(server, 'agent-token', []);
+  const detail = await call(server, '/api/v1/admin/clients/agent-1', { token: 'admin-token' });
+  assert.equal(detail.body.client.alias, '机房 A');
+  const cleared = await call(server, '/api/v1/admin/clients/agent-1', {
+    token: 'admin-token', method: 'PATCH', body: { alias: '' },
+  });
+  assert.equal(cleared.body.client.alias, undefined);
+});
