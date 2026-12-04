@@ -873,7 +873,7 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
 
   async function serveAdminAsset(pathname: string, response: ServerResponse) {
     const name = pathname === '/admin/' || pathname === '/admin' ? 'index.html' : pathname.slice('/admin/'.length);
-    if (!/^(index\.html|app\.js|style\.css)$/.test(name)) throw errors.notFound('Unknown admin asset');
+    if (!/^(index\.html|app\.js|style\.css|icon\.png)$/.test(name)) throw errors.notFound('Unknown admin asset');
     const roots = [
       new URL('../../../web/', import.meta.url),
       new URL('../web/', import.meta.url),
@@ -884,7 +884,8 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         const body = await readFile(new URL(name, root));
         response.writeHead(200, {
           'Content-Type': name.endsWith('.js') ? 'text/javascript; charset=utf-8'
-            : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8',
+            : name.endsWith('.css') ? 'text/css; charset=utf-8'
+              : name.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8',
           'Content-Length': String(body.length),
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
@@ -915,7 +916,7 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         return;
       }
       if (url.pathname === '/admin' || url.pathname === '/admin/' || url.pathname === '/admin/app.js' ||
-          url.pathname === '/admin/style.css') {
+          url.pathname === '/admin/style.css' || url.pathname === '/admin/icon.png') {
         await serveAdminAsset(url.pathname, response);
         return;
       }
