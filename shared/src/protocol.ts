@@ -49,6 +49,7 @@ export type TokenScope =
 export type ClientStatus = 'online' | 'offline' | 'busy' | 'disabled';
 
 export type TaskState =
+  | 'skipped'
   | 'queued'
   | 'assigned'
   | 'running'
@@ -159,7 +160,16 @@ export interface TaskCounts {
   notCompleted: number;
 }
 
+/** One scheduled client/case run belonging to a published test task. */
+export interface PublicationCase {
+  id: string;
+  index: number;
+  total: number;
+  failurePolicy: 'continue' | 'stop';
+}
+
 export interface TaskRecord {
+  publication?: PublicationCase;
   id: string;
   clientId: string;
   name: string;
@@ -558,6 +568,9 @@ export interface EnrollResponse {
 }
 
 export interface AdminTaskCreateRequest {
+  /** Ordered, immutable revisions from the server library. */
+  cases?: Array<{ flowSha256: string; inputs?: Record<string, string> }>;
+  failurePolicy?: PublicationCase['failurePolicy'];
   name?: string;
   clientIds: string[];
   /**

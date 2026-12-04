@@ -214,7 +214,11 @@ export class AdminApi {
     }
     if (state !== null) tasks = tasks.filter(task => task.state === state);
     tasks.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
-    sendJson(response, 200, { tasks: tasks.slice(0, limit), total: tasks.length });
+    if (url.searchParams.get('grouped') === '1') {
+      const keys = new Set(tasks.map(task => task.publication?.id ?? task.id));
+      const page = new Set([...keys].slice(0, limit));
+      sendJson(response, 200, { tasks: tasks.filter(task => page.has(task.publication?.id ?? task.id)), total: keys.size });
+    } else sendJson(response, 200, { tasks: tasks.slice(0, limit), total: tasks.length });
   }
 
   async createTask(request: IncomingMessage) {
@@ -223,6 +227,25 @@ export class AdminApi {
     const clientIds = value.clientIds;
     if (!Array.isArray(clientIds) || clientIds.some(item => typeof item !== 'string')) {
       throw errors.badRequest('clientIds must be an array of strings');
+    }
+    if (value.cases !== undefined) {
+      if (value.flowSha256 !== undefined || value.steps !== undefined || value.inputs !== undefined) {
+        throw errors.badRequest('cases cannot be combined with steps, flowSha256 or shared inputs');
+      }
+      const policy = value.failurePolicy ?? 'continue';
+      if (policy !== 'continue' && policy !== 'stop') throw errors.badRequest('Invalid failurePolicy');
+      if (!Array.isArray(value.cases) || value.cases.length < 1 || value.cases.length > limits.maxTaskSteps) {
+        throw errors.badRequest(`Select 1 to ${limits.maxTaskSteps} workflows`);
+      }
+      const steps = validateSteps(value.cases.map((item, i) => {
+        const flow = isRecord(item) && typeof item.flowSha256 === 'string' && this.store.flowFor(item.flowSha256);
+        if (!flow) throw errors.badRequest(`Case ${i + 1} must reference a workflow in the server library`);
+        return { id: `case-${i + 1}`, kind: 'flow', flowId: flow.id, flowSha256: flow.sha256,
+          name: flow.name, inputs: item.inputs, dryRun: value.dryRun };
+      }));
+      const tasks = await this.tasks.create(clientIds as string[], steps, text(value.name, 'name', limits.maxNameLength),
+        bool(value.queueOnly, 'queueOnly') ?? false, policy);
+      return { publicationId: tasks[0].publication!.id, tasks };
     }
     let steps;
     if (value.flowSha256 !== undefined) {

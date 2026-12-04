@@ -757,3 +757,55 @@ test('stores a task execution log and shows it in the report viewer', async t =>
   assert.match(html, /shell stdout line/);
   assert.match(html, /data:text\/plain/);
 });
+
+test('publishes ordered cases as isolated client runs and only stops after failures', async t => {
+  const { server } = await serverFor(t);
+  const sse = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => sse.close());
+  const clientId = (await sse.next('hello')).data.client.id;
+  await uploadFlow(server, 'agent-token');
+
+  const created = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Regression', clientIds: [clientId], queueOnly: true, failurePolicy: 'stop',
+      cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.tasks.length, 2);
+  const [first, second] = created.body.tasks;
+  assert.equal(first.publication.id, second.publication.id);
+  assert.deepEqual([first.publication.index, second.publication.index], [0, 1]);
+  assert.notEqual(first.id, second.id);
+
+  // Each client keeps its own queue and artifacts; the server still groups them
+  // under one publication for the console list.
+  const grouped = await call(server, '/api/v1/admin/tasks?limit=1&grouped=1', { token: 'admin-token' });
+  assert.equal(grouped.body.total, 1);
+  assert.equal(grouped.body.tasks.length, 2);
+
+  // A failed case marks later cases as skipped without pretending they ran.
+  // A failed first case in stop mode marks later cases skipped instead of
+  // leaving them queued or pretending they ran.
+  const stopped = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Stop on failure', clientIds: [clientId], queueOnly: true, failurePolicy: 'stop',
+      cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  const [caseOne, caseTwo] = stopped.body.tasks;
+  await call(server, '/api/v1/agent/events', {
+    token: 'agent-token', method: 'POST',
+    body: { events: [
+      { seq: 1, type: 'task.started', taskId: caseOne.id, revision: 1, at: new Date().toISOString() },
+      { seq: 2, type: 'step.started', taskId: caseOne.id, revision: 1, at: new Date().toISOString(), stepId: 'case-1', index: 0 },
+      { seq: 3, type: 'task.finished', taskId: caseOne.id, revision: 1, at: new Date().toISOString(), state: 'failed' },
+    ] },
+  });
+  const skipped = await call(server, `/api/v1/admin/tasks/${caseTwo.id}`, { token: 'admin-token' });
+  assert.equal(skipped.body.task.state, 'skipped');
+
+  const immutable = await call(server, `/api/v1/admin/tasks/${caseOne.id}`, {
+    token: 'admin-token', method: 'PATCH', body: { revision: caseOne.revision, name: 'changed' },
+  });
+  assert.equal(immutable.status, 409);
+  assert.equal(immutable.body.error.code, 'PUBLISHED_CASE');
+});

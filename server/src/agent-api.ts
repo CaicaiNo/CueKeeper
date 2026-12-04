@@ -169,7 +169,7 @@ export class AgentApi {
   private tasksFor(client: StoredClientRecord) {
     return this.store.tasksForClient(client.id)
       .filter(task => task.state !== 'passed' && task.state !== 'failed' && task.state !== 'blocked' &&
-        task.state !== 'cancelled' && task.state !== 'interrupted')
+        task.state !== 'cancelled' && task.state !== 'interrupted' && task.state !== 'skipped')
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   }
 

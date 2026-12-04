@@ -637,3 +637,26 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .detail-grid { grid-template-columns: 1fr; }
 }
+
+/* ── 测试用例编排 ─────────────────────────────────────────────────────── */
+
+.case-picker { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; padding-right: 2px; }
+.case-choice { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line-soft); border-radius: 10px; padding: 6px 8px; background: var(--color-base-100); }
+.case-choice.selected { border-color: var(--color-primary); }
+.case-choice .check-row { flex: 1; min-width: 0; align-items: flex-start; }
+.case-choice .check-row small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; }
+.case-order { display: flex; align-items: center; gap: 2px; color: var(--muted); }
+.case-order .mono { min-width: 18px; text-align: center; }
+.case-lines { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.case-line { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 42px 44px; align-items: center; gap: 7px; width: 100%; padding: 4px 6px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.case-line:hover { background: var(--color-base-300); }
+.case-index { color: var(--muted); font: 10px var(--mono); }
+.case-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.case-score, .case-state { color: var(--muted); font: 9.5px var(--mono); text-align: right; }
+.case-context { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.case-label { color: var(--muted); font-size: 10.5px; }
+.case-switcher { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
+.case-switch { display: flex; align-items: center; gap: 7px; padding: 5px 8px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--color-base-100); color: inherit; font: inherit; cursor: pointer; }
+.case-switch:hover { background: var(--color-base-300); }
+.case-switch.active { border-color: var(--color-primary); background: var(--color-base-300); }
+.case-switch-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }

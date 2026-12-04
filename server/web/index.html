@@ -80,7 +80,7 @@
         <h2 class="card-title">任务</h2>
         <div class="button-group">
           <button id="refresh-tasks" class="btn btn-sm" type="button">刷新</button>
-          <button id="new-task" class="btn btn-primary btn-sm" type="button">下发工作流</button>
+          <button id="new-task" class="btn btn-primary btn-sm" type="button">发布测试任务</button>
         </div>
       </div>
       <div class="table-wrap card">
@@ -96,7 +96,7 @@
         <h2 class="card-title">工作流库</h2>
         <div class="button-group">
           <button id="refresh-flows" class="btn btn-sm" type="button">刷新</button>
-          <button id="new-task-from-flow" class="btn btn-primary btn-sm" type="button">下发工作流</button>
+          <button id="new-task-from-flow" class="btn btn-primary btn-sm" type="button">发布测试任务</button>
         </div>
       </div>
       <div class="table-wrap card">
@@ -143,7 +143,7 @@
         <div class="button-group">
           <button class="btn btn-sm" type="button" id="client-alias">设置别名</button>
           <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
-          <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
+          <button class="btn btn-primary btn-sm" type="button" id="client-new-task">发布测试任务</button>
         </div>
       </div>
       <div class="client-identity panel-card">
@@ -231,22 +231,29 @@
     <div class="modal-box">
       <form method="dialog" id="create-form">
         <div class="dialog-head">
-          <h2 class="card-title">下发工作流</h2>
+          <h2 class="card-title">发布测试任务</h2>
           <button class="btn btn-ghost btn-sm btn-square" type="button" id="create-close">✕</button>
         </div>
         <div class="form-body">
           <label class="field">任务名称
             <input name="name" class="input input-bordered" placeholder="回归 · 登录流程">
           </label>
-          <label class="field">工作流
-            <select id="workflow-select" name="flowSha256" class="select select-bordered" required></select>
-          </label>
-          <div id="workflow-meta" class="workflow-meta"></div>
-          <p id="workflow-warning" class="error" hidden></p>
+          <div class="field">
+            <span>测试用例</span>
+            <div id="case-picker" class="case-picker"></div>
+            <div id="case-summary" class="hint"></div>
+            <p id="workflow-warning" class="error" hidden></p>
+          </div>
           <fieldset class="fieldset">
             <legend class="fieldset-legend">目标客户端</legend>
             <div id="client-choices" class="choice-grid"></div>
           </fieldset>
+          <label class="field">失败后
+            <select id="failure-policy" class="select select-bordered">
+              <option value="continue" selected>继续跑后续用例</option>
+              <option value="stop">停止并跳过后续用例</option>
+            </select>
+          </label>
           <details class="advanced">
             <summary>输入参数（可选）</summary>
             <label class="field">

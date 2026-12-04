@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type {
-  AdminTaskPatchRequest, AgentEvent, ClientRecord, FlowStepSpec, TaskCounts, TaskRecord,
+  AdminTaskPatchRequest, AgentEvent, ClientRecord, FlowStepSpec, PublicationCase, TaskCounts, TaskRecord,
   TaskStep, TaskStepState,
 } from '../../shared/src/protocol.js';
 import { idPattern, limits, sha256Pattern } from '../../shared/src/protocol.js';
@@ -14,7 +14,7 @@ import { errors, isRecord } from './http.js';
 const timestamp = () => new Date().toISOString();
 const parameterKey = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const envKey = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const terminalStates = new Set(['passed', 'failed', 'blocked', 'cancelled', 'interrupted']);
+const terminalStates = new Set(['passed', 'failed', 'blocked', 'cancelled', 'interrupted', 'skipped']);
 
 function text(value: unknown, field: string, max: number, required = true): string | undefined {
   if (value === undefined && !required) return undefined;
@@ -270,14 +270,15 @@ export class TaskService {
     if (!this.hub.isAgentConnected(clientId)) return;
     const client = this.store.clientFor(clientId);
     if (!client || client.status === 'disabled') return;
+    // Stable sort preserves publication order for cases enqueued together.
     const next = this.store.queuedTasksFor(clientId)
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))[0];
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))[0];
     if (!next) return;
     await this.assign(next);
     await this.store.persist();
   }
 
-  async create(clientIds: string[], steps: TaskStep[], name?: string, queueOnly = false) {
+  async create(clientIds: string[], steps: TaskStep[], name?: string, queueOnly = false, failurePolicy?: PublicationCase['failurePolicy']) {
     if (!Array.isArray(clientIds) || clientIds.length < 1 || clientIds.length > 100) {
       throw errors.badRequest('clientIds must contain 1 to 100 client ids');
     }
@@ -307,41 +308,38 @@ export class TaskService {
       }
     }
     const taskName = name === undefined ? `Task ${new Date().toISOString()}` : text(name, 'name', limits.maxNameLength) as string;
-    const flowStep = steps.length === 1 && steps[0].kind === 'flow' ? steps[0] : undefined;
-    const flowRecord = flowStep ? this.store.flowFor(flowStep.flowSha256) : undefined;
-    const tasks: TaskRecord[] = [];
-    for (const client of clients) {
-      const task: TaskRecord = {
-        id: `tsk_${createHash('sha256').update(`${client.id}:${Date.now()}:${Math.random()}`).digest('hex').slice(0, 20)}`,
-        clientId: client.id,
-        name: taskName,
-        state: 'queued',
-        revision: 1,
-        steps: structuredClone(steps),
-        stepStates: steps.map(freshState),
-        ...(flowStep ? {
-          flowId: flowStep.flowId,
-          flowSha256: flowStep.flowSha256,
-          ...(flowRecord?.flowHash ? { flowHash: flowRecord.flowHash } : {}),
-          ...(flowRecord ? { flowName: flowRecord.name } : {}),
-        } : {}),
-        counts: { total: steps.length, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: steps.length },
-        createdAt: timestamp(),
-        updatedAt: timestamp(),
-      };
-      this.store.addTask(task);
-      await this.log(task, 'server', 'task.created', { taskId: task.id, revision: task.revision });
-      this.broadcast('task.created', { task, taskId: task.id, clientId: client.id });
-      tasks.push(task);
-      if (!queueOnly) await this.dispatchNext(client.id);
+    // Agents already execute a single pinned flow and upload artifacts under its
+    // task id. Keep that boundary: never share an artifact slot between cases.
+    const publicationId = failurePolicy ? `pub_${randomUUID()}` : undefined;
+    const groups = publicationId ? steps.map(step => [step]) : [steps];
+    if (publicationId && groups.length * clients.length > limits.maxTaskSteps) {
+      throw errors.badRequest(`A publication is limited to ${limits.maxTaskSteps} client/case runs`);
     }
+    const createdAt = timestamp();
+    const tasks: TaskRecord[] = clients.flatMap(client => groups.map((caseSteps, index) => {
+      const flow = caseSteps.length === 1 && caseSteps[0].kind === 'flow' ? caseSteps[0] : undefined;
+      const record = flow && this.store.flowFor(flow.flowSha256);
+      const stepStates = caseSteps.map(freshState);
+      return {
+        id: `tsk_${randomUUID()}`, clientId: client.id, name: taskName, state: 'queued' as const,
+        ...(publicationId && failurePolicy ? { publication: { id: publicationId, index, total: groups.length, failurePolicy } } : {}),
+        revision: 1, steps: structuredClone(caseSteps), stepStates,
+        ...(record ? { flowId: record.id, flowSha256: record.sha256, flowHash: record.flowHash, flowName: record.name } : {}),
+        counts: countsOf({ steps: caseSteps, stepStates }), createdAt, updatedAt: createdAt,
+      };
+    }));
+    for (const task of tasks) await this.log(task, 'server', 'task.created', { taskId: task.id, revision: 1 });
+    for (const task of tasks) this.store.addTask(task);
     await this.store.persist();
+    for (const task of tasks) this.broadcast('task.created', { task, taskId: task.id, clientId: task.clientId });
+    if (!queueOnly) for (const client of clients) await this.dispatchNext(client.id);
     return tasks;
   }
 
   async patch(taskId: string, body: AdminTaskPatchRequest) {
     const task = this.store.taskFor(taskId);
     if (!task) throw errors.notFound('Unknown task');
+    if (task.publication) throw errors.conflict('PUBLISHED_CASE', 'Published cases are immutable');
     if (terminalStates.has(task.state)) throw errors.conflict('TASK_FINISHED', 'A finished task cannot be edited');
     if (!Number.isInteger(body.revision) || body.revision !== task.revision) {
       throw errors.conflict('TASK_REVISION_CONFLICT', `The task is at revision ${task.revision}`);
@@ -394,6 +392,7 @@ export class TaskService {
     if (!task) throw errors.notFound('Unknown task');
     if (terminalStates.has(task.state)) throw errors.conflict('TASK_FINISHED', 'The task is already finished');
     if (task.state === 'paused') return task;
+    if (task.publication && task.state === 'queued') throw errors.conflict('CASE_QUEUED', 'Only an active case can be paused');
     task.state = 'paused';
     task.pauseRequested = true;
     task.updatedAt = timestamp();
@@ -456,6 +455,26 @@ export class TaskService {
     return { deleted: finished.length };
   }
 
+  private async skipAfterFailure(task: TaskRecord) {
+    const pub = task.publication;
+    if (pub?.failurePolicy !== 'stop' || task.state === 'passed') return;
+    const skipped = this.store.queuedTasksFor(task.clientId).filter(next =>
+      next.publication?.id === pub.id && next.publication.index > pub.index);
+    for (const next of skipped) {
+      next.state = 'skipped';
+      next.updatedAt = next.finishedAt = timestamp();
+      for (const step of next.stepStates) {
+        step.state = 'skipped';
+        step.message = `前序用例 ${pub.index + 1} 未通过，未执行`;
+      }
+      next.counts = countsOf(next);
+    }
+    for (const next of skipped) {
+      await this.log(next, 'server', 'task.skipped', { previousTaskId: task.id });
+      this.broadcast('task.finished', { task: next, taskId: next.id, clientId: next.clientId });
+    }
+  }
+
   async cancel(taskId: string, reason?: string) {
     const task = this.store.taskFor(taskId);
     if (!task) throw errors.notFound('Unknown task');
@@ -466,6 +485,7 @@ export class TaskService {
     task.updatedAt = task.cancelledAt;
     task.counts = countsOf(task);
     task.error = { code: 'TASK_CANCELLED', message: reason ?? 'Cancelled by the operator' };
+    await this.skipAfterFailure(task);
     await this.log(task, 'server', 'task.cancelled', { taskId: task.id, reason });
     this.broadcast('task.finished', { task, taskId: task.id, clientId: task.clientId });
     this.hub.sendAgent(task.clientId, {
@@ -574,6 +594,7 @@ export class TaskService {
       task.updatedAt = now;
     } else if (event.type === 'task.finished') {
       task.state = event.state;
+      await this.skipAfterFailure(task);
       task.finishedAt = now;
       task.currentStepIndex = undefined;
       if (event.counts) task.counts = { ...task.counts, ...event.counts };

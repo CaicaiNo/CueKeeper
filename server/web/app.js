@@ -37,7 +37,7 @@ const labels = {
   online: '在线', offline: '离线', busy: '忙碌', disabled: '已禁用',
   queued: '排队中', assigned: '已分配', running: '运行中', paused: '已暂停',
   passed: '通过', failed: '失败', blocked: '阻塞', cancelled: '已取消', interrupted: '已中断',
-  pending: '待执行', skipped: '跳过', resolved: '已解析', draft: '草稿', ready: '可下载',
+  pending: '待执行', skipped: '跳过', partial: '部分通过', resolved: '已解析', draft: '草稿', ready: '可下载',
   'task.started': '任务开始', 'task.progress': '进度', 'step.started': '步骤开始',
   'step.output': '输出', 'flow.step': '流程步骤', 'step.finished': '步骤完成',
   'task.finished': '任务结束', 'task.created': '任务创建', 'task.assigned': '任务下发',
@@ -332,25 +332,60 @@ function resultHtml(task) {
   return `<button class="btn btn-ghost btn-xs" data-report-task="${escape(task.id)}" type="button">${escape(labels[task.result.status] ?? task.result.status)} · ${formatBytes(task.result.bytes)}</button>`;
 }
 
+function publicationGroups(tasks) {
+  const groups = new Map();
+  for (const task of tasks) {
+    const key = task.publication?.id ?? task.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(task);
+  }
+  return [...groups.values()].map(cases => {
+    cases.sort((left, right) => (left.publication?.index ?? 0) - (right.publication?.index ?? 0));
+    const states = cases.map(task => task.state);
+    const active = states.some(state => ['queued', 'assigned', 'running', 'paused'].includes(state));
+    const state = active ? (states.includes('running') || states.includes('assigned') ? 'running' : 'queued')
+      : states.every(value => value === 'passed') ? 'passed'
+        : states.every(value => value === 'skipped') ? 'skipped'
+          : states.some(value => ['passed', 'skipped'].includes(value)) ? 'partial' : 'failed';
+    const counts = cases.reduce((total, task) => ({
+      total: total.total + task.counts.total, passed: total.passed + task.counts.passed,
+      failed: total.failed + task.counts.failed, blocked: total.blocked + task.counts.blocked,
+      skipped: total.skipped + task.counts.skipped,
+    }), { total: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 });
+    return { id: cases[0].publication?.id ?? cases[0].id, name: cases[0].name,
+      clientId: cases[0].clientId, cases, counts, state };
+  }).sort((left, right) => right.cases[0].createdAt.localeCompare(left.cases[0].createdAt));
+}
+
 function renderTasks() {
   const body = $('#tasks-body');
   if (!state.tasks.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty">还没有任务。从「工作流」页下发一条工作流。</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="empty">还没有任务。点「发布测试任务」选一批工作流下发。</td></tr>';
     return;
   }
-  body.innerHTML = state.tasks.map(task => `
-    <tr>
-      <td>${statusHtml(task.state)}</td>
-      <td>${escape(task.name)}<div class="mono">${escape(task.flowName || task.flowId || task.id)}</div></td>
-      <td>${escape(clientLabel(state.clients.find(client => client.id === task.clientId) ?? { id: task.clientId }))}</td>
-      <td>${progressHtml(task)}</td>
-      <td>${resultHtml(task)}</td>
-      <td>${formatTime(task.createdAt)}</td>
-      <td><div class="button-group">
-        <button class="btn btn-sm" data-open-task="${escape(task.id)}" type="button">详情</button>
-        ${taskTerminal(task) ? `<button class="btn btn-sm btn-soft btn-error" data-delete-task="${escape(task.id)}" type="button">删除</button>` : ''}
-      </div></td>
-    </tr>`).join('');
+  const groups = publicationGroups(state.tasks);
+  body.innerHTML = groups.map(group => {
+    const published = Boolean(group.cases[0].publication);
+    const counts = group.counts;
+    const percent = counts.total ? Math.round((counts.passed + counts.failed + counts.blocked + counts.skipped) / counts.total * 100) : 0;
+    const cases = published ? `<div class="case-lines">${group.cases.map(task => `
+      <button class="case-line" type="button" data-open-task="${escape(task.id)}">
+        <span class="case-index">${String((task.publication?.index ?? 0) + 1).padStart(2, '0')}</span>
+        <span class="case-title">${escape(task.flowName || task.name)}</span>
+        ${statusHtml(task.state)}
+        <span class="case-score">${task.counts.passed}/${task.counts.total}</span>
+        <span class="case-state">${task.result ? '有报告' : ''}</span>
+      </button>`).join('')}</div>` : '';
+    return `<tr class="task-group-row">
+      <td>${published ? `<span class="state-badge ${group.state}">${group.state === 'partial' ? '部分通过' : (labels[group.state] ?? group.state)}</span>` : statusHtml(group.state)}</td>
+      <td><strong>${escape(group.name)}</strong><div class="mono">${published ? `${group.cases.length} 条用例` : escape(group.cases[0].flowName || group.cases[0].id)}</div>${cases}</td>
+      <td>${escape(clientLabel(state.clients.find(client => client.id === group.clientId) ?? { id: group.clientId }))}</td>
+      <td><div class="progress"><span class="progress-bar"><i style="width:${percent}%"></i></span><span>${counts.passed + counts.failed + counts.blocked + counts.skipped}/${counts.total}</span></div></td>
+      <td>${counts.failed ? `<span class="state-badge failed">${counts.failed}</span>` : counts.passed ? `<span class="state-badge passed">${counts.passed}</span>` : '–'}</td>
+      <td>${formatTime(group.cases[0].createdAt)}</td>
+      <td><button class="btn btn-sm" data-open-task="${escape(group.cases[0].id)}" type="button">详情</button></td>
+    </tr>`;
+  }).join('');
 }
 
 async function loadFlows() {
@@ -428,6 +463,12 @@ function scheduleRefresh() {
   state.refreshTimer = setTimeout(() => { void refreshAll(); }, 350);
 }
 
+function publicationFor(task) {
+  if (!task.publication) return [task];
+  return state.tasks.filter(item => item.publication?.id === task.publication.id)
+    .sort((left, right) => left.publication.index - right.publication.index);
+}
+
 async function openTask(taskId) {
   try {
     const [detail, events] = await Promise.all([
@@ -443,6 +484,18 @@ async function openTask(taskId) {
     if (!dialog.open) dialog.showModal();
   } catch (error) { toast(error.message, true); }
 }
+
+function publicationSwitcher(task) {
+  const cases = publicationFor(task);
+  if (!task.publication || cases.length < 2) return '';
+  return `<div class="case-switcher">${cases.map(item => `
+    <button class="case-switch${item.id === task.id ? ' active' : ''}" type="button" data-open-task="${escape(item.id)}">
+      <span class="case-index">${String((item.publication?.index ?? 0) + 1).padStart(2, '0')}</span>
+      <span class="case-switch-name">${escape(item.flowName || item.name)}</span>
+      ${statusHtml(item.state)}
+    </button>`).join('')}</div>`;
+}
+
 
 function timelineTone(status) {
   if (['passed', 'resolved', 'verified'].includes(status)) return 'ok';
@@ -541,7 +594,10 @@ function renderTaskDetail() {
         <button class="btn btn-sm" data-task-log="${escape(task.id)}" type="button">下载日志</button>
       </div>
     </div>` : '';
+  const switcher = publicationSwitcher(task);
+  const caseLabel = task.publication ? `用例 ${task.publication.index + 1}/${task.publication.total}` : '';
   $('#task-detail').innerHTML = `
+    ${switcher ? `<div class="case-context"><span class="sec">${escape(task.name)}</span><span class="case-label">${escape(caseLabel)}</span></div>${switcher}` : ''}
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(task.state)}</strong></div>
       <div class="box"><span>客户端</span><strong>${escape(clientLabel(state.selectedClient ?? { id: task.clientId }))}</strong></div>
@@ -1153,13 +1209,28 @@ async function syncSelectedFlows() {
   }
 }
 
-function selectedWorkflow() {
-  const sha = $('#workflow-select').value;
-  return state.flows.find(flow => flow.sha256 === sha);
+function caseSelection() {
+  return state.cases.map(sha => state.flows.find(flow => flow.sha256 === sha)).filter(Boolean);
 }
 
-function firstDispatchableFlow() {
-  return state.flows.find(flow => !flow.gapCount) ?? state.flows[0];
+function renderCasePicker() {
+  state.cases = state.cases.filter(sha => state.flows.some(flow => flow.sha256 === sha));
+  const rows = state.flows.map(flow => {
+    const selected = state.cases.includes(flow.sha256);
+    const order = state.cases.indexOf(flow.sha256);
+    return `<div class="case-choice${selected ? ' selected' : ''}">
+      <label class="check-row"><input class="checkbox checkbox-sm" type="checkbox" data-case-toggle="${escape(flow.sha256)}"${selected ? ' checked' : ''}${flow.gapCount ? ' disabled' : ''}>
+        <span>${escape(flow.name)}<small class="mono">${escape(flow.id)} · ${flow.stepCount ?? '?'} 步${flow.gapCount ? ` · ${flow.gapCount} 缺口` : ''}</small></span></label>
+      ${selected ? `<div class="case-order"><span class="mono">${order + 1}</span><button class="btn btn-ghost btn-xs" type="button" data-case-move="${escape(flow.sha256)}" data-case-delta="-1"${order === 0 ? ' disabled' : ''} title="上移">↑</button><button class="btn btn-ghost btn-xs" type="button" data-case-move="${escape(flow.sha256)}" data-case-delta="1"${order === state.cases.length - 1 ? ' disabled' : ''} title="下移">↓</button></div>` : ''}
+    </div>`;
+  }).join('');
+  $('#case-picker').innerHTML = state.flows.length ? rows : '<p class="hint">还没有工作流。先在客户端同步本地工作流。</p>';
+  const chosen = caseSelection();
+  $('#case-summary').textContent = chosen.length ? `已选 ${chosen.length} 条，按序号顺序执行` : '至少选择一条工作流';
+  const blocked = chosen.filter(flow => flow.gapCount);
+  $('#workflow-warning').hidden = blocked.length === 0;
+  $('#workflow-warning').textContent = blocked.length ? `${blocked.map(flow => flow.name).join('、')} 有未解决缺口` : '';
+  $('#create-submit').disabled = chosen.length === 0;
 }
 
 function renderClientChoices(prefillClient) {
@@ -1171,49 +1242,18 @@ function renderClientChoices(prefillClient) {
   $('#client-choices').innerHTML = choices || '<p class="hint">还没有客户端。先启动 agent 并完成 enrollment。</p>';
 }
 
-function renderWorkflowMeta() {
-  const flow = selectedWorkflow();
-  if (!flow) {
-    $('#workflow-meta').innerHTML = '<span class="badge badge-soft badge-warning">没有可用工作流</span>';
-    const submit = $('#create-submit');
-    if (submit) submit.disabled = true;
-    const warning = $('#workflow-warning');
-    if (warning) { warning.hidden = true; warning.textContent = ''; }
-    return;
-  }
-  $('#workflow-meta').innerHTML = `
-    <span class="badge badge-soft">${escape(flow.id)}</span>
-    <span class="badge badge-soft">${flow.stepCount ?? '?'} 步</span>
-    ${flow.shellCount ? `<span class="badge badge-soft badge-warning">${flow.shellCount} 个 Shell</span>` : ''}
-    ${flow.gapCount ? `<span class="badge badge-soft badge-error">${flow.gapCount} 个缺口 · ${escape((flow.gapSteps ?? []).join(', '))}</span>` : ''}
-    <span class="badge badge-soft">${formatBytes(flow.bytes)}</span>
-    <span class="mono">${shortSha(flow.sha256)}</span>`;
-  const submit = $('#create-submit');
-  if (submit) submit.disabled = Boolean(flow?.gapCount);
-  const warning = $('#workflow-warning');
-  if (warning) {
-    warning.hidden = !flow?.gapCount;
-    warning.textContent = flow?.gapCount
-      ? `该工作流有 ${flow.gapCount} 个未解决的捕获缺口${flow.gapSteps?.length ? `（${flow.gapSteps.join(', ')}）` : ''}，不能下发；请先在客户端工作台解决。`
-      : '';
-  }
-}
-
 function openCreateDialog(prefillFlow, prefillClient) {
   $('#create-form').reset();
   $('#create-error').textContent = '';
-  const flows = state.flows;
-  $('#workflow-select').innerHTML = flows.length
-    ? flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === prefillFlow ? 'selected' : ''}>${escape(flow.name)} · ${escape(flow.id)}${flow.shellCount ? ' · Shell' : ''}${flow.gapCount ? ' · 有缺口' : ''}</option>`).join('')
-    : '<option value="">没有可用工作流</option>';
-  if (!prefillFlow) {
-    const fallback = firstDispatchableFlow();
-    if (fallback) $('#workflow-select').value = fallback.sha256;
+  state.cases = prefillFlow ? [prefillFlow] : [];
+  if (!state.cases.length) {
+    const fallback = state.flows.find(flow => !flow.gapCount);
+    if (fallback) state.cases = [fallback.sha256];
   }
+  renderCasePicker();
   renderClientChoices(prefillClient);
-  renderWorkflowMeta();
   const empty = [];
-  if (!flows.length) empty.push('还没有工作流，先从客户端同步。');
+  if (!state.flows.length) empty.push('还没有工作流，先从客户端同步。');
   if (!state.clients.length) empty.push('还没有客户端，先启动 agent。');
   $('#create-empty').hidden = empty.length === 0;
   $('#create-empty').textContent = empty.join(' ');
@@ -1221,35 +1261,48 @@ function openCreateDialog(prefillFlow, prefillClient) {
   if (!dialog.open) dialog.showModal();
 }
 
-async function createTask() {
-  const flow = selectedWorkflow();
-  if (!flow) throw new Error('请选择工作流');
-  if (flow.gapCount) {
-    const where = (flow.gapSteps ?? []).join(', ');
-    throw new Error(`工作流有 ${flow.gapCount} 个未解决的捕获缺口${where ? `（${where}）` : ''}，不能下发`);
+function toggleCase(sha256, checked) {
+  if (checked) {
+    if (!state.cases.includes(sha256)) state.cases.push(sha256);
+  } else {
+    state.cases = state.cases.filter(item => item !== sha256);
   }
+  renderCasePicker();
+}
+
+function moveCase(sha256, delta) {
+  const index = state.cases.indexOf(sha256);
+  const next = index + delta;
+  if (index < 0 || next < 0 || next >= state.cases.length) return;
+  [state.cases[index], state.cases[next]] = [state.cases[next], state.cases[index]];
+  renderCasePicker();
+}
+
+async function createTask() {
+  const flows = caseSelection();
+  if (!flows.length) throw new Error('至少选择一条工作流');
+  if (flows.some(flow => flow.gapCount)) throw new Error('所选工作流里有未解决的捕获缺口');
   const clientIds = [...document.querySelectorAll('#client-choices input[name="client"]:checked')].map(input => input.value);
   if (!clientIds.length) throw new Error('至少选择一个客户端');
   let inputs;
   const raw = $('#create-inputs').value.trim();
   if (raw) {
-    try {
-      inputs = JSON.parse(raw);
-    } catch {
-      throw new Error('输入参数不是合法 JSON');
-    }
+    try { inputs = JSON.parse(raw); } catch { throw new Error('输入参数不是合法 JSON'); }
     if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error('输入参数必须是 JSON 对象');
     for (const [key, value] of Object.entries(inputs)) {
       if (typeof value !== 'string') throw new Error(`输入参数 ${key} 必须是字符串`);
     }
   }
-  const name = ($('#create-form [name="name"]').value || '').trim() || `${flow.name} · ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
+  const name = ($('#create-form [name="name"]').value || '').trim() || `回归 · ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
   const result = await api('/api/v1/admin/tasks', {
     method: 'POST',
-    body: { name, clientIds, flowSha256: flow.sha256, ...(inputs ? { inputs } : {}) },
+    body: {
+      name, clientIds, failurePolicy: $('#failure-policy').value,
+      cases: flows.map(flow => ({ flowSha256: flow.sha256, ...(inputs ? { inputs } : {}) })),
+    },
   });
   $('#create-dialog').close();
-  toast(`已下发 ${result.tasks.length} 个任务`);
+  toast(`已发布 ${result.tasks.length} 个执行任务`);
   await refreshAll();
 }
 
@@ -1442,7 +1495,6 @@ function bind() {
       void appendTaskStep({ kind: 'shell', name: '追加命令', command: command.trim(), timeoutMs: 30000 });
     }
   });
-  $('#workflow-select').addEventListener('change', renderWorkflowMeta);
   $('#create-form').addEventListener('submit', event => {
     event.preventDefault();
     createTask().catch(error => { $('#create-error').textContent = error.message; });
@@ -1450,6 +1502,8 @@ function bind() {
   $('#release-form').addEventListener('submit', uploadRelease);
 
   document.addEventListener('click', event => {
+    const move = event.target.closest('[data-case-move]');
+    if (move) { moveCase(move.dataset.caseMove, Number(move.dataset.caseDelta)); return; }
     const fpStep = event.target.closest('[data-fp-step]');
     if (fpStep) {
       event.preventDefault();
@@ -1608,6 +1662,8 @@ function bind() {
   });
   $('#wb-stop').addEventListener('click', () => void workbenchAction('stop'));
   document.addEventListener('change', event => {
+    const caseToggle = event.target.closest('[data-case-toggle]');
+    if (caseToggle) { toggleCase(caseToggle.dataset.caseToggle, caseToggle.checked); return; }
     const select = event.target.closest('[data-flow-select]');
     if (select) {
       if (select.checked) state.clientFlowSelection.add(select.dataset.flowSelect);
