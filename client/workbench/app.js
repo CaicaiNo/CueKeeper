@@ -3691,6 +3691,55 @@ const guide = createGuide({
   dialog: $('guide-dialog'), dom,
   onStart: () => { void startRecording({ recheck: true }); },
 });
+async function agentDialog() {
+  let current;
+  try {
+    current = await api('agent/state');
+  } catch (error) {
+    status(error.message, 'error');
+    return;
+  }
+  const server = input({ value: current.server ?? '', placeholder: 'https://server.example.com' });
+  const token = input({ type: 'password', placeholder: current.configured ? '已配置，留空保持当前 token' : 'enrollment token' });
+  const name = input({ value: current.name ?? 'CueKeeper', placeholder: '这台客户端的名称' });
+  const flows = input({ value: current.flowsDir ?? '', placeholder: '默认 ~/.cuekeeper/recordings' });
+  const allowShell = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  const autoUpdate = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
+  allowShell.checked = current.allowShell === true;
+  autoUpdate.checked = current.autoUpdate === true;
+  const stateText = muted(current.running
+    ? `运行中 · ${current.clientId ?? ''} · ${current.server ?? ''}` : current.configured
+      ? `已配置 · ${current.clientId ?? ''} · ${current.server ?? ''}` : '尚未连接服务器');
+  const stop = button('停止 Agent', async () => {
+    await api('agent/stop');
+    status('Agent 已停止', 'success');
+  }, { style: 'small danger' });
+  const dialog = openDialog('连接服务器', [
+    stateText,
+    field('服务器 URL', server),
+    field('Enrollment Token', token, '只在首次连接时使用；不会写入日志或状态输出'),
+    field('客户端名称', name),
+    field('本地工作流目录', flows),
+    el('label', { className: 'check-row' }, allowShell, '允许执行服务端下发的 Shell 步骤'),
+    el('label', { className: 'check-row' }, autoUpdate, '自动下载并校验更新（不覆盖当前 App）'),
+    current.running ? el('div', { className: 'actions' }, stop) : undefined,
+  ], current.running ? undefined : '连接并启动', current.running ? undefined : async () => {
+    const request = {
+      ...(server.value.trim() ? { server: server.value.trim() } : {}),
+      ...(token.value ? { enrollmentToken: token.value } : {}),
+      ...(name.value.trim() ? { name: name.value.trim() } : {}),
+      ...(flows.value.trim() ? { flowsDir: flows.value.trim() } : {}),
+      allowShell: allowShell.checked,
+      autoUpdate: autoUpdate.checked,
+    };
+    await api('agent/start', request);
+    status('Agent 已启动', 'success');
+  });
+  return dialog;
+}
+
+$('agent-button')?.addEventListener('click', () => void agentDialog());
+window.cuekeeperAgentDialog = () => void agentDialog();
 $('guide-button').onclick = () => guide.open();
 const refreshButton = document.getElementById('refresh-button');
 if (refreshButton) refreshButton.onclick = () => window.location.reload();

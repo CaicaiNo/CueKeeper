@@ -54,6 +54,7 @@ import { defaultQueueDir, resolveUploadConfig } from './upload.js';
 import { startWorkbench } from './workbench.js';
 import { defaultSessionStatePath } from './workbench-session-state.js';
 import { runMcpBridge } from './mcp-bridge.js';
+import { runAgentCli } from './agent/cli.js';
 
 const help = `Cuekeeper ${buildInfo().version}
 
@@ -70,6 +71,10 @@ const help = `Cuekeeper ${buildInfo().version}
   cuekeeper ime restore --run <run-directory> [--strict-ime] [--json]
   cuekeeper ime unlock --run <run-id> [--json]
   cuekeeper workbench [run-directory] [--port <port>] [--library <directory>] [--mcp] [--auto-checkpoints] [--no-live-replay] [--no-allow-shell] [--no-allow-sudo]
+  cuekeeper agent enroll --server <url> --token <enrollment-token> --name <name>
+  cuekeeper agent start [--config <path>] [--allow-shell|--no-allow-shell] [--flows <dir>] [--auto-update]
+  cuekeeper agent status [--config <path>]
+  cuekeeper agent update [--config <path>]
   cuekeeper mcp                              (stdio MCP bridge for external AI clients)
   cuekeeper pick --app <bundle-id> --window <title> [--app-path <path>] [--select <ref>] [--snapshot <snapshot.json>] [--json]
   cuekeeper record [--seconds 25] [--countdown 3] [--no-indicator] [--sound] [--trace-clicks] [--json]   (pointer-only legacy window capture)
@@ -229,6 +234,10 @@ async function main() {
     return;
   }
   const [command, ...rest] = argv;
+  if (command === 'agent') {
+    await runAgentCli(rest, { signal });
+    return;
+  }
   if (command === 'mcp') {
     if (rest.includes('--help')) {
       process.stdout.write('Run an MCP stdio server for an external AI client.\n' +

@@ -1,0 +1,373 @@
+import { hostname, arch as osArch, platform } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type {
+  AgentEvent, AgentHello, AgentSettings, AgentSyncResponse, ServerEvent, TaskRecord, UpdateManifest,
+} from '@cuekeeper/shared/protocol';
+import { AgentApiError, AgentHttp } from './client.js';
+import type { AgentConfig } from './config.js';
+import { readAgentConfig, writeAgentConfig, defaultFlowsDir, defaultAgentConfigPath } from './config.js';
+import { scanFlowInventory, uploadMissingFlows } from './flows.js';
+import { sha256Hex } from './flows.js';
+import { TaskRunner } from './runner.js';
+import { buildInfo } from '../version.js';
+
+type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+const defaultSleep: Sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  }, { once: true });
+});
+
+export interface AgentRuntimeOptions {
+  config: AgentConfig;
+  configPath?: string;
+  allowShell?: boolean;
+  flowsDir?: string;
+  autoUpdate?: boolean;
+  http?: AgentHttp;
+  sleep?: Sleep;
+  runner?: (task: TaskRecord, allowShell: boolean) => TaskRunner;
+  log?: (level: 'info' | 'warn', message: string) => void;
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  signal?: AbortSignal;
+  /** Test seam: receives every server event before normal handling. */
+  onServerEvent?: (event: string, data: unknown) => void;
+}
+
+export interface AgentStatus {
+  clientId: string;
+  server: string;
+  name: string;
+  lastSyncAt?: string;
+  version: string;
+  allowShell: boolean;
+  flowsDir: string;
+  lastUpdate?: AgentConfig['lastUpdate'];
+}
+
+export interface UpdateResult {
+  manifest: UpdateManifest;
+  downloaded?: { path: string; sha256: string; bytes: number };
+}
+
+export class AgentRuntime {
+  readonly http: AgentHttp;
+  private readonly sleep: Sleep;
+  private settings: AgentSettings | undefined;
+  private active?: { runner: TaskRunner; task: TaskRecord };
+  private heartbeat?: NodeJS.Timeout;
+  private updateTimer?: NodeJS.Timeout;
+  private reconnectAttempt = 0;
+  private connectedSinceHello = false;
+  private stopped = false;
+  private readonly log: (level: 'info' | 'warn', message: string) => void;
+  private readonly flowsDir: string;
+  private readonly allowShell: boolean;
+  private readonly configPath: string;
+
+  constructor(private readonly options: AgentRuntimeOptions) {
+    this.http = options.http ?? new AgentHttp({ server: options.config.server, token: options.config.token });
+    this.sleep = options.sleep ?? defaultSleep;
+    this.log = options.log ?? ((level, message) => {
+      process.stderr.write(`${level === 'warn' ? 'warn' : 'agent'}: ${message}\n`);
+    });
+    this.flowsDir = options.flowsDir ?? options.config.flowsDir ?? defaultFlowsDir();
+    this.allowShell = options.allowShell === true;
+    this.configPath = options.configPath ?? defaultAgentConfigPath();
+  }
+
+  status(): AgentStatus {
+    return {
+      clientId: this.options.config.clientId,
+      server: this.options.config.server,
+      name: this.options.config.name,
+      lastSyncAt: this.options.config.lastSyncAt,
+      version: process.env.CUEKEEPER_AGENT_VERSION ?? buildInfo().version,
+      allowShell: this.allowShell,
+      flowsDir: this.flowsDir,
+      ...(this.options.config.lastUpdate === undefined ? {} : { lastUpdate: this.options.config.lastUpdate }),
+    };
+  }
+
+  async start(signal: AbortSignal): Promise<void> {
+    this.stopped = false;
+    let delay = this.options.reconnectBaseMs ?? 1_000;
+    for (;;) {
+      if (signal.aborted || this.stopped) return;
+      try {
+        await this.sync(signal);
+        await this.connect(signal);
+        // A clean stream close is still a disconnect; use the base delay again.
+        this.reconnectAttempt = 0;
+        delay = this.options.reconnectBaseMs ?? 1_000;
+      } catch (error) {
+        if (signal.aborted || this.stopped) return;
+        this.log('warn', `agent connection failed: ${error instanceof Error ? error.message : String(error)}`);
+        if (this.connectedSinceHello) {
+          // A hello proved the server reachable; a later close starts over at
+          // the base delay instead of inheriting an old failure streak.
+          delay = this.options.reconnectBaseMs ?? 1_000;
+          this.connectedSinceHello = false;
+        } else {
+          this.reconnectAttempt += 1;
+          delay = Math.min(this.options.reconnectMaxMs ?? 30_000, delay * 2);
+        }
+      } finally {
+        this.clearHeartbeat();
+        this.clearUpdateTimer();
+      }
+      await this.sleep(delay, signal).catch(() => undefined);
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.clearHeartbeat();
+    this.clearUpdateTimer();
+    this.active?.runner.cancel('Agent stopped');
+  }
+
+  async sync(signal?: AbortSignal): Promise<AgentSyncResponse> {
+    const inventory = await scanFlowInventory(this.flowsDir);
+    for (const warning of inventory.warnings) this.log('warn', warning);
+    const version = process.env.CUEKEEPER_AGENT_VERSION ?? buildInfo().version;
+    const response = await this.http.sync({
+      version,
+      hostname: hostname(),
+      os: platform(),
+      arch: osArch(),
+      capabilities: ['replay', 'shell', 'agent'],
+      flows: inventory.summaries,
+    });
+    signal?.throwIfAborted();
+    this.settings = response.settings;
+    this.startUpdateTimer(response.settings.updateCheckIntervalMs, signal);
+    this.options.config.lastSyncAt = new Date().toISOString();
+    this.options.config.lastVersion = version;
+    await writeAgentConfig(this.options.config, this.configPath).catch(() => undefined);
+    for (const warning of await uploadMissingFlows(this.http, inventory, response.missingFlows)) {
+      this.log('warn', warning);
+    }
+    if (response.update.available && this.options.autoUpdate) {
+      await this.applyUpdate(response.update, signal);
+    } else if (response.update.available) {
+      this.log('info', `update ${response.update.latest?.version ?? ''} is available; run cuekeeper agent update`);
+    }
+    await this.acceptTasks(response.tasks, signal);
+    return response;
+  }
+
+  /** Check and optionally download an update. Never replaces the running app. */
+  async checkUpdate(download: boolean, signal?: AbortSignal): Promise<UpdateResult> {
+    const manifest = await this.http.update({
+      version: process.env.CUEKEEPER_AGENT_VERSION ?? buildInfo().version,
+      platform: platform(),
+      arch: osArch(),
+      channel: 'stable',
+    });
+    if (!download || !manifest.available || !manifest.latest) return { manifest };
+    return this.applyUpdate(manifest, signal, true);
+  }
+
+  private async applyUpdate(manifest: UpdateManifest, signal?: AbortSignal, force = false): Promise<UpdateResult> {
+    const latest = manifest.latest;
+    if (!latest) return { manifest };
+    if (!force && !this.options.autoUpdate) return { manifest };
+    const bytes = await this.http.downloadArtifact(latest.url, signal);
+    signal?.throwIfAborted();
+    if (bytes.byteLength !== latest.bytes || sha256Hex(bytes) !== latest.sha256) {
+      throw new Error(`Update ${latest.version} failed its size/SHA-256 verification`);
+    }
+    const directory = join(this.configHome, 'updates');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const path = join(directory, latest.sha256);
+    await writeFile(path, bytes, { mode: 0o600 });
+    this.options.config.lastUpdate = {
+      version: latest.version, sha256: latest.sha256, path, at: new Date().toISOString(),
+    };
+    await writeAgentConfig(this.options.config, this.configPath).catch(() => undefined);
+    if (latest.mandatory) this.log('warn', `mandatory update ${latest.version} downloaded; the app was not replaced`);
+    else this.log('info', `update ${latest.version} downloaded and verified`);
+    return { manifest, downloaded: { path, sha256: latest.sha256, bytes: bytes.byteLength } };
+  }
+
+  private get configHome(): string {
+    return join(process.env.HOME ?? '', '.cuekeeper');
+  }
+
+  private async acceptTasks(tasks: readonly TaskRecord[], signal?: AbortSignal): Promise<void> {
+    if (!tasks.length) {
+      // A hello/task.finished may leave a task queued; a sync is cheap and the
+      // server dispatches it on the next sync.
+      return;
+    }
+    const next = tasks.find(task => task.state === 'assigned' || task.state === 'running' || task.state === 'paused');
+    if (!next) return;
+    if (this.active && this.active.task.id === next.id) {
+      this.active.runner.update(next);
+      if (next.state === 'paused') this.active.runner.pause();
+      return;
+    }
+    if (this.active) {
+      this.log('warn', `task ${next.id} arrived while ${this.active.task.id} is still active; keeping the current task`);
+      return;
+    }
+    const runner = this.options.runner?.(next, this.allowShell && this.settings?.allowShell !== false) ??
+      new TaskRunner(next, {
+        http: this.http, workRoot: join(this.configHome, 'agent-work'), allowShell: this.allowShell && this.settings?.allowShell !== false,
+        ...(this.options.sleep === undefined ? {} : { sleep: this.options.sleep }),
+      });
+    if (next.state === 'paused') runner.pause();
+    this.active = { runner, task: next };
+    void runner.run().then(async () => {
+      this.active = undefined;
+      await this.sync(signal).catch(() => undefined);
+    }, async error => {
+      this.log('warn', `task ${next.id} stopped: ${error instanceof Error ? error.message : String(error)}`);
+      this.active = undefined;
+    });
+  }
+
+  private async handleServerEvent(event: string, data: unknown, signal: AbortSignal) {
+    this.options.onServerEvent?.(event, data);
+    if (event === 'hello') {
+      const hello = data as AgentHello;
+      this.settings = hello.settings;
+      this.reconnectAttempt = 0;
+      this.connectedSinceHello = true;
+      this.startHeartbeat(hello.settings.heartbeatIntervalMs, signal);
+      this.startUpdateTimer(hello.settings.updateCheckIntervalMs, signal);
+      await this.acceptTasks(hello.tasks, signal);
+      if (hello.update.available && this.options.autoUpdate) await this.applyUpdate(hello.update, signal);
+      return;
+    }
+    if (event === 'task.assigned' || event === 'task.updated') {
+      const value = data as { task?: TaskRecord };
+      if (!value.task) return;
+      if (this.active?.task.id === value.task.id) {
+        this.active.runner.update(value.task);
+      } else {
+        await this.acceptTasks([value.task], signal);
+      }
+      return;
+    }
+    if (event === 'task.paused') {
+      const value = data as { taskId?: string };
+      if (value.taskId && this.active?.task.id === value.taskId) this.active.runner.pause();
+      return;
+    }
+    if (event === 'task.resumed') {
+      const value = data as { taskId?: string };
+      if (value.taskId && this.active?.task.id === value.taskId) this.active.runner.resume();
+      return;
+    }
+    if (event === 'task.cancelled') {
+      const value = data as { taskId?: string; reason?: string };
+      if (value.taskId && this.active?.task.id === value.taskId) this.active.runner.cancel(value.reason);
+      return;
+    }
+    if (event === 'flow.sync') {
+      await this.sync(signal);
+      return;
+    }
+    if (event === 'release.available') {
+      const value = data as { release?: { version?: string; mandatory?: boolean } };
+      if (this.options.autoUpdate) {
+        await this.checkUpdate(true, signal).catch(error => this.log('warn', `update download failed: ${String(error)}`));
+      } else {
+        this.log('info', `release ${value.release?.version ?? ''} is available${value.release?.mandatory ? ' (mandatory)' : ''}`);
+      }
+      return;
+    }
+    if (event === 'server.notice') {
+      const value = data as { level?: string; message?: string };
+      if (value.message) this.log(value.level === 'warning' ? 'warn' : 'info', value.message);
+    }
+  }
+
+  private async connect(signal: AbortSignal): Promise<void> {
+    for await (const message of this.http.stream(signal)) {
+      signal.throwIfAborted();
+      await this.handleServerEvent(message.event, message.data, signal);
+    }
+    throw new AgentApiError(0, 'SSE_CLOSED', 'The agent stream closed', true);
+  }
+
+  private startHeartbeat(intervalMs: number, signal: AbortSignal) {
+    this.clearHeartbeat();
+    const interval = Math.max(1_000, intervalMs);
+    this.heartbeat = setInterval(() => {
+      this.http.events([]).catch(() => undefined);
+    }, interval);
+    this.heartbeat.unref?.();
+    signal.addEventListener('abort', () => this.clearHeartbeat(), { once: true });
+  }
+
+  private clearHeartbeat() {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
+  }
+
+  private startUpdateTimer(intervalMs: number, signal?: AbortSignal) {
+    this.clearUpdateTimer();
+    const interval = Math.max(10_000, intervalMs);
+    this.updateTimer = setInterval(() => {
+      this.checkUpdate(this.options.autoUpdate === true, signal).then(result => {
+        if (result.manifest.available && !this.options.autoUpdate) {
+          this.log('info', `update ${result.manifest.latest?.version ?? ''} is available; run cuekeeper agent update`);
+        }
+      }).catch(error => this.log('warn', `update check failed: ${String(error)}`));
+    }, interval);
+    this.updateTimer.unref?.();
+    signal?.addEventListener('abort', () => this.clearUpdateTimer(), { once: true });
+  }
+
+  private clearUpdateTimer() {
+    if (this.updateTimer) clearInterval(this.updateTimer);
+    this.updateTimer = undefined;
+  }
+}
+
+/** Enroll a new client and return a ready-to-save configuration. */
+export async function enrollAgent(options: {
+  server: string;
+  enrollmentToken: string;
+  name: string;
+  configPath?: string;
+  flowsDir?: string;
+  http?: AgentHttp;
+}): Promise<AgentConfig> {
+  const http = options.http ?? new AgentHttp({ server: options.server });
+  const response = await http.enroll(options.enrollmentToken, {
+    name: options.name,
+    hostname: hostname(),
+    os: platform(),
+    arch: osArch(),
+    version: process.env.CUEKEEPER_AGENT_VERSION ?? buildInfo().version,
+    capabilities: ['replay', 'shell', 'agent'],
+  });
+  const config: AgentConfig = {
+    version: 1, server: options.server, clientId: response.clientId, token: response.token,
+    name: options.name, enrolledAt: new Date().toISOString(),
+    ...(options.flowsDir === undefined ? {} : { flowsDir: options.flowsDir }),
+  };
+  await writeAgentConfig(config, options.configPath);
+  return config;
+}
+
+export async function readStatus(configPath?: string, home?: string): Promise<AgentStatus | undefined> {
+  const config = await readAgentConfig(configPath ?? (home === undefined ? undefined : join(home, '.cuekeeper', 'agent.json')));
+  if (!config) return undefined;
+  return {
+    clientId: config.clientId, server: config.server, name: config.name,
+    lastSyncAt: config.lastSyncAt, version: process.env.CUEKEEPER_AGENT_VERSION ?? buildInfo().version,
+    allowShell: false, flowsDir: config.flowsDir ?? defaultFlowsDir(),
+    ...(config.lastUpdate === undefined ? {} : { lastUpdate: config.lastUpdate }),
+  };
+}

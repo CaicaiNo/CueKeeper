@@ -29,6 +29,7 @@ import type { ShellRunOptions } from './run.js';
 import { createRootPrivilegeRunner } from './shell-privilege.js';
 import { createSudoKeychainStore } from './sudo-credential.js';
 import { startReplayIndicator } from './indicator.js';
+import { WorkbenchAgent } from './workbench-agent.js';
 import type { ReplayIndicator } from './indicator.js';
 import type { SudoKeychainStore } from './sudo-credential.js';
 import {
@@ -316,6 +317,8 @@ export async function startWorkbench(options: {
   record?: { cli?: string; recordings?: string; stopTimeoutMs?: number };
   /** Tests replace the read-only probe that gates the record button. */
   recordHealth?: () => Promise<RecordHealth>;
+  /** Test override for the local agent configuration. */
+  agentConfigPath?: string;
   /** Tests replace the macOS Settings opener used by the first-run guide. */
   openSettings?: (id: 'accessibility') => void;
   /** Tests replace the Finder reveal for the app that owns the TCC grant. */
@@ -491,6 +494,10 @@ export async function startWorkbench(options: {
     : join(homedir(), '.cuekeeper', 'mcp.json');
   const mcpStateRoot = typeof mcpOption === 'object' ? mcpOption.stateRoot : undefined;
   const autoCheckpoints = options.autoCheckpoints === true;
+  const agent = new WorkbenchAgent({
+    ...(options.agentConfigPath === undefined ? {} : { configPath: options.agentConfigPath }),
+    cliPath,
+  });
   const recorder = createRecordController({
     cli: options.record?.cli ?? fileURLToPath(new URL('./cli.js', import.meta.url)),
     recordings: options.record?.recordings,
@@ -800,6 +807,18 @@ export async function startWorkbench(options: {
       requestRecorderPermissions();
       return send(response, 200, { opened: true });
     }
+    if (path === '/api/agent/state') return send(response, 200, await agent.status());
+    if (path === '/api/agent/start') {
+      return send(response, 200, await agent.start({
+        ...(typeof data.server === 'string' ? { server: data.server } : {}),
+        ...(typeof data.enrollmentToken === 'string' ? { enrollmentToken: data.enrollmentToken } : {}),
+        ...(typeof data.name === 'string' ? { name: data.name } : {}),
+        ...(typeof data.flowsDir === 'string' ? { flowsDir: data.flowsDir } : {}),
+        ...(typeof data.allowShell === 'boolean' ? { allowShell: data.allowShell } : {}),
+        ...(typeof data.autoUpdate === 'boolean' ? { autoUpdate: data.autoUpdate } : {}),
+      }));
+    }
+    if (path === '/api/agent/stop') return send(response, 200, agent.stop());
     if (path === '/api/record/start') return send(response, 200, await recorder.start(data));
     if (path === '/api/record/stop') {
       const result = await recorder.stop();
@@ -1664,6 +1683,7 @@ export async function startWorkbench(options: {
       else response.destroy();
     });
   });
+  server.once('close', () => agent.stop());
   const closed = new Promise<void>(resolve => server.once('close', resolve));
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

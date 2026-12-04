@@ -24,6 +24,29 @@
 
 token 只以 SHA-256 摘要保存在配置或 `meta/state.json`。agent token 响应只在 enrollment 时返回一次。
 
+## 客户端接入
+
+客户端可以由工作台顶栏的「连接服务器」按钮接入，也可以直接使用 CLI：
+
+```sh
+# 首次接入：用 enrollment token 换取 clientId + agent token，写入 ~/.cuekeeper/agent.json（0600）
+cuekeeper agent enroll --server https://server.example.com --token <enrollment-token> --name "Mac mini 01"
+
+# 保持在线并接收任务；--flows 指定本地工作流扫描目录
+cuekeeper agent start --allow-shell --flows ~/.cuekeeper/recordings
+
+# 查看本地配置、最近同步时间和已下载的更新（不输出 token）
+cuekeeper agent status
+
+# 手动检查并下载最新发布包，校验 SHA-256 后落盘，不替换当前 App
+cuekeeper agent update
+```
+
+- 工作台按钮通过本地回环 `/api/agent/state|start|stop` 调用同一套逻辑；enrollment token 只在该回环请求里传递，不进入页面状态或日志。Agent 是工作台的子进程，工作台关闭时一并停止。
+- `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
+- 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
+- 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
+
 ## 接入流程
 
 ### 1. Enrollment
