@@ -27,6 +27,9 @@ const state = {
   clientFlowClient: null,
   clientFlowSelection: new Set(),
   clientFlowSyncing: false,
+  flowPreview: null,
+  flowPreviewSha: null,
+  flowPreviewSelected: 0,
   taskDeleteConfirmSeen: false,
 };
 
@@ -134,6 +137,122 @@ async function openWithAuth(path) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+const FLOW_KIND_LABELS = {
+  click: '点击', type: '输入', key: '快捷键', wait: '等待', assert: '断言', shell: 'Shell',
+  launch_app: '启动应用', activate_app: '激活应用', focus_window: '聚焦窗口',
+  open_system_surface: '打开系统界面', surface_press: '系统界面操作',
+  manual_checkpoint: '人工检查点', gap: '缺口', paste: '粘贴', scroll: '滚轮',
+  drag: '拖拽', move_window: '移动窗口', hover: '悬停',
+};
+
+function flowStepKind(step) {
+  if (step.kind === 'click') {
+    if (step.button === 'right') return '右键';
+    if (step.count === 3) return '三击';
+    if (step.count === 2) return '双击';
+  }
+  return FLOW_KIND_LABELS[step.kind] ?? step.kind ?? '步骤';
+}
+
+function previewScope(scope) {
+  if (!scope) return '';
+  switch (scope.kind) {
+    case 'window': return [scope.app, scope.windowTitle].filter(Boolean).join(' · ');
+    case 'surface': return [scope.app, scope.surface].filter(Boolean).join(' · ');
+    case 'app': return scope.app ?? '';
+    case 'file': return scope.path ?? scope.directory ?? scope.name ?? '';
+    case 'process': return scope.name ?? scope.path ?? '';
+    case 'screen': return '屏幕';
+    default: return scope.kind ?? '';
+  }
+}
+
+function previewTarget(target) {
+  if (!target) return '';
+  if (target.kind === 'point') {
+    return target.point ? `坐标 ${target.point.x}, ${target.point.y}` : '坐标';
+  }
+  return [target.role, target.name, target.identifier].filter(Boolean).join(' · ') ||
+    (target.kind === 'element' ? '元素' : target.kind ?? '');
+}
+
+function previewCheck(check) {
+  if (!check) return '';
+  const parts = [check.kind ?? ''];
+  if (check.equals !== undefined) parts.push(`= ${check.equals}`);
+  if (check.expect) parts.push(`${check.expect.property ?? ''} ${check.expect.equals ?? ''}`);
+  if (check.target) parts.push(previewTarget(check.target));
+  return parts.filter(Boolean).join(' · ');
+}
+
+function previewStepSummary(step) {
+  const parts = [flowStepKind(step)];
+  if (step.kind === 'type') parts.push(step.text ?? step.input ?? '');
+  else if (step.kind === 'key') parts.push([...(step.modifiers ?? []), step.key].filter(Boolean).join('+'));
+  else if (step.kind === 'shell') parts.push(step.command ?? (step.argv ?? []).join(' '));
+  else if (step.kind === 'wait') parts.push(step.check?.kind ?? '');
+  else if (step.kind === 'assert') parts.push(previewCheck(step.check));
+  const scope = previewScope(step.scope);
+  if (scope) parts.push(scope);
+  return parts.filter(Boolean).join(' · ');
+}
+
+function previewFieldRows(step) {
+  const rows = [
+    ['类型', flowStepKind(step)],
+    ['步骤 ID', step.id],
+  ];
+  const scope = previewScope(step.scope);
+  if (scope) rows.push(['作用域', scope]);
+  if (step.target) rows.push(['目标', previewTarget(step.target)]);
+  if (step.focusAfter) rows.push(['之后聚焦', previewScope(step.focusAfter)]);
+  if (step.input !== undefined) rows.push(['输入参数', step.input]);
+  if (step.text !== undefined) rows.push(['输入文本', step.text]);
+  if (step.key !== undefined) rows.push(['按键', [...(step.modifiers ?? []), step.key].filter(Boolean).join('+')]);
+  if (step.check) rows.push(['检查', previewCheck(step.check)]);
+  if (step.shell !== undefined || step.command || step.argv) {
+    rows.push(['Shell', step.command ?? (step.argv ?? []).join(' ')]);
+    if (step.expectedExitCode !== undefined) rows.push(['期望退出码', String(step.expectedExitCode)]);
+  }
+  if (step.timeoutMs !== undefined) rows.push(['超时', `${step.timeoutMs} ms`]);
+  if (step.durationMs !== undefined) rows.push(['时长', `${step.durationMs} ms`]);
+  if (step.amount !== undefined) rows.push(['幅度', String(step.amount)]);
+  if (step.direction !== undefined) rows.push(['方向', String(step.direction)]);
+  if (step.reason !== undefined) rows.push(['原因', String(step.reason)]);
+  return rows.filter(([, value]) => value !== undefined && value !== '');
+}
+
+function renderFlowPreview(flow, sha256) {
+  state.flowPreview = flow;
+  state.flowPreviewSha = sha256;
+  const steps = Array.isArray(flow.steps) ? flow.steps : [];
+  if (state.flowPreviewSelected >= steps.length) state.flowPreviewSelected = 0;
+  const inputs = Array.isArray(flow.inputs) ? flow.inputs : [];
+  const apps = flow.appPaths && typeof flow.appPaths === 'object' ? Object.keys(flow.appPaths) : [];
+  const selected = steps[state.flowPreviewSelected];
+
+  $('#fp-summary').innerHTML = `
+    <div><dt>名称</dt><dd>${escape(flow.name || flow.id || '–')}</dd></div>
+    <div><dt>Flow ID</dt><dd class="mono">${escape(flow.id ?? '–')}</dd></div>
+    <div><dt>版本</dt><dd>v${escape(flow.version ?? '?')} · ${steps.length} 步</dd></div>
+    ${inputs.length ? `<div><dt>输入参数</dt><dd>${inputs.map(escape).join('、')}</dd></div>` : ''}
+    ${apps.length ? `<div><dt>应用</dt><dd>${apps.map(escape).join('<br>')}</dd></div>` : ''}
+    ${sha256 ? `<div><dt>摘要</dt><dd class="mono">${escape(shortSha(sha256))}</dd></div>` : ''}`;
+
+  $('#fp-steps').innerHTML = steps.length ? steps.map((step, index) => `
+    <li><button class="fp-step${index === state.flowPreviewSelected ? ' active' : ''}" type="button" data-fp-step="${index}">
+      <span class="fp-idx">${String(index + 1).padStart(2, '0')}</span>
+      <span class="fp-kind">${escape(flowStepKind(step))}</span>
+      <span class="fp-summary" title="${escape(previewStepSummary(step))}">${escape(previewStepSummary(step))}</span>
+    </button></li>`).join('') : '<li class="fp-empty">没有步骤</li>';
+
+  $('#fp-fields').innerHTML = selected
+    ? `${previewFieldRows(selected).map(([label, value]) =>
+      `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('')}
+      <details class="advanced"><summary>步骤 JSON</summary><pre>${escape(JSON.stringify(selected, null, 2))}</pre></details>`
+    : '<p class="fp-empty">点一条步骤查看字段</p>';
+}
+
 async function previewFlow(sha256) {
   if (!state.token) { openToken(); return; }
   try {
@@ -143,10 +262,14 @@ async function previewFlow(sha256) {
     if (response.status === 401) { openToken(); throw new Error('unauthorized'); }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const text = await response.text();
-    let parsed;
-    try { parsed = JSON.parse(text); } catch { /* show the raw text */ }
-    $('#flow-preview-title').textContent = parsed?.name || parsed?.id || '工作流详情';
-    $('#flow-preview-json').textContent = parsed ? JSON.stringify(parsed, null, 2) : text;
+    let flow;
+    try { flow = JSON.parse(text); } catch { /* fall back to raw JSON below */ }
+    $('#flow-preview-title').textContent = flow?.name || flow?.id || '工作流详情';
+    $('#flow-preview-json').textContent = flow ? JSON.stringify(flow, null, 2) : text;
+    if (flow) {
+      state.flowPreviewSelected = 0;
+      renderFlowPreview(flow, sha256);
+    }
     const dialog = $('#flow-preview');
     dialog.dataset.sha256 = sha256;
     if (!dialog.open) dialog.showModal();
@@ -1327,6 +1450,13 @@ function bind() {
   $('#release-form').addEventListener('submit', uploadRelease);
 
   document.addEventListener('click', event => {
+    const fpStep = event.target.closest('[data-fp-step]');
+    if (fpStep) {
+      event.preventDefault();
+      state.flowPreviewSelected = Number(fpStep.dataset.fpStep);
+      if (state.flowPreview) renderFlowPreview(state.flowPreview, state.flowPreviewSha);
+      return;
+    }
     const syncFlows = event.target.closest('[data-sync-flows]');
     if (syncFlows) {
       event.preventDefault();
