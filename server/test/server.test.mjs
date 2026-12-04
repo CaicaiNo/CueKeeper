@@ -516,3 +516,27 @@ test('sets a client alias and keeps the enrollment name', async t => {
   });
   assert.equal(cleared.body.client.alias, undefined);
 });
+
+test('a workflow download keeps its non-ASCII display name', async t => {
+  const { server } = await serverFor(t);
+  const bytes = readFileSync(join(root, 'examples', 'cross-app.flow.json'));
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  await syncAgent(server, 'agent-token', [{
+    id: 'cross-app-smoke', name: '跨 App 输入并检查窗口', sha256: sha, bytes: bytes.length,
+    updatedAt: new Date().toISOString(),
+  }]);
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${sha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: bytes,
+  });
+  assert.equal(upload.status, 200);
+  const download = await fetch(`${server.url}/api/v1/admin/flows/${sha}?download=1`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(download.status, 200);
+  const disposition = download.headers.get('content-disposition') ?? '';
+  const encoded = /filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1];
+  assert.equal(decodeURIComponent(encoded), '跨 App 输入并检查窗口.flow.json');
+  const fallback = /filename="([^"]+)"/.exec(disposition)?.[1] ?? '';
+  assert.match(fallback, /^[\x20-\x7E]+$/);
+  assert.match(fallback, /\.flow\.json$/);
+});

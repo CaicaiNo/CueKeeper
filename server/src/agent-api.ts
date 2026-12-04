@@ -13,7 +13,7 @@ import type { TaskService } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
 import type { ResultService } from './result-service.js';
-import { errors, isRecord, readBody, readJson, sendJson } from './http.js';
+import { attachmentDisposition, errors, isRecord, readBody, readJson, sendJson } from './http.js';
 
 const eventTypes = new Set([
   'task.started', 'task.progress', 'step.started', 'step.output', 'flow.step',
@@ -302,7 +302,7 @@ export class AgentApi {
     response.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(raw)),
-      'Content-Disposition': `attachment; filename="${flow.name.replace(/[^A-Za-z0-9._-]/g, '_')}.flow.json"`,
+      'Content-Disposition': attachmentDisposition(`${flow.name}.flow.json`),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });

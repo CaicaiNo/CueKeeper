@@ -53,6 +53,14 @@ function statusHtml(value) {
 function clientLabel(client) {
   return client?.alias || client?.name || client?.id || '–';
 }
+/** Prefer the RFC 5987 UTF-8 name so Chinese flow names keep their characters. */
+function dispositionName(disposition) {
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8) {
+    try { return decodeURIComponent(utf8[1]); } catch { /* use the ASCII fallback */ }
+  }
+  return /filename="([^"]+)"/.exec(disposition)?.[1];
+}
 function toast(message, bad = false) {
   const element = $('#toast');
   element.textContent = message;
@@ -93,12 +101,12 @@ async function downloadWithAuth(path, fallbackName = 'download') {
   const response = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const disposition = response.headers.get('content-disposition') || '';
-  const match = /filename="([^"]+)"/.exec(disposition);
+  const name = dispositionName(disposition);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = match?.[1] || fallbackName;
+  link.download = name || fallbackName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

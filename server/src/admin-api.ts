@@ -13,7 +13,7 @@ import type { TaskService } from './task-service.js';
 import { validateSteps } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
-import { errors, isRecord, readJson, sendJson } from './http.js';
+import { attachmentDisposition, errors, isRecord, readJson, sendJson } from './http.js';
 import type { ResultService } from './result-service.js';
 
 function text(value: unknown, field: string, max: number, required = false) {
@@ -176,7 +176,7 @@ export class AdminApi {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(raw)),
       ...(download ? {
-        'Content-Disposition': `attachment; filename="${flow.name.replace(/[^A-Za-z0-9._-]/g, '_')}.flow.json"`,
+        'Content-Disposition': attachmentDisposition(`${flow.name}.flow.json`),
       } : {}),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
