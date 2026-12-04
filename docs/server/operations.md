@@ -68,26 +68,26 @@ cuekeeper.example.com {
 
 如果代理修改了 Host，需要把代理后的主机名写进配置的 `host`，或者把服务端放在 `--host 127.0.0.1` 并只允许代理访问。服务端只接受配置中的 Host，防止 DNS rebinding。
 
-## 进程管理
+## 进程管理与自动启动
 
-macOS `launchd` 或 Linux `systemd` 托管，示例 systemd：
+`cuekeeper-server install-service` 会写入登录/开机自启项并立即启动：
 
-```ini
-[Unit]
-Description=CueKeeper server
-After=network-online.target
+```sh
+# macOS -> ~/Library/LaunchAgents/com.cuekeeper.server.plist
+# Linux  -> ~/.config/systemd/user/cuekeeper-server.service
+cuekeeper-server install-service --config ~/.cuekeeper/server/config.json --data ~/.cuekeeper/server/data
 
-[Service]
-User=cuekeeper
-WorkingDirectory=/opt/cuekeeper
-ExecStart=/usr/bin/node /opt/cuekeeper/server/dist/server/src/cli.js serve --config /etc/cuekeeper/server.json --data /var/lib/cuekeeper
-Restart=on-failure
-NoNewPrivileges=true
-PrivateTmp=true
+# 指定 node 路径（Homebrew 升级会删除旧 Cellar 路径，建议用稳定入口）
+cuekeeper-server install-service --config ... --data ... --node /opt/homebrew/bin/node
 
-[Install]
-WantedBy=multi-user.target
+cuekeeper-server service-status      # running / stopped，退出码始终为 0
+cuekeeper-server uninstall-service   # 停止并删除自启项
 ```
+
+- launchd：`RunAtLoad` + `KeepAlive`（仅异常退出时重启，限流 10 秒）；日志写到 `<data>/logs/server.log` 和 `server.err.log`。
+- systemd user unit：`Restart=on-failure`。需要用户未登录也启动时，额外执行 `loginctl enable-linger <user>`。
+- `--host` / `--port` 会写入启动参数；`--label` 可改服务名（默认 `com.cuekeeper.server` / `cuekeeper-server.service`）。
+- 重新执行 `install-service` 会先卸载旧定义再写入并启动，可安全用于升级。
 
 用普通用户运行；不要用 root。服务端本身不执行 shell 步骤，Shell 在客户端执行。
 

@@ -26,6 +26,13 @@ node server/dist/server/src/cli.js serve --config server.json --data server-data
 
 默认监听 `127.0.0.1:8787`。打开 `http://127.0.0.1:8787/admin/` 输入 admin token 即可进入管理台。
 
+需要常驻时用 `install-service` 注册登录自启（launchd / systemd user unit），详见[部署与运维](operations.md#进程管理与自动启动)：
+
+```sh
+node server/dist/server/src/cli.js install-service --config server.json --data server-data
+node server/dist/server/src/cli.js service-status
+```
+
 `--json` 时启动后输出一行：
 
 ```json
