@@ -255,9 +255,10 @@ body.client-route .main-tabs { display: none; }
   box-shadow: var(--shadow-1);
 }
 .table-wrap table { width: 100%; min-width: 720px; }
-.table :where(th, td) { font-size: 12px; }
+.table :where(th, td) { font-size: 12px; vertical-align: middle; }
 .table :where(th) { color: var(--muted); font-size: 10.5px; font-weight: 500; background: transparent; }
 .table :where(tr) { border-color: var(--line-soft); }
+.table :where(td:first-child) { white-space: nowrap; }
 .table :where(tbody tr:hover) { background: color-mix(in oklab, var(--color-base-300) 45%, transparent); }
 td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .mono { font: 11px var(--mono); color: var(--muted); }
