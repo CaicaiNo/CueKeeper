@@ -871,6 +871,12 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       await admin.taskReport(response, taskReport[1]);
       return;
     }
+    const taskLog = /^\/api\/v1\/admin\/tasks\/([^/]+)\/log$/.exec(url.pathname);
+    if (taskLog) {
+      if (request.method !== 'GET') throw errors.notFound('Unknown API route');
+      await admin.taskLog(response, taskLog[1]);
+      return;
+    }
     const taskViewer = /^\/api\/v1\/admin\/tasks\/([^/]+)\/viewer$/.exec(url.pathname);
     if (taskViewer) {
       if (request.method !== 'GET') throw errors.notFound('Unknown API route');
@@ -1044,6 +1050,13 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         if (request.method !== 'PUT') throw errors.notFound('Unknown API route');
         const { client } = authenticateAgent(request);
         sendJson(response, 200, { result: await agents.uploadReport(request, client, agentReport[1]) });
+        return;
+      }
+      const agentLog = /^\/api\/v1\/agent\/tasks\/([^/]+)\/log$/.exec(url.pathname);
+      if (agentLog) {
+        if (request.method !== 'PUT') throw errors.notFound('Unknown API route');
+        const { client } = authenticateAgent(request);
+        sendJson(response, 200, await agents.uploadLog(request, client, agentLog[1]));
         return;
       }
 

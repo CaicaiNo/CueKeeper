@@ -723,3 +723,37 @@ test('asks the client to upload only the selected workflows', async t => {
   });
   assert.equal(offline.status, 409);
 });
+
+test('stores a task execution log and shows it in the report viewer', async t => {
+  const { server } = await serverFor(t);
+  const task = (await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'log task', clientIds: ['agent-1'], steps: [{ id: 'w', kind: 'wait', durationMs: 10 }], queueOnly: true },
+  })).body.tasks[0];
+  const put = await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/log`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'text/plain; charset=utf-8' },
+    body: 'shell stdout line\nshell stderr line',
+  });
+  assert.equal(put.status, 200);
+  const log = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/log`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(log.status, 200);
+  assert.equal(await log.text(), 'shell stdout line\nshell stderr line');
+  assert.match(log.headers.get('content-disposition') ?? '', /\.log/);
+  const detail = await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token' });
+  assert.equal(detail.body.hasLog, true);
+
+  await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/report`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: reportBytes,
+  });
+  const viewer = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/viewer`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(viewer.status, 200);
+  const html = await viewer.text();
+  assert.match(html, /脚本执行日志/);
+  assert.match(html, /shell stdout line/);
+  assert.match(html, /data:text\/plain/);
+});

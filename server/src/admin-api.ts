@@ -1,4 +1,5 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import type {
@@ -249,7 +250,11 @@ export class AdminApi {
 
   taskDetail(response: ServerResponse, taskId: string) {
     const task = this.taskById(taskId);
-    sendJson(response, 200, { task, client: this.tasks.clientView(this.clientById(task.clientId)) });
+    sendJson(response, 200, {
+      task,
+      client: this.tasks.clientView(this.clientById(task.clientId)),
+      hasLog: existsSync(this.store.taskLogPath(task.id)),
+    });
   }
 
   async taskEvents(response: ServerResponse, taskId: string, url: URL) {
@@ -271,6 +276,24 @@ export class AdminApi {
   async taskViewer(response: ServerResponse, taskId: string) {
     const task = this.taskById(taskId);
     await this.results.viewer(task, response);
+  }
+
+  async taskLog(response: ServerResponse, taskId: string) {
+    const task = this.taskById(taskId);
+    let body: Uint8Array;
+    try {
+      body = await readFile(this.store.taskLogPath(task.id));
+    } catch {
+      throw errors.notFound('No execution log has been uploaded for this task');
+    }
+    response.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Content-Disposition': attachmentDisposition(`${task.id}.log`),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(body);
   }
 
   async deleteTask(taskId: string) {

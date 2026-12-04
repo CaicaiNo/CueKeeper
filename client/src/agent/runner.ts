@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { limits } from '@cuekeeper/shared/protocol';
 import type {
   FlowStepProgress, FlowStepSpec, ShellStepSpec, StepResultState, TaskCounts, TaskRecord,
   TaskStep, WaitStepSpec,
@@ -80,6 +81,7 @@ export class TaskRunner {
   private readonly spawn: SpawnLike;
   private workRoot?: string;
   private flowReportValue?: Record<string, unknown>;
+  private readonly taskLogLines: string[] = [];
   private readonly now: () => number;
 
   constructor(task: TaskRecord, private readonly options: TaskRunnerOptions) {
@@ -128,6 +130,18 @@ export class TaskRunner {
 
   get state() { return this.task.state; }
   get id() { return this.task.id; }
+
+  /** A plain-text execution log for the server's report page. */
+  logText(): string | undefined {
+    if (!this.taskLogLines.length) return undefined;
+    const text = this.taskLogLines.join('\n\n');
+    return text.length > limits.maxTaskLogBytes ? text.slice(0, limits.maxTaskLogBytes) : text;
+  }
+
+  private appendTaskLog(section: string, text: string) {
+    if (!text.trim()) return;
+    this.taskLogLines.push(`===== ${section} =====\n${text}`);
+  }
 
   /**
    * The final workflow report the CLI emitted for the last flow step, if any.
@@ -351,6 +365,13 @@ export class TaskRunner {
       };
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
         this.current = undefined;
+        this.appendTaskLog(`flow ${stepId}`, stderr);
+        for (const entry of (finalReport?.entries ?? []) as Array<Record<string, unknown>>) {
+          const output = [entry.stdout, entry.stderr]
+            .filter((value): value is string => typeof value === 'string' && value.length > 0)
+            .join('\n');
+          if (output) this.appendTaskLog(`flow ${stepId} · ${String(entry.id ?? '')}`, output);
+        }
         if (this.cancelled) {
           resolve({ state: 'cancelled', code: 'TASK_CANCELLED', message: this.cancelReason, flowSteps });
           return;
@@ -486,6 +507,10 @@ export class TaskRunner {
         const state: StepResultState = this.cancelled ? 'cancelled'
           : timedOut ? 'failed'
             : exitCode === expected ? 'passed' : 'failed';
+        this.appendTaskLog(`shell ${step.id} (exit ${exitCode})`, [
+          stdout ? `stdout:\n${stdout}` : '',
+          stderr ? `stderr:\n${stderr}` : '',
+        ].filter(Boolean).join('\n'));
         resolve({
           state,
           ...(state === 'cancelled' ? { code: 'TASK_CANCELLED', message: this.cancelReason }

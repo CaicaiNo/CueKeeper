@@ -9,6 +9,7 @@ const state = {
   releases: [],
   overview: null,
   selectedTask: null,
+  selectedTaskHasLog: false,
   selectedClient: null,
   events: [],
   stream: null,
@@ -292,6 +293,7 @@ async function openTask(taskId) {
     ]);
     state.selectedTask = detail.task;
     state.selectedClient = detail.client;
+    state.selectedTaskHasLog = detail.hasLog === true;
     state.events = events.events;
     renderTaskDetail();
     const dialog = $('#task-dialog');
@@ -383,6 +385,17 @@ function renderTaskDetail() {
       <div class="button-group">
         <button class="btn btn-sm" data-viewer-task="${escape(task.id)}" type="button">查看报告</button>
         <button class="btn btn-primary btn-sm" data-report-task="${escape(task.id)}" type="button">下载结果</button>
+        ${state.selectedTaskHasLog ? `<button class="btn btn-sm" data-task-log="${escape(task.id)}" type="button">下载日志</button>` : ''}
+      </div>
+    </div>` : '';
+  const logBox = state.selectedTaskHasLog ? `
+    <div class="result-box">
+      <div>
+        <strong>执行日志</strong>
+        <div class="mono">${escape(task.id)}.log</div>
+      </div>
+      <div class="button-group">
+        <button class="btn btn-sm" data-task-log="${escape(task.id)}" type="button">下载日志</button>
       </div>
     </div>` : '';
   $('#task-detail').innerHTML = `
@@ -396,6 +409,7 @@ function renderTaskDetail() {
     </div>
     ${task.error ? `<p class="error">${escape(task.error.code)} — ${escape(task.error.message)}</p>` : ''}
     ${result}
+    ${logBox}
     <h3><span class="sec">01</span>步骤</h3>
     <div class="steps">${steps || '<p class="hint">没有步骤</p>'}</div>
     <h3><span class="sec">02</span>实时事件</h3>
@@ -1167,6 +1181,7 @@ function handleStreamFrame(frame) {
   if (type === 'task.event' || type === 'task.finished' || type === 'task.updated') {
     if (state.selectedTask && payload.taskId === state.selectedTask.id) {
       if (payload.task) state.selectedTask = payload.task;
+      if (payload.hasLog === true) state.selectedTaskHasLog = true;
       if (payload.event) state.events.push({ at: payload.at, type: payload.event.type, data: payload.event });
       renderTaskDetail();
     }
@@ -1302,6 +1317,15 @@ function bind() {
           void editStepOp({ kind: 'move', id: steps[index].id, toIndex });
         }
       }
+      return;
+    }
+    const taskLog = event.target.closest('[data-task-log]');
+    if (taskLog) {
+      event.preventDefault();
+      downloadWithAuth(
+        `/api/v1/admin/tasks/${encodeURIComponent(taskLog.dataset.taskLog)}/log`,
+        `${taskLog.dataset.taskLog}.log`,
+      ).catch(error => toast(error.message, true));
       return;
     }
     const task = event.target.closest('[data-open-task]');

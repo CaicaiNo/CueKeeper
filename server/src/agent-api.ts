@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   AgentEvent, AgentHello, AgentSettings, AgentSyncRequest, AgentSyncResponse, Arch, ClientRecord,
@@ -7,6 +8,7 @@ import type {
 import { idPattern, limits, paths, protocolVersion, sha256Pattern } from '../../shared/src/protocol.js';
 import type { ServerConfig } from './server-config.js';
 import { hashToken } from './server-config.js';
+import { writeFileAtomic } from './server-store.js';
 import type { ServerStore, StoredClientRecord } from './server-store.js';
 import type { Hub } from './hub.js';
 import type { TaskService } from './task-service.js';
@@ -291,6 +293,21 @@ export class AgentApi {
       type: 'flow.updated', at: new Date().toISOString(), clientId: client.id, flowSha256: sha256,
     });
     return record;
+  }
+
+  async uploadLog(request: IncomingMessage, client: StoredClientRecord, taskId: string) {
+    if (!idPattern.test(taskId)) throw errors.badRequest('Invalid task id');
+    const task = this.store.taskFor(taskId);
+    if (!task) throw errors.notFound('Unknown task');
+    if (task.clientId !== client.id) throw errors.forbidden('The task belongs to another client');
+    const body = await readBody(request, limits.maxTaskLogBytes);
+    await mkdir(this.store.taskResultDir(taskId), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(this.store.taskLogPath(taskId), body);
+    this.hub.broadcastAdmin({
+      type: 'task.updated', at: new Date().toISOString(), taskId: task.id, clientId: client.id,
+      task, hasLog: true,
+    });
+    return { bytes: body.length };
   }
 
   async uploadReport(request: IncomingMessage, client: StoredClientRecord, taskId: string) {

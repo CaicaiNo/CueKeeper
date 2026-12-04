@@ -68,7 +68,7 @@ function reportScope(scope: unknown) {
   return parts.join(' · ');
 }
 
-function jsonViewer(report: unknown, task: TaskRecord) {
+function jsonViewer(report: unknown, task: TaskRecord, log?: string) {
   const record = report && typeof report === 'object' ? report as Record<string, unknown> : {};
   const entries = Array.isArray(record.entries) ? record.entries as Array<Record<string, unknown>> : [];
   const status = String(record.status ?? '');
@@ -161,6 +161,11 @@ details{margin-top:7px}
 summary{color:#8d96a8;font-size:10.5px;cursor:pointer}
 pre{margin:6px 0 0;background:#0f1216;border:1px solid #232a34;border-radius:9px;padding:9px;overflow:auto;font:10px/1.45 ui-monospace,Menlo,monospace;color:#aab3c2}
 .empty{color:#8d96a8;border:1px dashed #2a2f3a;border-radius:12px;padding:24px;text-align:center}
+.log{margin-top:26px;border-top:1px solid #232a34;padding-top:18px}
+.log-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.log-head h2{font-size:14px;margin:0;color:#e6e9ef}
+.log-head a{color:#7aa2ff;font-size:11px;text-decoration:none}
+.log-body{margin:0;background:#0f1216;border:1px solid #232a34;border-radius:9px;padding:10px;font:10px/1.45 ui-monospace,Menlo,monospace;color:#aab3c2;max-height:520px;overflow:auto;white-space:pre-wrap}
 </style>
 <div class="wrap">
   <div class="kicker">工作流报告 · ${escapeHtml(mode || 'report')}</div>
@@ -178,7 +183,24 @@ pre{margin:6px 0 0;background:#0f1216;border:1px solid #232a34;border-radius:9px
   </div>
   ${entries.length ? `<div class="strip">${strip}</div>` : ''}
   ${entries.length ? `<ol class="timeline">${items}</ol>` : '<div class="empty">报告里没有步骤明细</div>'}
+  ${log ? `<section class="log">
+    <div class="log-head"><h2>脚本执行日志</h2><a download="${escapeHtml(task.id)}.log" href="data:text/plain;charset=utf-8;base64,${Buffer.from(log, 'utf8').toString('base64')}">下载日志</a></div>
+    <pre class="log-body">${escapeHtml(log)}</pre>
+  </section>` : ''}
 </div></html>`;
+}
+
+function appendLogSection(html: string, log: string, taskId: string) {
+  const section = `<section style="max-width:980px;margin:24px auto;padding:0 24px;color:#e6e9ef;font:13px/1.55 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+    <h2 style="font-size:15px;margin:0">脚本执行日志</h2>
+    <a download="${escapeHtml(taskId)}.log" href="data:text/plain;charset=utf-8;base64,${Buffer.from(log, 'utf8').toString('base64')}" style="color:#7aa2ff;font-size:11px">下载日志</a>
+  </div>
+  <pre style="margin:0;background:#0f1216;border:1px solid #232a34;border-radius:9px;padding:10px;white-space:pre-wrap;font:10px/1.45 ui-monospace,Menlo,monospace;color:#aab3c2;max-height:520px;overflow:auto">${escapeHtml(log)}</pre>
+</section>`;
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${section}</body>`);
+  if (/<\/html>/i.test(html)) return html.replace(/<\/html>/i, `${section}</html>`);
+  return html + section;
 }
 
 export class ResultService {
@@ -285,13 +307,15 @@ export class ResultService {
   async viewer(task: TaskRecord, response: ServerResponse) {
     const result = task.result;
     if (!result) throw errors.notFound('No report has been uploaded for this task');
+    const log = await readFile(this.store.taskLogPath(task.id), 'utf8').catch(() => undefined);
     let html: Uint8Array | string;
     try {
-      html = await readFile(this.store.taskViewerPath(task.id));
+      html = await readFile(this.store.taskViewerPath(task.id), 'utf8');
+      if (log) html = appendLogSection(html, log, task.id);
     } catch {
       try {
         const raw = await readFile(this.store.taskResultPath(task.id, result.format), 'utf8');
-        html = jsonViewer(JSON.parse(raw) as unknown, task);
+        html = jsonViewer(JSON.parse(raw) as unknown, task, log);
       } catch {
         throw errors.notFound('The task viewer is missing');
       }

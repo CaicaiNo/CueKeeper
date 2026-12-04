@@ -234,3 +234,14 @@ test('cancel stops the running shell and finishes the task as cancelled', async 
   assert.equal(finished.code, 'TASK_CANCELLED');
   assert.ok(events.some(event => event.type === 'step.finished' && event.state === 'cancelled'));
 });
+
+test('keeps shell output in the task log even without captureOutput', async t => {
+  const steps = [{ id: 's1', kind: 'shell', command: 'printf out; printf err >&2' }];
+  const { runner, cleanup } = harness(task(steps));
+  t.after(cleanup);
+  await runner.run();
+  const log = runner.logText();
+  assert.match(log, /shell s1/);
+  assert.match(log, /stdout:\nout/);
+  assert.match(log, /stderr:\nerr/);
+});

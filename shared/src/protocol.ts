@@ -27,6 +27,7 @@ export const limits = {
   maxReportBundleBytes: 268_435_456,
   maxReleaseBytes: 1_073_741_824,
   maxProxyBodyBytes: 8_388_608,
+  maxTaskLogBytes: 1_048_576,
   maxNameLength: 256,
   maxIdLength: 64,
 } as const;
@@ -525,6 +526,7 @@ export interface AdminEvent {
   releaseId?: string;
   task?: TaskRecord;
   event?: AgentEvent;
+  hasLog?: boolean;
 }
 
 export interface ApiErrorBody {
@@ -606,6 +608,7 @@ export const paths = {
   agentEvents: '/api/v1/agent/events',
   agentFlow: (sha256: string) => `/api/v1/agent/flows/${sha256}`,
   agentTaskReport: (taskId: string) => `/api/v1/agent/tasks/${taskId}/report`,
+  agentTaskLog: (taskId: string) => `/api/v1/agent/tasks/${taskId}/log`,
   agentProxy: '/api/v1/agent/proxy',
   agentUpdate: '/api/v1/agent/update',
   adminOverview: '/api/v1/admin/overview',
@@ -620,6 +623,7 @@ export const paths = {
   adminClientTasks: (id: string) => `/api/v1/admin/clients/${id}/tasks`,
   adminTaskEvents: (id: string) => `/api/v1/admin/tasks/${id}/events`,
   adminTaskReport: (id: string) => `/api/v1/admin/tasks/${id}/report`,
+  adminTaskLog: (id: string) => `/api/v1/admin/tasks/${id}/log`,
   adminTaskViewer: (id: string) => `/api/v1/admin/tasks/${id}/viewer`,
   adminTaskAction: (id: string, action: 'cancel' | 'pause' | 'resume') =>
     `/api/v1/admin/tasks/${id}/${action}`,

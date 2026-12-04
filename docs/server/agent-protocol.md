@@ -270,6 +270,22 @@ Content-Length: <bytes>
 
 管理端下载：`GET /api/v1/admin/tasks/{id}/report`；查看：`GET /api/v1/admin/tasks/{id}/viewer`。管理台任务详情会显示「查看报告 / 下载结果」。
 
+### 6. 执行日志
+
+任务结束后，agent 还会上传一份纯文本执行日志（shell 步骤的 stdout/stderr、流程运行的 stderr 与报告里的 shell 输出），上限 1 MiB：
+
+```http
+PUT /api/v1/agent/tasks/{taskId}/log
+Authorization: Bearer <agent-token>
+Content-Type: text/plain; charset=utf-8
+```
+
+服务端保存为 `results/<taskId>/task.log`：
+
+- 管理端下载：`GET /api/v1/admin/tasks/{id}/log`
+- 报告查看器会内嵌日志并给出「下载日志」链接；任务详情也有「下载日志」按钮
+- 删除任务时日志随结果目录一起清理
+
 ## 任务模型
 
 服务端下发的任务默认就是**一条工作流文件**：`POST /api/v1/admin/tasks` 可以只传 `flowSha256`（可带 `inputs`），服务端自动生成一个 `flow` 步骤。工作流内部可以包含 Shell 步骤，客户端执行时一并处理；服务端不需要把 Shell 拆成独立任务步骤。
@@ -425,6 +441,7 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | GET | `/api/v1/admin/tasks/{id}/events?after=&limit=` | 事件明细 |
 | GET | `/api/v1/admin/tasks/{id}/report` | 下载结果包（JSON 或 ZIP） |
 | GET | `/api/v1/admin/tasks/{id}/viewer` | 只读结果页 |
+| GET | `/api/v1/admin/tasks/{id}/log` | 下载执行日志 |
 | GET | `/api/v1/admin/stream` | 管理台 SSE：客户端/任务/工作流/发布事件 |
 | GET/POST | `/api/v1/admin/flows` | 工作流列表 |
 | GET/DELETE | `/api/v1/admin/flows/{sha256}` | 下载/删除 |

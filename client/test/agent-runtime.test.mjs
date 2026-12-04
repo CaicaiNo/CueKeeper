@@ -81,6 +81,7 @@ test('a finished task uploads its workflow report once', async t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const controller = new AbortController();
   const uploads = [];
+  const logs = [];
   const task = {
     id: 'tsk_report', clientId: 'cli_test', name: 'report test', state: 'assigned', revision: 1,
     flowId: 'f', flowSha256: 'a'.repeat(64), flowHash: 'b'.repeat(64),
@@ -99,6 +100,7 @@ test('a finished task uploads its workflow report once', async t => {
     async events() { return { accepted: 0, lastSeq: 0 }; },
     async update() { return { available: false }; },
     async uploadReport(taskId, body) { uploads.push({ taskId, body }); return {}; },
+    async uploadLog(taskId, body) { logs.push({ taskId, body }); },
     async *stream(signal) { while (!signal.aborted) await sleep(5); },
   };
   const runtime = new AgentRuntime({
@@ -108,6 +110,7 @@ test('a finished task uploads its workflow report once', async t => {
       update() {}, pause() {}, resume() {}, cancel() {},
       run: async () => ({ total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, notCompleted: 0 }),
       report: () => ({ body: '{"flowId":"f"}', flowSha256: 'b'.repeat(64) }),
+      logText: () => 'task log text',
     }),
   });
   const started = runtime.start(controller.signal);
@@ -115,6 +118,7 @@ test('a finished task uploads its workflow report once', async t => {
   controller.abort();
   await started;
   assert.deepEqual(uploads, [{ taskId: 'tsk_report', body: '{"flowId":"f"}' }]);
+  assert.deepEqual(logs, [{ taskId: 'tsk_report', body: 'task log text' }]);
 });
 
 test('workbench mirror requests are forwarded with the loopback origin and local config is refused', async t => {

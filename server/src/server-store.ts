@@ -183,6 +183,10 @@ export class ServerStore {
     return join(this.taskResultDir(taskId), 'viewer.html');
   }
 
+  taskLogPath(taskId: string) {
+    return join(this.taskResultDir(taskId), 'task.log');
+  }
+
   objectPath(projectId: string, sha256: string) {
     return join(this.dataDir, 'objects', projectId, `${sha256}.zip`);
   }
