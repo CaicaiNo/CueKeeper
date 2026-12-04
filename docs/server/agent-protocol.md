@@ -64,7 +64,8 @@ cuekeeper agent update
 - `POST /api/v1/admin/clients/{id}/remote` 需要 admin token，且客户端必须在线；返回带一次性 key 的入口 URL。
 - 首次导航用 key 换一个 `HttpOnly`、`Path=/admin/remote/<id>/` 的会话 cookie，有效期 15 分钟并在每次请求时续期；子资源靠 cookie 鉴权。
 - 请求体上限 8 MiB；普通请求 60 秒超时，`/api/run` 允许 15 分钟。管理台只做隧道，不复制客户端的业务逻辑。
-- **客户端本地配置不开放给服务端**：`/api/import`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp` 会被 agent 直接拒绝（403）；`/api/batch/open` 仍允许，因为它是从客户端队列里选中一条工作流来编辑。页面在镜像模式下还会隐藏导入目录、连接服务器、使用引导入口，并标注「本地配置只读」。
+- **客户端本地配置不开放给服务端**：`/api/import`、`/api/agent/*`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp` 会被 agent 直接拒绝（403）；`/api/batch/open` 仍允许，因为它是从客户端队列里选中一条工作流来编辑。页面在镜像模式下还会隐藏导入目录、连接服务器、使用引导入口，并标注「本地配置只读」。
+- 兼容旧客户端：如果客户端工作台还是旧构建（资源用 `/app.js` 这类根路径），服务端在转发 HTML/CSS 时会改写成镜像前缀并注入一个 fetch 包装，旧页面也能正常加载和调用 API；新构建自带 `remote.js`，不会重复注入。
 - 一致性：镜像页里任何成功的非 GET 操作（保存、编辑、录制、批量修改）都会让 agent 在 600 ms 后自动 `sync` 一次，把新增/修改的工作流按 SHA-256 上报，避免服务端库存与客户端本地文件长期不一致。
 - 服务端下发/修改的任务仍走原有 `task.assigned` / `task.updated` SSE；断线重连后用 sync 快照恢复，不需要镜像通道。
 - Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有镜像，`http.request` 会返回 503。

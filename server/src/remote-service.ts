@@ -33,6 +33,36 @@ function cookieValue(request: IncomingMessage): string | undefined {
 }
 
 /**
+ * Workbench builds that predate the mirror use root-absolute asset and API
+ * URLs. Rewrite them for the `/admin/remote/<id>/` prefix and install a small
+ * fetch wrapper so the page keeps working without a client update. Newer
+ * builds already ship `remote.js`, so the shim is skipped for them.
+ */
+function rewriteMirrorBody(body: Buffer, contentType: string, prefix: string): Buffer {
+  if (contentType.includes('text/html')) {
+    let html = body.toString('utf8');
+    if (html.includes('__CUEKEEPER_API_BASE__')) return body;
+    html = html.replace(/\b(src|href)="\/(?!\/)/g, '$1="./');
+    const shim = `(()=>{var base=${JSON.stringify(prefix)};var original=window.fetch;` +
+      `if(typeof original!=='function')return;window.fetch=function(input,init){var next=input;` +
+      `if(typeof input==='string'){if(input.charAt(0)==='/'&&input.slice(0,2)!=='//'&&` +
+      `input!==base&&input.indexOf(base+'/')!==0){next=base+input;}}` +
+      `else if(input instanceof Request){var url=new URL(input.url);` +
+      `if(url.origin===location.origin&&url.pathname!==base&&url.pathname.indexOf(base+'/')!==0){` +
+      `next=new Request(base+url.pathname+url.search,input);}}` +
+      `return original.call(this,next,init);};})();`;
+    html = /<head[^>]*>/i.test(html)
+      ? html.replace(/<head[^>]*>/i, match => `${match}<script>${shim}</script>`)
+      : `<script>${shim}</script>${html}`;
+    return Buffer.from(html);
+  }
+  if (contentType.includes('text/css')) {
+    return Buffer.from(body.toString('utf8').replace(/url\('?\//g, "url('./"));
+  }
+  return body;
+}
+
+/**
  * Mirrors one client's loopback workbench at /admin/remote/<clientId>/.
  * The browser never talks to the client directly: each request becomes one
  * `http.request` SSE frame and the agent posts the answer back.
@@ -139,9 +169,12 @@ export class RemoteService {
         reject(errors.conflict('CLIENT_OFFLINE', 'The client is not connected'));
       }
     });
-    const bytes = Buffer.from(answer.bodyBase64, 'base64');
+    const contentType = answer.headers['content-type'] ?? 'application/octet-stream';
+    const bytes = rewriteMirrorBody(
+      Buffer.from(answer.bodyBase64, 'base64'), contentType, `/admin/remote/${clientId}`,
+    );
     response.writeHead(answer.status, {
-      'Content-Type': answer.headers['content-type'] ?? 'application/octet-stream',
+      'Content-Type': contentType,
       'Content-Length': String(bytes.length),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',

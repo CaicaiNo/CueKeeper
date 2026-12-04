@@ -540,3 +540,47 @@ test('a workflow download keeps its non-ASCII display name', async t => {
   assert.match(fallback, /^[\x20-\x7E]+$/);
   assert.match(fallback, /\.flow\.json$/);
 });
+
+test('legacy workbench assets and API calls are rewritten into the mirror prefix', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const opened = await call(server, '/api/v1/admin/clients/agent-1/remote', {
+    token: 'admin-token', method: 'POST', body: {},
+  });
+  const first = await fetch(new URL(opened.body.url, server.url), { redirect: 'manual' });
+  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0];
+
+  const page = fetch(`${server.url}/admin/remote/agent-1/`, { headers: { cookie } });
+  const pageFrame = await agent.next('http.request');
+  assert.equal(pageFrame.data.request.path, '/');
+  await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: {
+      requestId: pageFrame.data.request.requestId,
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      bodyBase64: Buffer.from(
+        '<html><head><script type="module" src="/app.js"></script>' +
+        '<link rel="stylesheet" href="/style.css"></head></html>',
+      ).toString('base64'),
+    },
+  });
+  const html = await (await page).text();
+  assert.match(html, /src="\.\/app\.js"/);
+  assert.match(html, /href="\.\/style\.css"/);
+  assert.match(html, /var base="\/admin\/remote\/agent-1"/);
+
+  const css = fetch(`${server.url}/admin/remote/agent-1/style.css`, { headers: { cookie } });
+  const cssFrame = await agent.next('http.request');
+  await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: {
+      requestId: cssFrame.data.request.requestId,
+      status: 200,
+      headers: { 'content-type': 'text/css; charset=utf-8' },
+      bodyBase64: Buffer.from("body{background:url('/icon.png')}").toString('base64'),
+    },
+  });
+  assert.equal(await (await css).text(), "body{background:url('./icon.png')}");
+});
