@@ -867,6 +867,10 @@ function selectedWorkflow() {
   return state.flows.find(flow => flow.sha256 === sha);
 }
 
+function firstDispatchableFlow() {
+  return state.flows.find(flow => !flow.gapCount) ?? state.flows[0];
+}
+
 function renderClientChoices(prefillClient) {
   const choices = state.clients.map(client => `
     <label class="choice-card">
@@ -891,6 +895,13 @@ function renderWorkflowMeta() {
     <span class="mono">${shortSha(flow.sha256)}</span>`;
   const submit = $('#create-submit');
   if (submit) submit.disabled = Boolean(flow?.gapCount);
+  const warning = $('#workflow-warning');
+  if (warning) {
+    warning.hidden = !flow?.gapCount;
+    warning.textContent = flow?.gapCount
+      ? `该工作流有 ${flow.gapCount} 个未解决的捕获缺口${flow.gapSteps?.length ? `（${flow.gapSteps.join(', ')}）` : ''}，不能下发；请先在客户端工作台解决。`
+      : '';
+  }
 }
 
 function openCreateDialog(prefillFlow, prefillClient) {
@@ -898,9 +909,12 @@ function openCreateDialog(prefillFlow, prefillClient) {
   $('#create-error').textContent = '';
   const flows = state.flows;
   $('#workflow-select').innerHTML = flows.length
-    ? flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === prefillFlow ? 'selected' : ''}>${escape(flow.name)} · ${escape(flow.id)}${flow.shellCount ? ' · Shell' : ''}</option>`).join('')
+    ? flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === prefillFlow ? 'selected' : ''}>${escape(flow.name)} · ${escape(flow.id)}${flow.shellCount ? ' · Shell' : ''}${flow.gapCount ? ' · 有缺口' : ''}</option>`).join('')
     : '<option value="">没有可用工作流</option>';
-  if (!prefillFlow && flows[0]) $('#workflow-select').value = flows[0].sha256;
+  if (!prefillFlow) {
+    const fallback = firstDispatchableFlow();
+    if (fallback) $('#workflow-select').value = fallback.sha256;
+  }
   renderClientChoices(prefillClient);
   renderWorkflowMeta();
   const empty = [];
@@ -1109,7 +1123,7 @@ function bind() {
   $('#refresh-flows').addEventListener('click', () => void loadFlows());
   $('#refresh-releases').addEventListener('click', () => void loadReleases());
   $('#new-task').addEventListener('click', () => openCreateDialog());
-  $('#new-task-from-flow').addEventListener('click', () => openCreateDialog(state.flows[0]?.sha256));
+  $('#new-task-from-flow').addEventListener('click', () => openCreateDialog());
   $('#task-close').addEventListener('click', () => $('#task-dialog').close());
   $('#create-close').addEventListener('click', () => $('#create-dialog').close());
   $('#create-cancel').addEventListener('click', () => $('#create-dialog').close());
