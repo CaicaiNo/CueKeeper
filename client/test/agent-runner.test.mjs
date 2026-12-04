@@ -145,6 +145,9 @@ console.log(JSON.stringify({ ok: true, data: { flowId: 'agent-flow', flowSha256:
   const report = runner.report();
   assert.equal(report.flowSha256, 'b'.repeat(64));
   assert.equal(JSON.parse(report.body).flowId, 'agent-flow');
+  const log = runner.logText();
+  assert.match(log, /===== step 01 · flow s1 =====/);
+  assert.match(log, /\[01\] click inner-1 · passed/);
 });
 
 test('a failed flow keeps the report the CLI emitted with ok:false', async t => {
@@ -233,6 +236,23 @@ test('cancel stops the running shell and finishes the task as cancelled', async 
   assert.equal(finished.state, 'cancelled');
   assert.equal(finished.code, 'TASK_CANCELLED');
   assert.ok(events.some(event => event.type === 'step.finished' && event.state === 'cancelled'));
+});
+
+test('the task log has a section for every step, not just shell', async t => {
+  const steps = [
+    { id: 's1', kind: 'shell', command: 'printf out' },
+    { id: 's2', kind: 'wait', durationMs: 1 },
+    { id: 's3', kind: 'note', text: 'after shell' },
+  ];
+  const { runner, cleanup } = harness(task(steps));
+  t.after(cleanup);
+  await runner.run();
+  const log = runner.logText();
+  assert.match(log, /===== step 01 · shell s1 =====/);
+  assert.match(log, /===== step 02 · wait s2 =====/);
+  assert.match(log, /===== step 03 · note s3 =====/);
+  assert.match(log, /\[finished\] passed/);
+  assert.match(log, /stdout:\nout/);
 });
 
 test('keeps shell output in the task log even without captureOutput', async t => {
