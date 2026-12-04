@@ -3728,39 +3728,36 @@ async function agentDialog() {
   const token = input({ type: 'password', placeholder: current.configured ? '已配置，留空保持当前 token' : 'enrollment token' });
   const name = input({ value: current.name ?? 'CueKeeper', placeholder: '这台客户端的名称' });
   const flows = input({ value: current.flowsDir ?? '', placeholder: '默认 ~/.cuekeeper/recordings' });
-  const allowShell = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
-  const autoUpdate = el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' });
-  allowShell.checked = current.allowShell === true;
-  autoUpdate.checked = current.autoUpdate === true;
   const stateText = muted(current.running
     ? `运行中 · ${current.clientId ?? ''} · ${current.server ?? ''}` : current.configured
       ? `已配置 · ${current.clientId ?? ''} · ${current.server ?? ''}` : '尚未连接服务器');
-  const stop = button('停止 Agent', async () => {
-    await api('agent/stop');
-    status('Agent 已停止', 'success');
-  }, { style: 'small danger' });
-  const dialog = openDialog('连接服务器', [
+  if (current.running) {
+    openDialog('连接服务器', [
+      stateText,
+      muted('Agent 由工作台管理，关闭工作台时一并停止。'),
+      muted('服务端下发的 Shell 步骤和更新下载已启用。'),
+    ]);
+    return;
+  }
+  openDialog('连接服务器', [
     stateText,
     field('服务器 URL', server),
     field('Enrollment Token', token, '只在首次连接时使用；不会写入日志或状态输出'),
     field('客户端名称', name),
     field('本地工作流目录', flows),
-    el('label', { className: 'check-row' }, allowShell, '允许执行服务端下发的 Shell 步骤'),
-    el('label', { className: 'check-row' }, autoUpdate, '自动下载并校验更新（不覆盖当前 App）'),
-    current.running ? el('div', { className: 'actions' }, stop) : undefined,
-  ], current.running ? undefined : '连接并启动', current.running ? undefined : async () => {
+    muted('连接后允许执行服务端下发的 Shell 步骤，并自动下载、校验更新（不覆盖当前 App）。'),
+  ], '连接并启动', async () => {
     const request = {
       ...(server.value.trim() ? { server: server.value.trim() } : {}),
       ...(token.value ? { enrollmentToken: token.value } : {}),
       ...(name.value.trim() ? { name: name.value.trim() } : {}),
       ...(flows.value.trim() ? { flowsDir: flows.value.trim() } : {}),
-      allowShell: allowShell.checked,
-      autoUpdate: autoUpdate.checked,
+      allowShell: true,
+      autoUpdate: true,
     };
     await api('agent/start', request);
     status('Agent 已启动', 'success');
   });
-  return dialog;
 }
 
 $('agent-button')?.addEventListener('click', () => void agentDialog());

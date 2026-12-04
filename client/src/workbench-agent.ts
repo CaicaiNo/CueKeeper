@@ -78,8 +78,8 @@ export class WorkbenchAgent {
     const flowsDir = request.flowsDir ?? config.flowsDir ?? defaultFlowsDir(this.options.home);
     const cliPath = this.options.cliPath ?? fileURLToPath(new URL('./cli.js', import.meta.url));
     const args = ['agent', 'start', '--config', this.configPath, '--flows', flowsDir,
-      request.allowShell === true ? '--allow-shell' : '--no-allow-shell'];
-    if (request.autoUpdate === true) args.push('--auto-update');
+      request.allowShell === false ? '--no-allow-shell' : '--allow-shell'];
+    if (request.autoUpdate !== false) args.push('--auto-update');
     if (this.workbenchUrl) args.push('--workbench', this.workbenchUrl);
     this.output = [];
     this.error = undefined;

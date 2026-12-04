@@ -42,8 +42,8 @@ cuekeeper agent status
 cuekeeper agent update
 ```
 
-- 工作台按钮通过本地回环 `/api/agent/state|start|stop` 调用同一套逻辑；enrollment token 只在该回环请求里传递，不进入页面状态或日志。Agent 是工作台的子进程，工作台关闭时一并停止。
-- `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
+- 工作台按钮通过本地回环 `/api/agent/state|start|stop` 调用同一套逻辑；enrollment token 只在该回环请求里传递，不进入页面状态或日志。Agent 是工作台的子进程，工作台关闭时一并停止。通过工作台启动的 Agent 固定带 `--allow-shell --auto-update`，界面上不再提供这两个开关，也不提供单独的停止按钮。
+- 直接运行 CLI 的 `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传前在 `~/.cuekeeper/agent-reports/` 保留一份 0600 本地副本，并带上 `X-Report-Sha256`。瞬时失败按指数退避重试；最终失败只记日志并保留本地副本，不重跑任务。报告摘要与任务工作流不一致时不上传。纯 `shell` 任务的步骤结果仍通过事件回传。

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -14,7 +14,13 @@ test('the workbench exposes agent status/start/stop without exposing the token',
     name: 'Workbench test', enrolledAt: new Date().toISOString(),
   }), { mode: 0o600 });
   const fake = join(root, 'fake-agent-cli.mjs');
-  writeFileSync(fake, '#!/usr/bin/env node\nconsole.log("agent-ready");\nsetInterval(() => {}, 1000);\n', { mode: 0o700 });
+  const argvFile = join(root, 'agent-argv.json');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
+console.log("agent-ready");
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
   const cancellation = new AbortController();
   const started = await startWorkbench({
     port: 0, allowLive: false, allowShell: true, allowSudo: false,
@@ -39,6 +45,12 @@ test('the workbench exposes agent status/start/stop without exposing the token',
   assert.equal(running.status, 200);
   assert.equal(running.body.running, true);
   assert.doesNotMatch(JSON.stringify(running.body), /secret-token/);
+  let argv;
+  for (let attempt = 0; attempt < 40 && argv === undefined; attempt += 1) {
+    try { argv = JSON.parse(readFileSync(argvFile, 'utf8')); } catch { await new Promise(resolve => setTimeout(resolve, 25)); }
+  }
+  assert.ok(argv.includes('--allow-shell'));
+  assert.ok(argv.includes('--auto-update'));
   const stopped = await post('agent/stop');
   assert.equal(stopped.status, 200);
   assert.equal(stopped.body.running, false);
