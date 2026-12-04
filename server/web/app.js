@@ -332,30 +332,42 @@ function resultHtml(task) {
   return `<button class="btn btn-ghost btn-xs" data-report-task="${escape(task.id)}" type="button">${escape(labels[task.result.status] ?? task.result.status)} · ${formatBytes(task.result.bytes)}</button>`;
 }
 
+function aggregateTaskState(cases) {
+  const states = cases.map(task => task.state);
+  if (states.some(value => ['queued', 'assigned', 'running', 'paused'].includes(value))) {
+    return states.includes('running') || states.includes('assigned') ? 'running' : 'queued';
+  }
+  if (states.every(value => value === 'passed')) return 'passed';
+  if (states.every(value => value === 'skipped')) return 'skipped';
+  if (states.some(value => ['passed', 'skipped'].includes(value))) return 'partial';
+  return 'failed';
+}
+
+function aggregateTaskCounts(cases) {
+  return cases.reduce((total, task) => ({
+    total: total.total + task.counts.total, passed: total.passed + task.counts.passed,
+    failed: total.failed + task.counts.failed, blocked: total.blocked + task.counts.blocked,
+    skipped: total.skipped + task.counts.skipped,
+  }), { total: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 });
+}
+
 function publicationGroups(tasks) {
   const groups = new Map();
   for (const task of tasks) {
-    const key = task.publication?.id ?? task.id;
+    // A publication is one execution per device. Show each device as its own
+    // row; its cases stay together under that row.
+    const key = task.publication ? `${task.publication.id}:${task.clientId}` : task.id;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(task);
   }
   return [...groups.values()].map(cases => {
     cases.sort((left, right) => (left.publication?.index ?? 0) - (right.publication?.index ?? 0));
-    const states = cases.map(task => task.state);
-    const active = states.some(state => ['queued', 'assigned', 'running', 'paused'].includes(state));
-    const state = active ? (states.includes('running') || states.includes('assigned') ? 'running' : 'queued')
-      : states.every(value => value === 'passed') ? 'passed'
-        : states.every(value => value === 'skipped') ? 'skipped'
-          : states.some(value => ['passed', 'skipped'].includes(value)) ? 'partial' : 'failed';
-    const counts = cases.reduce((total, task) => ({
-      total: total.total + task.counts.total, passed: total.passed + task.counts.passed,
-      failed: total.failed + task.counts.failed, blocked: total.blocked + task.counts.blocked,
-      skipped: total.skipped + task.counts.skipped,
-    }), { total: 0, passed: 0, failed: 0, blocked: 0, skipped: 0 });
     return { id: cases[0].publication?.id ?? cases[0].id, name: cases[0].name,
-      clientId: cases[0].clientId, cases, counts, state };
+      clientId: cases[0].clientId, cases, counts: aggregateTaskCounts(cases),
+      state: aggregateTaskState(cases) };
   }).sort((left, right) => right.cases[0].createdAt.localeCompare(left.cases[0].createdAt));
 }
+
 
 function renderTasks() {
   const body = $('#tasks-body');
@@ -465,9 +477,26 @@ function scheduleRefresh() {
 
 function publicationFor(task) {
   if (!task.publication) return [task];
-  return state.tasks.filter(item => item.publication?.id === task.publication.id)
+  return state.tasks.filter(item => item.publication?.id === task.publication.id &&
+    item.clientId === task.clientId)
     .sort((left, right) => left.publication.index - right.publication.index);
 }
+
+function publicationDevices(task) {
+  if (!task.publication) return [];
+  const byClient = new Map();
+  for (const item of state.tasks) {
+    if (item.publication?.id !== task.publication.id) continue;
+    if (!byClient.has(item.clientId)) byClient.set(item.clientId, []);
+    byClient.get(item.clientId).push(item);
+  }
+  return [...byClient.entries()].map(([clientId, cases]) => {
+    cases.sort((left, right) => left.publication.index - right.publication.index);
+    const sameIndex = cases.find(item => item.publication?.index === task.publication.index);
+    return { clientId, cases, taskId: (sameIndex ?? cases[0]).id, state: aggregateTaskState(cases) };
+  });
+}
+
 
 async function openTask(taskId) {
   try {
@@ -595,9 +624,11 @@ function renderTaskDetail() {
       </div>
     </div>` : '';
   const switcher = publicationSwitcher(task);
-  const caseLabel = task.publication ? `用例 ${task.publication.index + 1}/${task.publication.total}` : '';
+  const devices = publicationDevices(task);
+  const deviceBar = devices.length > 1 ? `<div class="device-switcher">${devices.map(device => `<button class="device-switch${device.clientId === task.clientId ? ' active' : ''}" type="button" data-open-task="${escape(device.taskId)}">${escape(clientLabel(state.clients.find(client => client.id === device.clientId) ?? { id: device.clientId }))} ${statusHtml(device.state)}</button>`).join('')}</div>` : '';
+  const caseLabel = task.publication ? `设备 ${clientLabel(state.selectedClient ?? { id: task.clientId })} · 用例 ${task.publication.index + 1}/${task.publication.total}` : '';
   $('#task-detail').innerHTML = `
-    ${switcher ? `<div class="case-context"><span class="sec">${escape(task.name)}</span><span class="case-label">${escape(caseLabel)}</span></div>${switcher}` : ''}
+    ${switcher ? `<div class="case-context"><span class="sec">${escape(task.name)}</span><span class="case-label">${escape(caseLabel)}</span></div>${deviceBar}${switcher}` : ''}
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(task.state)}</strong></div>
       <div class="box"><span>客户端</span><strong>${escape(clientLabel(state.selectedClient ?? { id: task.clientId }))}</strong></div>

@@ -809,3 +809,22 @@ test('publishes ordered cases as isolated client runs and only stops after failu
   assert.equal(immutable.status, 409);
   assert.equal(immutable.body.error.code, 'PUBLISHED_CASE');
 });
+
+test('groups one publication by device', async t => {
+  const { server } = await serverFor(t);
+  await uploadFlow(server, 'agent-token');
+  const other = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST',
+    body: { name: 'Other', os: 'macos', arch: 'arm64' },
+  });
+  const created = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Two devices', clientIds: ['agent-1', other.body.clientId], queueOnly: true,
+      failurePolicy: 'continue', cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.tasks.length, 4);
+  const grouped = await call(server, '/api/v1/admin/tasks?limit=10&grouped=1', { token: 'admin-token' });
+  assert.equal(grouped.body.total, 2);
+  assert.equal(grouped.body.tasks.length, 4);
+});

@@ -215,9 +215,9 @@ export class AdminApi {
     if (state !== null) tasks = tasks.filter(task => task.state === state);
     tasks.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
     if (url.searchParams.get('grouped') === '1') {
-      const keys = new Set(tasks.map(task => task.publication?.id ?? task.id));
+      const keys = new Set(tasks.map(task => task.publication ? `${task.publication.id}:${task.clientId}` : task.id));
       const page = new Set([...keys].slice(0, limit));
-      sendJson(response, 200, { tasks: tasks.filter(task => page.has(task.publication?.id ?? task.id)), total: keys.size });
+      sendJson(response, 200, { tasks: tasks.filter(task => page.has(task.publication ? `${task.publication.id}:${task.clientId}` : task.id)), total: keys.size });
     } else sendJson(response, 200, { tasks: tasks.slice(0, limit), total: tasks.length });
   }
 

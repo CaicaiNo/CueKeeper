@@ -663,3 +663,8 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .case-switch:hover { background: var(--color-base-300); }
 .case-switch.active { border-color: var(--color-primary); background: var(--color-base-300); }
 .case-switch-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+
+.device-switcher { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.device-switch { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--color-base-100); color: inherit; font: inherit; font-size: 11px; cursor: pointer; }
+.device-switch:hover { background: var(--color-base-300); }
+.device-switch.active { border-color: var(--color-primary); background: var(--color-base-300); }
