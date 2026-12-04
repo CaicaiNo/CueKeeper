@@ -82,8 +82,8 @@ node server/dist/server/src/cli.js serve --config server.json --data server-data
 | --- | --- |
 | 客户端更新、下载客户端 | `releases` 领域 + `/api/v1/agent/update` + `/api/v1/releases/{id}/artifact`；管理台上传发布包并校验 SHA-256 |
 | 连接状态、实时任务下发、结果同步 | `/api/v1/agent/stream`（SSE）+ `/api/v1/agent/events`（批量回传）；`connected`/`lastSeenAt` 驱动在线状态 |
-| 多客户端任务、实时进度、每步结果 | `tasks` + `stepStates` + 每任务 NDJSON 事件日志；管理台 SSE `/api/v1/admin/stream` |
-| 录制内容 + Shell 命令 | 任务步骤支持 `flow`、`shell`、`wait`、`note`；`shell` 支持 argv/command、cwd、env、超时、期望退出码、输出采集 |
+| 多客户端任务、实时进度、每步结果 | 任务即一条工作流文件；`stepStates` + 每任务 NDJSON 事件日志；`/api/v1/agent/tasks/{id}/report` 回收完整 JSON/ZIP 报告 |
+| 录制内容 + Shell 命令 | 工作流内部可包含 Shell 步骤，客户端执行；服务端也支持显式 `flow`/`shell`/`wait`/`note` 高级步骤 |
 | 客户端列表、当前任务、实时修改、工作流下载复用 | `/api/v1/admin/clients`、`/api/v1/admin/tasks/{id}`、`PATCH /tasks/{id}`、`/api/v1/admin/flows` |
 
 ## 实时模型
@@ -105,6 +105,8 @@ node server/dist/server/src/cli.js serve --config server.json --data server-data
   flows/<sha256>.json          # 客户端上报的工作流文档（按内容寻址）
   releases/<releaseId>/<file>  # 发布包
   events/<taskId>.ndjson       # 任务事件明细
+  results/<taskId>/report.*    # 任务结果报告（JSON 或 ZIP）
+  results/<taskId>/viewer.html # ZIP 结果包里的只读查看器
 ```
 
 `meta/state.json` 使用临时文件 + `fsync` + `rename` 原子替换。一个数据目录只能由一个服务进程使用；备份时停止服务后复制整个目录。

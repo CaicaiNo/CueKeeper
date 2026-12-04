@@ -14,6 +14,7 @@ import { validateSteps } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
 import { errors, isRecord, readJson, sendJson } from './http.js';
+import type { ResultService } from './result-service.js';
 
 function text(value: unknown, field: string, max: number, required = false) {
   if (value === undefined && !required) return undefined;
@@ -36,6 +37,7 @@ export class AdminApi {
     private readonly tasks: TaskService,
     private readonly flows: FlowService,
     private readonly releases: ReleaseService,
+    private readonly results: ResultService,
   ) {}
 
   authenticate(request: IncomingMessage) {
@@ -203,7 +205,24 @@ export class AdminApi {
     if (!Array.isArray(clientIds) || clientIds.some(item => typeof item !== 'string')) {
       throw errors.badRequest('clientIds must be an array of strings');
     }
-    const steps = validateSteps(value.steps);
+    let steps;
+    if (value.flowSha256 !== undefined) {
+      const record = typeof value.flowSha256 === 'string' ? this.store.flowFor(value.flowSha256) : undefined;
+      if (!record) throw errors.badRequest('flowSha256 must name a workflow in the server library');
+      const flowId = value.flowId === undefined ? record.id : value.flowId;
+      steps = validateSteps([{
+        id: 'flow',
+        kind: 'flow',
+        name: record.name,
+        flowId,
+        flowSha256: record.sha256,
+        ...(value.inputs === undefined ? {} : { inputs: value.inputs }),
+        ...(value.dryRun === undefined ? {} : { dryRun: value.dryRun }),
+        ...(value.headed === undefined ? {} : { headed: value.headed }),
+      }]);
+    } else {
+      steps = validateSteps(value.steps);
+    }
     const name = text(value.name, 'name', limits.maxNameLength);
     const queueOnly = bool(value.queueOnly, 'queueOnly') ?? false;
     const tasks = await this.tasks.create(clientIds as string[], steps, name, queueOnly);
@@ -224,6 +243,16 @@ export class AdminApi {
       afterText === null ? undefined : Number(afterText),
       limitText === null ? undefined : Number(limitText));
     sendJson(response, 200, result);
+  }
+
+  async taskReport(response: ServerResponse, taskId: string) {
+    const task = this.taskById(taskId);
+    await this.results.download(task, response);
+  }
+
+  async taskViewer(response: ServerResponse, taskId: string) {
+    const task = this.taskById(taskId);
+    await this.results.viewer(task, response);
   }
 
   async patchTask(taskId: string, request: IncomingMessage) {

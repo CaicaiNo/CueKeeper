@@ -93,7 +93,7 @@ WantedBy=multi-user.target
 
 ## 备份与恢复
 
-- 停服务后复制整个数据目录；`meta/state.json`、`objects/`、`views/`、`flows/`、`releases/`、`events/` 必须一起备份。
+- 停服务后复制整个数据目录；`meta/state.json`、`objects/`、`views/`、`flows/`、`releases/`、`events/`、`results/` 必须一起备份。
 - 配置单独备份（只含 token 摘要）。
 - 恢复：把目录放回同一路径，启动服务。`state.json` 损坏时服务拒绝启动，需换回最近备份，不会自动清空。
 - 事件日志是明细流；`state.json` 中的任务投影是恢复进度所需的最小状态。丢失事件日志不影响任务状态，但会丢失历史明细。

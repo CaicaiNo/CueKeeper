@@ -1,50 +1,74 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN" data-theme="cuekeeper">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CueKeeper Server</title>
+  <link rel="icon" type="image/png" href="/admin/icon.png">
+  <link rel="stylesheet" href="/admin/vendor/daisyui.css">
   <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
+  <header class="topbar navbar">
+    <div class="brand" aria-label="CueKeeper">
       <img class="mark" src="/admin/icon.png" alt="">
-      <div>
-        <h1>CueKeeper Server</h1>
-        <p>客户端管理 · 实时任务 · 工作流与更新</p>
-      </div>
+      <h1>CueKeeper</h1>
+      <span class="topbar-divider"></span>
+      <span class="server-label">服务端</span>
     </div>
-    <div class="topbar-right">
-      <span id="stream-status" class="pill offline">未连接</span>
-      <button id="token-button" class="ghost" type="button">设置令牌</button>
+    <div class="tabs tabs-box main-tabs" role="tablist" aria-label="服务端页面">
+      <button data-tab="clients" class="tab tab-active" type="button" role="tab" aria-selected="true">客户端</button>
+      <button data-tab="tasks" class="tab" type="button" role="tab" aria-selected="false">任务</button>
+      <button data-tab="flows" class="tab" type="button" role="tab" aria-selected="false">工作流</button>
+      <button data-tab="releases" class="tab" type="button" role="tab" aria-selected="false">发布</button>
+    </div>
+    <div class="topbar-right trailing">
+      <span id="stream-status" class="badge badge-soft badge-sm">未连接</span>
+      <button id="token-button" class="btn btn-sm" type="button">设置令牌</button>
     </div>
   </header>
 
   <section class="stats" id="stats">
-    <article class="stat"><span>客户端</span><strong id="stat-clients">–</strong><small id="stat-clients-detail">–</small></article>
-    <article class="stat"><span>在线</span><strong id="stat-online">–</strong><small>SSE 已连接</small></article>
-    <article class="stat"><span>运行中任务</span><strong id="stat-running">–</strong><small id="stat-queued">–</small></article>
-    <article class="stat"><span>失败/阻塞</span><strong id="stat-failed">–</strong><small>需要处理</small></article>
-    <article class="stat"><span>工作流</span><strong id="stat-flows">–</strong><small>服务端库存</small></article>
-    <article class="stat"><span>发布包</span><strong id="stat-releases">–</strong><small>可更新</small></article>
+    <article class="stat-card">
+      <span>客户端</span>
+      <strong id="stat-clients">–</strong>
+      <small id="stat-clients-detail">–</small>
+    </article>
+    <article class="stat-card">
+      <span>在线</span>
+      <strong id="stat-online">–</strong>
+      <small>SSE 已连接</small>
+    </article>
+    <article class="stat-card">
+      <span>运行中任务</span>
+      <strong id="stat-running">–</strong>
+      <small id="stat-queued">–</small>
+    </article>
+    <article class="stat-card">
+      <span>失败 / 阻塞</span>
+      <strong id="stat-failed">–</strong>
+      <small>需要处理</small>
+    </article>
+    <article class="stat-card">
+      <span>工作流</span>
+      <strong id="stat-flows">–</strong>
+      <small>服务端库存</small>
+    </article>
+    <article class="stat-card">
+      <span>发布包</span>
+      <strong id="stat-releases">–</strong>
+      <small>可更新</small>
+    </article>
   </section>
-
-  <nav class="tabs" id="tabs">
-    <button data-tab="clients" class="active" type="button">客户端</button>
-    <button data-tab="tasks" type="button">任务</button>
-    <button data-tab="flows" type="button">工作流</button>
-    <button data-tab="releases" type="button">发布</button>
-  </nav>
 
   <main>
     <section class="panel active" id="panel-clients">
       <div class="panel-head">
-        <h2>客户端</h2>
-        <button id="refresh-clients" class="ghost" type="button">刷新</button>
+        <h2 class="card-title">客户端</h2>
+        <button id="refresh-clients" class="btn btn-sm" type="button">刷新</button>
       </div>
-      <div class="table-wrap">
-        <table>
+      <div class="table-wrap card">
+        <table class="table table-sm">
           <thead><tr><th>状态</th><th>名称</th><th>版本</th><th>平台</th><th>当前任务</th><th>队列</th><th>最后在线</th><th></th></tr></thead>
           <tbody id="clients-body"><tr><td colspan="8" class="empty">正在加载…</td></tr></tbody>
         </table>
@@ -53,15 +77,15 @@
 
     <section class="panel" id="panel-tasks">
       <div class="panel-head">
-        <h2>任务</h2>
-        <div class="actions">
-          <button id="refresh-tasks" class="ghost" type="button">刷新</button>
-          <button id="new-task" class="primary" type="button">新建任务</button>
+        <h2 class="card-title">任务</h2>
+        <div class="button-group">
+          <button id="refresh-tasks" class="btn btn-sm" type="button">刷新</button>
+          <button id="new-task" class="btn btn-primary btn-sm" type="button">下发工作流</button>
         </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>状态</th><th>任务</th><th>客户端</th><th>进度</th><th>当前步骤</th><th>创建时间</th><th></th></tr></thead>
+      <div class="table-wrap card">
+        <table class="table table-sm">
+          <thead><tr><th>状态</th><th>任务 / 工作流</th><th>客户端</th><th>进度</th><th>结果</th><th>时间</th><th></th></tr></thead>
           <tbody id="tasks-body"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody>
         </table>
       </div>
@@ -69,15 +93,15 @@
 
     <section class="panel" id="panel-flows">
       <div class="panel-head">
-        <h2>工作流库</h2>
-        <div class="actions">
-          <button id="refresh-flows" class="ghost" type="button">刷新</button>
-          <button id="new-task-from-flow" class="primary" type="button">下发工作流</button>
+        <h2 class="card-title">工作流库</h2>
+        <div class="button-group">
+          <button id="refresh-flows" class="btn btn-sm" type="button">刷新</button>
+          <button id="new-task-from-flow" class="btn btn-primary btn-sm" type="button">下发工作流</button>
         </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>名称</th><th>Flow ID</th><th>版本</th><th>大小</th><th>来源客户端</th><th>更新时间</th><th></th></tr></thead>
+      <div class="table-wrap card">
+        <table class="table table-sm">
+          <thead><tr><th>名称 / Flow ID</th><th>摘要</th><th>步骤</th><th>大小</th><th>来源客户端</th><th>更新时间</th><th></th></tr></thead>
           <tbody id="flows-body"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody>
         </table>
       </div>
@@ -85,27 +109,27 @@
 
     <section class="panel" id="panel-releases">
       <div class="panel-head">
-        <h2>发布包</h2>
-        <button id="refresh-releases" class="ghost" type="button">刷新</button>
+        <h2 class="card-title">发布包</h2>
+        <button id="refresh-releases" class="btn btn-sm" type="button">刷新</button>
       </div>
       <div class="release-layout">
-        <form id="release-form" class="card form">
-          <h3>上传发布包</h3>
+        <form id="release-form" class="panel-card form">
+          <h3><span class="sec">01</span>上传发布包</h3>
           <div class="grid-2">
-            <label>版本<input name="version" required placeholder="0.2.0"></label>
-            <label>通道<select name="channel"><option value="stable">stable</option><option value="beta">beta</option><option value="canary">canary</option></select></label>
-            <label>平台<select name="platform"><option value="macos">macOS</option><option value="windows">Windows</option><option value="linux">Linux</option></select></label>
-            <label>架构<select name="arch"><option value="arm64">arm64</option><option value="x64">x64</option><option value="universal">universal</option></select></label>
+            <label class="field">版本<input class="input input-sm" name="version" required placeholder="0.2.0"></label>
+            <label class="field">通道<select class="select select-sm" name="channel"><option value="stable">stable</option><option value="beta">beta</option><option value="canary">canary</option></select></label>
+            <label class="field">平台<select class="select select-sm" name="platform"><option value="macos">macOS</option><option value="windows">Windows</option><option value="linux">Linux</option></select></label>
+            <label class="field">架构<select class="select select-sm" name="arch"><option value="arm64">arm64</option><option value="x64">x64</option><option value="universal">universal</option></select></label>
           </div>
-          <label>文件<input name="artifact" type="file" required></label>
-          <label>说明<textarea name="notes" rows="3" placeholder="此版本变更…"></textarea></label>
-          <label class="checkbox"><input name="mandatory" type="checkbox"> 强制更新</label>
-          <p class="hint">上传会分两步：创建元数据，再按 SHA-256 校验传输文件。</p>
-          <button class="primary" type="submit">上传并发布</button>
+          <label class="field">文件<input class="file-input file-input-sm" name="artifact" type="file" required></label>
+          <label class="field">说明<textarea class="textarea textarea-sm" name="notes" rows="3" placeholder="此版本变更…"></textarea></label>
+          <label class="check-row"><input class="checkbox checkbox-sm" name="mandatory" type="checkbox"> 强制更新</label>
+          <p class="hint">创建元数据后按 SHA-256 校验传输文件。</p>
+          <button class="btn btn-primary btn-sm" type="submit">上传并发布</button>
           <p id="release-error" class="error"></p>
         </form>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap card">
+          <table class="table table-sm">
             <thead><tr><th>版本</th><th>平台</th><th>通道</th><th>大小</th><th>状态</th><th>时间</th><th></th></tr></thead>
             <tbody id="releases-body"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody>
           </table>
@@ -114,81 +138,91 @@
     </section>
   </main>
 
-  <dialog id="token-dialog">
-    <form method="dialog" class="dialog-card" id="token-form">
-      <h2>管理令牌</h2>
-      <p>输入配置在服务端 <code>tokens[].tokenSha256</code> 对应的明文 admin token。令牌只保存在当前浏览器会话。</p>
-      <label>Token<input id="token-input" type="password" autocomplete="off" required></label>
-      <div class="dialog-actions">
-        <button value="cancel" class="ghost" type="button" id="token-cancel">取消</button>
-        <button value="save" class="primary" type="submit">连接</button>
-      </div>
-    </form>
+  <dialog id="token-dialog" class="modal">
+    <div class="modal-box">
+      <form method="dialog" id="token-form">
+        <h2 class="card-title">管理令牌</h2>
+        <p class="hint">输入配置在服务端 <code>tokens[].tokenSha256</code> 对应的明文 admin token。令牌只保存在当前浏览器会话。</p>
+        <label class="field">Token<input id="token-input" class="input input-bordered" type="password" autocomplete="off" required></label>
+        <div class="modal-action">
+          <button value="cancel" class="btn btn-sm" type="button" id="token-cancel">取消</button>
+          <button value="save" class="btn btn-primary btn-sm" type="submit">连接</button>
+        </div>
+      </form>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
-  <dialog id="task-dialog" class="wide">
-    <div class="dialog-card">
+  <dialog id="task-dialog" class="modal">
+    <div class="modal-box wide-box">
       <div class="dialog-head">
-        <h2 id="task-dialog-title">任务</h2>
-        <button class="icon" type="button" id="task-close">×</button>
+        <h2 id="task-dialog-title" class="card-title">任务</h2>
+        <button class="btn btn-ghost btn-sm btn-square" type="button" id="task-close">✕</button>
       </div>
       <div id="task-detail" class="detail"></div>
-      <div class="dialog-actions" id="task-actions">
-        <button class="ghost" type="button" id="task-append-wait">追加等待</button>
-        <button class="ghost" type="button" id="task-append-shell">追加 Shell</button>
-        <button class="ghost" type="button" id="task-pause">暂停</button>
-        <button class="ghost" type="button" id="task-resume">继续</button>
-        <button class="danger" type="button" id="task-cancel">取消任务</button>
+      <div class="modal-action" id="task-actions">
+        <button class="btn btn-sm" type="button" id="task-append-wait">追加等待</button>
+        <button class="btn btn-sm" type="button" id="task-append-shell">追加 Shell</button>
+        <button class="btn btn-sm" type="button" id="task-pause">暂停</button>
+        <button class="btn btn-sm" type="button" id="task-resume">继续</button>
+        <button class="btn btn-sm btn-error btn-soft" type="button" id="task-cancel">取消任务</button>
       </div>
     </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
-  <dialog id="client-dialog" class="wide">
-    <div class="dialog-card">
+  <dialog id="client-dialog" class="modal">
+    <div class="modal-box wide-box">
       <div class="dialog-head">
-        <h2 id="client-dialog-title">客户端</h2>
-        <button class="icon" type="button" id="client-close">×</button>
+        <h2 id="client-dialog-title" class="card-title">客户端</h2>
+        <button class="btn btn-ghost btn-sm btn-square" type="button" id="client-close">✕</button>
       </div>
       <div id="client-detail" class="detail"></div>
-      <div class="dialog-actions">
-        <button class="ghost" type="button" id="client-disable">禁用客户端</button>
-        <button class="ghost" type="button" id="client-sync">同步工作流</button>
-        <button class="primary" type="button" id="client-new-task">为该客户端新建任务</button>
+      <div class="modal-action">
+        <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
+        <button class="btn btn-sm" type="button" id="client-sync">同步工作流</button>
+        <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
       </div>
     </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
-  <dialog id="create-dialog" class="wide">
-    <form method="dialog" class="dialog-card" id="create-form">
-      <div class="dialog-head">
-        <h2>新建任务</h2>
-        <button class="icon" type="button" id="create-close">×</button>
-      </div>
-      <label>任务名称<input name="name" placeholder="回归 · 登录流程"></label>
-      <fieldset>
-        <legend>目标客户端</legend>
-        <div id="client-choices" class="choices"></div>
-      </fieldset>
-      <fieldset>
-        <legend>步骤</legend>
-        <div id="step-list" class="step-list"></div>
-        <div class="step-add">
-          <select id="step-kind">
-            <option value="flow">工作流</option>
-            <option value="shell">Shell 命令</option>
-            <option value="wait">等待</option>
-            <option value="note">备注</option>
-          </select>
-          <button type="button" id="add-step" class="ghost">添加步骤</button>
+  <dialog id="create-dialog" class="modal">
+    <div class="modal-box">
+      <form method="dialog" id="create-form">
+        <div class="dialog-head">
+          <h2 class="card-title">下发工作流</h2>
+          <button class="btn btn-ghost btn-sm btn-square" type="button" id="create-close">✕</button>
         </div>
-        <p class="hint">Shell 步骤在客户端本机执行；客户端可以配置本地确认。工作流步骤需要先从客户端同步到服务端。</p>
-      </fieldset>
-      <p id="create-error" class="error"></p>
-      <div class="dialog-actions">
-        <button value="cancel" class="ghost" type="button" id="create-cancel">取消</button>
-        <button value="create" class="primary" type="submit">下发任务</button>
-      </div>
-    </form>
+        <div class="form-body">
+          <label class="field">任务名称
+            <input name="name" class="input input-bordered" placeholder="回归 · 登录流程">
+          </label>
+          <label class="field">工作流
+            <select id="workflow-select" name="flowSha256" class="select select-bordered" required></select>
+          </label>
+          <div id="workflow-meta" class="workflow-meta"></div>
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">目标客户端</legend>
+            <div id="client-choices" class="choice-grid"></div>
+          </fieldset>
+          <details class="advanced">
+            <summary>输入参数（可选）</summary>
+            <label class="field">
+              <textarea id="create-inputs" class="textarea textarea-sm" rows="3" placeholder='{"account":"demo"}'></textarea>
+              <span class="hint">JSON 对象；键是工作流参数名，值是本次运行使用的文本。</span>
+            </label>
+          </details>
+          <div id="create-empty" class="alert alert-warning" hidden></div>
+          <p id="create-error" class="error"></p>
+        </div>
+        <div class="modal-action">
+          <button value="cancel" class="btn btn-sm" type="button" id="create-cancel">取消</button>
+          <button value="create" class="btn btn-primary btn-sm" type="submit">下发任务</button>
+        </div>
+      </form>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>

@@ -178,7 +178,50 @@ Content-Type: application/json
 - `task.finished.state`：`passed`、`failed`、`blocked`、`cancelled`、`interrupted`。
 - `task.finished` 之后服务端把该客户端队列中的下一个任务置为 `assigned` 并推送。
 
+### 5. 结果回收
+
+任务结束后，agent 应把完整报告传回服务端。服务端按内容类型接受两种格式：
+
+```http
+PUT /api/v1/agent/tasks/{taskId}/report
+Authorization: Bearer <agent-token>
+Content-Type: application/json
+X-Report-Sha256: <sha256>        # 可选，带上则服务端必须校验一致
+```
+
+或：
+
+```http
+PUT /api/v1/agent/tasks/{taskId}/report
+Authorization: Bearer <agent-token>
+Content-Type: application/zip
+Content-Length: <bytes>
+```
+
+- JSON：`report.json`（v1 或 v2 schema），上限 16 MiB。适合工作流包含 Shell、无法打包 ZIP 的情况；服务端生成只读结果页。
+- ZIP：`report pack` 生成的包（`index.html`、`report.json`、`flow.json`、`manifest.json`），上限 256 MiB；服务端按不可信归档校验，并保留预渲染查看器。
+- 如果任务绑定了一个工作流，报告的 `flowSha256` 必须与该工作流的规范化摘要一致，否则返回 `409 TASK_REPORT_FLOW_MISMATCH`。
+- 同一任务可以重传；摘要相同的重复上传幂等返回。
+- 成功后任务多出 `result`：
+
+```json
+{
+  "format": "json",
+  "sha256": "...",
+  "bytes": 12345,
+  "flowId": "login",
+  "status": "passed",
+  "mode": "replay",
+  "uploadedAt": "...",
+  "viewer": true
+}
+```
+
+管理端下载：`GET /api/v1/admin/tasks/{id}/report`；查看：`GET /api/v1/admin/tasks/{id}/viewer`。管理台任务详情会显示「查看报告 / 下载结果」。
+
 ## 任务模型
+
+服务端下发的任务默认就是**一条工作流文件**：`POST /api/v1/admin/tasks` 可以只传 `flowSha256`（可带 `inputs`），服务端自动生成一个 `flow` 步骤。工作流内部可以包含 Shell 步骤，客户端执行时一并处理；服务端不需要把 Shell 拆成独立任务步骤。
 
 ```json
 {
@@ -187,38 +230,32 @@ Content-Type: application/json
   "name": "回归 · 登录",
   "state": "queued",
   "revision": 1,
+  "flowId": "login",
+  "flowSha256": "<工作流文件摘要>",
+  "flowHash": "<规范化工作流摘要>",
+  "flowName": "登录回归",
   "steps": [
     {
-      "id": "s1",
+      "id": "flow",
       "kind": "flow",
       "flowId": "login",
-      "flowSha256": "<sha256>",
+      "flowSha256": "<工作流文件摘要>",
       "inputs": { "account": "demo" },
       "dryRun": false,
       "headed": true
-    },
-    {
-      "id": "s2",
-      "kind": "shell",
-      "command": "./scripts/reset-fixture.sh",
-      "cwd": "/Users/test/fixtures",
-      "env": { "TOKEN": { "secretEnv": "FIXTURE_TOKEN" } },
-      "timeoutMs": 30000,
-      "expectedExitCode": 0,
-      "captureOutput": true
-    },
-    { "id": "s3", "kind": "wait", "durationMs": 5000 },
-    { "id": "s4", "kind": "note", "text": "检查退出后的状态" }
+    }
   ],
   "stepStates": [
-    { "stepId": "s1", "kind": "flow", "state": "pending" }
+    { "stepId": "flow", "kind": "flow", "state": "pending" }
   ],
-  "counts": { "total": 4, "passed": 0, "failed": 0, "blocked": 0,
-    "skipped": 0, "notCompleted": 4 },
+  "counts": { "total": 1, "passed": 0, "failed": 0, "blocked": 0,
+    "skipped": 0, "notCompleted": 1 },
   "createdAt": "...",
   "updatedAt": "..."
 }
 ```
+
+高级调用仍可以传显式 `steps` 数组，按 `flow` / `shell` / `wait` / `note` 组合；管理台默认只走工作流文件。
 
 步骤约束：
 
@@ -322,13 +359,15 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | GET | `/api/v1/admin/clients/{id}` | 客户端 + 任务 + 本地工作流 |
 | PATCH | `/api/v1/admin/clients/{id}` | 改名、标签、禁用 |
 | GET | `/api/v1/admin/tasks?clientId=&state=&limit=` | 任务列表 |
-| POST | `/api/v1/admin/tasks` | 创建并下发；body `{ name, clientIds, steps, queueOnly }` |
+| POST | `/api/v1/admin/tasks` | 下发任务；首选 `{ name, clientIds, flowSha256, inputs? }`，也接受显式 `steps` |
 | GET | `/api/v1/admin/tasks/{id}` | 任务 + 客户端 |
 | PATCH | `/api/v1/admin/tasks/{id}` | 实时修改（见上） |
 | POST | `/api/v1/admin/tasks/{id}/cancel` | `{ reason? }` |
 | POST | `/api/v1/admin/tasks/{id}/pause` | 暂停 |
 | POST | `/api/v1/admin/tasks/{id}/resume` | 恢复 |
 | GET | `/api/v1/admin/tasks/{id}/events?after=&limit=` | 事件明细 |
+| GET | `/api/v1/admin/tasks/{id}/report` | 下载结果包（JSON 或 ZIP） |
+| GET | `/api/v1/admin/tasks/{id}/viewer` | 只读结果页 |
 | GET | `/api/v1/admin/stream` | 管理台 SSE：客户端/任务/工作流/发布事件 |
 | GET/POST | `/api/v1/admin/flows` | 工作流列表 |
 | GET/DELETE | `/api/v1/admin/flows/{sha256}` | 下载/删除 |

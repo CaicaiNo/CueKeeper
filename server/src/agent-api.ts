@@ -12,6 +12,7 @@ import type { Hub } from './hub.js';
 import type { TaskService } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
+import type { ResultService } from './result-service.js';
 import { errors, isRecord, readBody, readJson, sendJson } from './http.js';
 
 const eventTypes = new Set([
@@ -49,6 +50,7 @@ export class AgentApi {
     private readonly tasks: TaskService,
     private readonly flows: FlowService,
     private readonly releases: ReleaseService,
+    private readonly results: ResultService,
   ) {
     for (const agent of config.agents) this.configTokenClients.set(agent.tokenSha256, agent.id);
   }
@@ -285,6 +287,14 @@ export class AgentApi {
       type: 'flow.updated', at: new Date().toISOString(), clientId: client.id, flowSha256: sha256,
     });
     return record;
+  }
+
+  async uploadReport(request: IncomingMessage, client: StoredClientRecord, taskId: string) {
+    if (!idPattern.test(taskId)) throw errors.badRequest('Invalid task id');
+    const task = this.store.taskFor(taskId);
+    if (!task) throw errors.notFound('Unknown task');
+    if (task.clientId !== client.id) throw errors.forbidden('The task belongs to another client');
+    return this.results.upload(task, request);
   }
 
   async downloadFlow(response: ServerResponse, sha256: string) {

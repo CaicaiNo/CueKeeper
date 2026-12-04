@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const flowBytes = readFileSync(join(root, 'examples', 'textedit.flow.json'));
 const flowSha = createHash('sha256').update(flowBytes).digest('hex');
 const flow = JSON.parse(flowBytes.toString('utf8'));
+const reportBytes = readFileSync(join(root, 'examples', 'textedit.report.json'));
 
 function config(overrides = {}) {
   return parseServerConfig({
@@ -294,6 +295,77 @@ test('assigns a task over SSE, records step results and rejects another agent', 
     token: enrolled.body.token, method: 'POST', body: { events: [events[0]] },
   });
   assert.equal(forbidden.status, 403);
+});
+
+test('dispatches one workflow file and collects its report', async t => {
+  const { server } = await serverFor(t);
+  await uploadFlow(server, 'agent-token');
+  const sse = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => sse.close());
+  const hello = await sse.next('hello');
+  const clientId = hello.data.client.id;
+
+  const created = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Workflow only', clientIds: [clientId], flowSha256: flowSha },
+  });
+  assert.equal(created.status, 201);
+  const task = created.body.tasks[0];
+  assert.equal(task.steps.length, 1);
+  assert.equal(task.steps[0].kind, 'flow');
+  assert.equal(task.steps[0].flowSha256, flowSha);
+  assert.equal(task.flowName, flow.id);
+  assert.ok(task.flowHash, 'canonical flow hash is stored for report matching');
+  await sse.next('task.assigned');
+
+  const now = new Date().toISOString();
+  await call(server, '/api/v1/agent/events', {
+    token: 'agent-token', method: 'POST',
+    body: { events: [
+      { seq: 1, type: 'task.started', taskId: task.id, revision: 1, at: now },
+      { seq: 2, type: 'step.started', taskId: task.id, revision: 1, at: now, stepId: 'flow', index: 0 },
+      { seq: 3, type: 'step.finished', taskId: task.id, revision: 1, at: now, stepId: 'flow', index: 0,
+        state: 'passed', durationMs: 20 },
+      { seq: 4, type: 'task.finished', taskId: task.id, revision: 1, at: now, state: 'passed' },
+    ] },
+  });
+
+  const upload = await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/report`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' },
+    body: reportBytes,
+  });
+  assert.equal(upload.status, 200);
+  const uploaded = await upload.json();
+  assert.equal(uploaded.result.format, 'json');
+  assert.equal(uploaded.result.status, 'passed');
+  assert.equal(uploaded.result.mode, 'dry-run');
+
+  const detail = await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token' });
+  assert.equal(detail.body.task.result.format, 'json');
+  assert.equal(detail.body.task.result.viewer, true);
+
+  const download = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/report`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(download.status, 200);
+  assert.equal(Buffer.from(await download.arrayBuffer()).toString('utf8'), reportBytes.toString('utf8'));
+
+  const viewer = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/viewer`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(viewer.status, 200);
+  assert.match(await viewer.text(), /Workflow only/);
+
+  const enrolled = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST', body: { name: 'Other', os: 'macos', arch: 'arm64' },
+  });
+  const foreign = await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/report`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${enrolled.body.token}`, 'Content-Type': 'application/json' },
+    body: reportBytes,
+  });
+  assert.equal(foreign.status, 403);
 });
 
 test('queues, live-edits, pauses, resumes and cancels tasks', async t => {

@@ -14,7 +14,6 @@ const state = {
   stream: null,
   reconnectTimer: null,
   refreshTimer: null,
-  draftSteps: [],
   activeTab: 'clients',
 };
 
@@ -27,10 +26,10 @@ const labels = {
   'step.output': '输出', 'flow.step': '流程步骤', 'step.finished': '步骤完成',
   'task.finished': '任务结束', 'task.created': '任务创建', 'task.assigned': '任务下发',
   'task.updated': '任务更新', 'task.paused': '任务暂停', 'task.resumed': '任务继续',
-  'task.cancelled': '任务取消',
+  'task.cancelled': '任务取消', 'task.result': '结果回传',
 };
 
-function text(value) { return value === undefined || value === null ? '–' : String(value); }
+function text(value) { return value === undefined || value === null || value === '' ? '–' : String(value); }
 function escape(value) {
   return text(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
@@ -48,9 +47,8 @@ function formatTime(iso) {
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString('zh-CN', { hour12: false });
 }
-function statusClass(value) { return labels[value] ? value : 'offline'; }
 function statusHtml(value) {
-  return `<span class="status ${statusClass(value)}">${escape(labels[value] ?? value)}</span>`;
+  return `<span class="status ${escape(value)}">${escape(labels[value] ?? value)}</span>`;
 }
 function toast(message, bad = false) {
   const element = $('#toast');
@@ -83,8 +81,33 @@ function openToken() {
 
 function setStreamStatus(online) {
   const element = $('#stream-status');
-  element.className = `pill ${online ? 'online' : 'offline'}`;
+  element.className = `badge badge-sm ${online ? 'badge-success' : 'badge-error'}`;
   element.textContent = online ? '实时已连接' : '未连接';
+}
+
+async function downloadWithAuth(path, fallbackName = 'download') {
+  if (!state.token) { openToken(); throw new Error('missing token'); }
+  const response = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = match?.[1] || fallbackName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function openWithAuth(path) {
+  if (!state.token) { openToken(); throw new Error('missing token'); }
+  const response = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const html = await response.text();
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  window.open(url, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 async function loadOverview() {
@@ -109,17 +132,20 @@ async function loadClients() {
 
 function renderClients() {
   const body = $('#clients-body');
-  if (!state.clients.length) { body.innerHTML = '<tr><td colspan="8" class="empty">还没有客户端连接</td></tr>'; return; }
+  if (!state.clients.length) {
+    body.innerHTML = '<tr><td colspan="8" class="empty">还没有客户端连接。启动客户端 agent 后会出现在这里。</td></tr>';
+    return;
+  }
   body.innerHTML = state.clients.map(client => `
-    <tr data-client="${escape(client.id)}">
+    <tr>
       <td>${statusHtml(client.status)}</td>
       <td>${escape(client.name)}<div class="mono">${escape(client.id)}</div></td>
       <td>${escape(client.version)}</td>
       <td>${escape(client.os)} / ${escape(client.arch)}</td>
-      <td>${client.activeTaskId ? `<a href="#" data-open-task="${escape(client.activeTaskId)}">${escape(client.activeTaskId)}</a>` : '–'}</td>
+      <td>${client.activeTaskId ? `<button class="btn btn-ghost btn-xs" data-open-task="${escape(client.activeTaskId)}" type="button">${escape(shortSha(client.activeTaskId))}</button>` : '–'}</td>
       <td>${client.queuedTaskCount}</td>
       <td>${formatTime(client.lastSeenAt)}</td>
-      <td><button class="ghost" data-open-client="${escape(client.id)}" type="button">详情</button></td>
+      <td><button class="btn btn-sm" data-open-client="${escape(client.id)}" type="button">详情</button></td>
     </tr>`).join('');
 }
 
@@ -129,30 +155,32 @@ async function loadTasks() {
   renderTasks();
 }
 
-function currentStepName(task) {
-  if (task.currentStepIndex === undefined || !task.steps[task.currentStepIndex]) return '–';
-  const step = task.steps[task.currentStepIndex];
-  return `${task.currentStepIndex + 1}. ${step.name || step.id}`;
-}
-
 function progressHtml(task) {
   const done = task.counts.passed + task.counts.failed + task.counts.blocked + task.counts.skipped;
   const percent = task.counts.total ? Math.round(done / task.counts.total * 100) : 0;
   return `<div class="progress"><span class="progress-bar"><i style="width:${percent}%"></i></span><span>${done}/${task.counts.total}</span></div>`;
 }
 
+function resultHtml(task) {
+  if (!task.result) return '–';
+  return `<button class="btn btn-ghost btn-xs" data-report-task="${escape(task.id)}" type="button">${escape(labels[task.result.status] ?? task.result.status)} · ${formatBytes(task.result.bytes)}</button>`;
+}
+
 function renderTasks() {
   const body = $('#tasks-body');
-  if (!state.tasks.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有任务</td></tr>'; return; }
+  if (!state.tasks.length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty">还没有任务。从「工作流」页下发一条工作流。</td></tr>';
+    return;
+  }
   body.innerHTML = state.tasks.map(task => `
-    <tr data-task="${escape(task.id)}">
+    <tr>
       <td>${statusHtml(task.state)}</td>
-      <td>${escape(task.name)}<div class="mono">${escape(task.id)}</div></td>
+      <td>${escape(task.name)}<div class="mono">${escape(task.flowName || task.flowId || task.id)}</div></td>
       <td>${escape(state.clients.find(client => client.id === task.clientId)?.name || task.clientId)}</td>
       <td>${progressHtml(task)}</td>
-      <td>${escape(currentStepName(task))}</td>
+      <td>${resultHtml(task)}</td>
       <td>${formatTime(task.createdAt)}</td>
-      <td><button class="ghost" data-open-task="${escape(task.id)}" type="button">详情</button></td>
+      <td><button class="btn btn-sm" data-open-task="${escape(task.id)}" type="button">详情</button></td>
     </tr>`).join('');
 }
 
@@ -162,20 +190,31 @@ async function loadFlows() {
   renderFlows();
 }
 
+function flowMeta(flow) {
+  const parts = [`${flow.stepCount ?? '?'} 步`];
+  if (flow.shellCount) parts.push(`${flow.shellCount} 个 Shell`);
+  return parts.join(' · ');
+}
+
 function renderFlows() {
   const body = $('#flows-body');
-  if (!state.flows.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有从客户端同步工作流</td></tr>'; return; }
+  if (!state.flows.length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty">还没有工作流。客户端 agent 同步本地录制后会出现。</td></tr>';
+    return;
+  }
   body.innerHTML = state.flows.map(flow => `
     <tr>
       <td>${escape(flow.name)}<div class="mono">${escape(flow.id)}</div></td>
       <td class="mono">${shortSha(flow.sha256)}</td>
-      <td>v${text(flow.version)}</td>
+      <td>${escape(flowMeta(flow))}${flow.shellCount ? ' <span class="badge badge-soft badge-warning badge-xs">Shell</span>' : ''}</td>
       <td>${formatBytes(flow.bytes)}</td>
       <td>${escape(flow.sourceClientId || '–')}</td>
       <td>${formatTime(flow.updatedAt)}</td>
       <td>
-        <button class="ghost" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>
-        <button class="ghost" data-flow-dispatch="${escape(flow.sha256)}" type="button">下发</button>
+        <div class="button-group">
+          <button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>
+          <button class="btn btn-primary btn-xs" data-flow-dispatch="${escape(flow.sha256)}" type="button">下发</button>
+        </div>
       </td>
     </tr>`).join('');
 }
@@ -188,7 +227,10 @@ async function loadReleases() {
 
 function renderReleases() {
   const body = $('#releases-body');
-  if (!state.releases.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有发布包</td></tr>'; return; }
+  if (!state.releases.length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty">还没有发布包</td></tr>';
+    return;
+  }
   body.innerHTML = state.releases.map(release => `
     <tr>
       <td>${escape(release.version)}<div class="mono">${escape(release.id)}</div></td>
@@ -197,7 +239,7 @@ function renderReleases() {
       <td>${formatBytes(release.bytes)}</td>
       <td>${statusHtml(release.state)}</td>
       <td>${formatTime(release.publishedAt || release.createdAt)}</td>
-      <td>${release.state === 'ready' ? `<a class="mono" href="/api/v1/admin/releases/${encodeURIComponent(release.id)}/artifact" data-download="${escape(release.id)}">下载</a>` : '–'}</td>
+      <td>${release.state === 'ready' ? `<button class="btn btn-ghost btn-xs" data-download="${escape(release.id)}" type="button">下载</button>` : '–'}</td>
     </tr>`).join('');
 }
 
@@ -212,21 +254,6 @@ async function refreshAll() {
 function scheduleRefresh() {
   clearTimeout(state.refreshTimer);
   state.refreshTimer = setTimeout(() => { void refreshAll(); }, 350);
-}
-
-async function downloadWithAuth(path, fallbackName = 'download') {
-  if (!state.token) { openToken(); throw new Error('missing token'); }
-  const response = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const disposition = response.headers.get('content-disposition') || '';
-  const match = /filename="([^"]+)"/.exec(disposition);
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = match?.[1] || fallbackName;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function openTask(taskId) {
@@ -262,7 +289,7 @@ function renderTaskDetail() {
         <div>
           <strong>${escape(spec.name || step.stepId)}</strong>
           ${spec.kind === 'shell' ? `<div class="mono">${escape(spec.command || (spec.argv || []).join(' '))}</div>` : ''}
-          ${spec.kind === 'flow' ? `<div class="mono">flow ${escape(spec.flowId)} · ${shortSha(spec.flowSha256)}</div>` : ''}
+          ${spec.kind === 'flow' ? `<div class="mono">${escape(spec.flowId)} · ${shortSha(spec.flowSha256)}</div>` : ''}
           ${step.code || step.message ? `<div class="message">${escape(step.code || '')}${step.message ? ` — ${escape(step.message)}` : ''}</div>` : ''}
           ${flowSteps ? `<div class="message">${flowSteps}</div>` : ''}
           ${output ? `<pre>${escape(output.slice(0, 4000))}</pre>` : ''}
@@ -276,19 +303,31 @@ function renderTaskDetail() {
       <span class="type">${escape(labels[record.type] || record.type)}</span>
       <span>${escape(record.data?.stepId || record.data?.message || record.data?.entry?.id || '')}</span>
     </div>`).join('');
+  const result = task.result ? `
+    <div class="result-box">
+      <div>
+        <strong>结果包 · ${statusHtml(task.result.status)}</strong>
+        <div class="mono">${escape(task.result.flowId)} · ${formatBytes(task.result.bytes)} · ${escape(task.result.mode)} · ${shortSha(task.result.sha256)}</div>
+      </div>
+      <div class="button-group">
+        <button class="btn btn-sm" data-viewer-task="${escape(task.id)}" type="button">查看报告</button>
+        <button class="btn btn-primary btn-sm" data-report-task="${escape(task.id)}" type="button">下载结果</button>
+      </div>
+    </div>` : '';
   $('#task-detail').innerHTML = `
     <div class="detail-grid">
       <div class="box"><span>状态</span><strong>${statusHtml(task.state)}</strong></div>
       <div class="box"><span>客户端</span><strong>${escape(state.selectedClient?.name || task.clientId)}</strong></div>
       <div class="box"><span>进度</span><strong>${done}/${task.counts.total} · ${percent}%</strong></div>
-      <div class="box"><span>修订</span><strong>r${task.revision}</strong></div>
+      <div class="box"><span>工作流</span><strong>${escape(task.flowName || task.flowId || '–')}</strong></div>
       <div class="box"><span>开始</span><strong>${formatTime(task.startedAt)}</strong></div>
       <div class="box"><span>结束</span><strong>${formatTime(task.finishedAt)}</strong></div>
     </div>
     ${task.error ? `<p class="error">${escape(task.error.code)} — ${escape(task.error.message)}</p>` : ''}
-    <h3>步骤</h3>
+    ${result}
+    <h3><span class="sec">01</span>步骤</h3>
     <div class="steps">${steps || '<p class="hint">没有步骤</p>'}</div>
-    <h3>实时事件</h3>
+    <h3><span class="sec">02</span>实时事件</h3>
     <div class="events">${events || '<p class="hint">还没有事件</p>'}</div>`;
   const terminal = ['passed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(task.state);
   $('#task-append-wait').disabled = terminal;
@@ -307,16 +346,16 @@ async function openClient(clientId) {
     const tasks = data.tasks.map(task => `
       <div class="step-line">
         <span class="index">${statusHtml(task.state)}</span>
-        <span class="kind">${escape(task.name)}</span>
-        <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}</div>
-        <button class="ghost" data-open-task="${escape(task.id)}" type="button">详情</button>
+        <span class="kind">${escape(task.flowName || task.flowId || task.name)}</span>
+        <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}${task.result ? ' · 有结果包' : ''}</div>
+        <button class="btn btn-ghost btn-xs" data-open-task="${escape(task.id)}" type="button">详情</button>
       </div>`).join('');
     const flows = data.flows.map(flow => `
       <div class="step-line">
         <span class="index">${flow.server ? '✓' : '…'}</span>
         <span class="kind">${escape(flow.name)}</span>
-        <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}</div>
-        ${flow.server ? `<button class="ghost" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
+        <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}${flow.shellCount ? ` · ${flow.shellCount} Shell` : ''}</div>
+        ${flow.server ? `<button class="btn btn-ghost btn-xs" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
       </div>`).join('');
     $('#client-detail').innerHTML = `
       <div class="detail-grid">
@@ -327,122 +366,85 @@ async function openClient(clientId) {
         <div class="box"><span>最后在线</span><strong>${formatTime(data.client.lastSeenAt)}</strong></div>
         <div class="box"><span>工作流</span><strong>${data.flows.length}</strong></div>
       </div>
-      <h3>任务</h3>
+      <h3><span class="sec">01</span>任务</h3>
       <div class="steps">${tasks || '<p class="hint">没有任务</p>'}</div>
-      <h3>本地工作流</h3>
+      <h3><span class="sec">02</span>本地工作流</h3>
       <div class="steps">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
     const dialog = $('#client-dialog');
     if (!dialog.open) dialog.showModal();
   } catch (error) { toast(error.message, true); }
 }
 
+function selectedWorkflow() {
+  const sha = $('#workflow-select').value;
+  return state.flows.find(flow => flow.sha256 === sha);
+}
+
+function renderClientChoices(prefillClient) {
+  const choices = state.clients.map(client => `
+    <label class="choice-card">
+      <input class="checkbox checkbox-sm" type="checkbox" name="client" value="${escape(client.id)}" ${client.id === prefillClient ? 'checked' : ''}>
+      <span>${escape(client.name)}<small>${escape(client.id)} · ${statusHtml(client.status)}</small></span>
+    </label>`).join('');
+  $('#client-choices').innerHTML = choices || '<p class="hint">还没有客户端。先启动 agent 并完成 enrollment。</p>';
+}
+
+function renderWorkflowMeta() {
+  const flow = selectedWorkflow();
+  if (!flow) {
+    $('#workflow-meta').innerHTML = '<span class="badge badge-soft badge-warning">没有可用工作流</span>';
+    return;
+  }
+  $('#workflow-meta').innerHTML = `
+    <span class="badge badge-soft">${escape(flow.id)}</span>
+    <span class="badge badge-soft">${flow.stepCount ?? '?'} 步</span>
+    ${flow.shellCount ? `<span class="badge badge-soft badge-warning">${flow.shellCount} 个 Shell</span>` : ''}
+    <span class="badge badge-soft">${formatBytes(flow.bytes)}</span>
+    <span class="mono">${shortSha(flow.sha256)}</span>`;
+}
+
 function openCreateDialog(prefillFlow, prefillClient) {
-  state.draftSteps = [];
   $('#create-form').reset();
   $('#create-error').textContent = '';
-  const choices = state.clients.map(client => `
-    <label class="choice"><input type="checkbox" name="client" value="${escape(client.id)}" ${client.id === prefillClient ? 'checked' : ''}> ${escape(client.name)}</label>`).join('');
-  $('#client-choices').innerHTML = choices || '<p class="hint">还没有客户端</p>';
-  if (prefillFlow) {
-    const flow = state.flows.find(item => item.sha256 === prefillFlow);
-    if (flow) {
-      state.draftSteps.push({
-        id: 's1', kind: 'flow', name: flow.name, flowId: flow.id, flowSha256: flow.sha256,
-      });
-    }
-  }
-  renderDraftSteps();
+  const flows = state.flows;
+  $('#workflow-select').innerHTML = flows.length
+    ? flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === prefillFlow ? 'selected' : ''}>${escape(flow.name)} · ${escape(flow.id)}${flow.shellCount ? ' · Shell' : ''}</option>`).join('')
+    : '<option value="">没有可用工作流</option>';
+  if (!prefillFlow && flows[0]) $('#workflow-select').value = flows[0].sha256;
+  renderClientChoices(prefillClient);
+  renderWorkflowMeta();
+  const empty = [];
+  if (!flows.length) empty.push('还没有工作流，先从客户端同步。');
+  if (!state.clients.length) empty.push('还没有客户端，先启动 agent。');
+  $('#create-empty').hidden = empty.length === 0;
+  $('#create-empty').textContent = empty.join(' ');
   const dialog = $('#create-dialog');
   if (!dialog.open) dialog.showModal();
 }
 
-function renderDraftSteps() {
-  const list = $('#step-list');
-  if (!state.draftSteps.length) { list.innerHTML = '<p class="hint">还没有步骤，从下面添加。</p>'; return; }
-  list.innerHTML = state.draftSteps.map((step, index) => {
-    if (step.kind === 'flow') {
-      const options = state.flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === step.flowSha256 ? 'selected' : ''}>${escape(flow.name)} (${escape(flow.id)})</option>`).join('');
-      return `<div class="step-row" data-step="${index}">
-        <span class="kind">${index + 1} · flow</span>
-        <select data-step-field="flowSha256">${options}</select>
-        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
-      </div>`;
-    }
-    if (step.kind === 'shell') {
-      return `<div class="step-row" data-step="${index}">
-        <span class="kind">${index + 1} · shell</span>
-        <div>
-          <input data-step-field="name" value="${escape(step.name || '')}" placeholder="步骤名称">
-          <textarea data-step-field="command" rows="2" placeholder="/bin/sh -c 或填写完整命令">${escape(step.command || '')}</textarea>
-          <input data-step-field="timeoutMs" type="number" min="1" max="120000" value="${step.timeoutMs || 30000}" placeholder="超时 ms">
-        </div>
-        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
-      </div>`;
-    }
-    if (step.kind === 'wait') {
-      return `<div class="step-row" data-step="${index}">
-        <span class="kind">${index + 1} · wait</span>
-        <input data-step-field="durationMs" type="number" min="1" max="300000" value="${step.durationMs || 5000}">
-        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
-      </div>`;
-    }
-    return `<div class="step-row" data-step="${index}">
-      <span class="kind">${index + 1} · note</span>
-      <input data-step-field="text" value="${escape(step.text || '')}" placeholder="备注">
-      <button class="ghost" type="button" data-remove-step="${index}">移除</button>
-    </div>`;
-  }).join('');
-}
-
-function addDraftStep() {
-  const kind = $('#step-kind').value;
-  const id = `s${state.draftSteps.length + 1}`;
-  if (kind === 'flow') {
-    const flow = state.flows[0];
-    if (!flow) { toast('还没有可下发的工作流，先让客户端同步', true); return; }
-    state.draftSteps.push({ id, kind, name: flow.name, flowId: flow.id, flowSha256: flow.sha256 });
-  } else if (kind === 'shell') {
-    state.draftSteps.push({ id, kind, command: '', timeoutMs: 30000 });
-  } else if (kind === 'wait') {
-    state.draftSteps.push({ id, kind, durationMs: 5000 });
-  } else {
-    state.draftSteps.push({ id, kind, text: '' });
-  }
-  renderDraftSteps();
-}
-
-function collectSteps() {
-  return state.draftSteps.map((step, index) => {
-    const row = document.querySelector(`[data-step="${index}"]`);
-    const value = name => row?.querySelector(`[data-step-field="${name}"]`)?.value;
-    const base = { id: step.id, kind: step.kind };
-    if (step.kind === 'flow') {
-      const sha = value('flowSha256') || step.flowSha256;
-      const flow = state.flows.find(item => item.sha256 === sha);
-      if (!flow) throw new Error('请选择有效的工作流');
-      return { ...base, name: flow.name, flowId: flow.id, flowSha256: flow.sha256 };
-    }
-    if (step.kind === 'shell') {
-      const command = (value('command') || '').trim();
-      if (!command) throw new Error(`第 ${index + 1} 步的命令为空`);
-      const stepValue = { ...base, command, timeoutMs: Number(value('timeoutMs') || 30000) };
-      const name = (value('name') || '').trim();
-      if (name) stepValue.name = name;
-      return stepValue;
-    }
-    if (step.kind === 'wait') return { ...base, durationMs: Number(value('durationMs') || 5000) };
-    return { ...base, text: (value('text') || '').trim() || '备注' };
-  });
-}
-
 async function createTask() {
-  const form = new FormData($('#create-form'));
+  const flow = selectedWorkflow();
+  if (!flow) throw new Error('请选择工作流');
   const clientIds = [...document.querySelectorAll('#client-choices input[name="client"]:checked')].map(input => input.value);
   if (!clientIds.length) throw new Error('至少选择一个客户端');
-  const steps = collectSteps();
-  if (!steps.length) throw new Error('至少添加一个步骤');
-  const name = (form.get('name') || '').trim() || undefined;
-  const result = await api('/api/v1/admin/tasks', { method: 'POST', body: { name, clientIds, steps } });
+  let inputs;
+  const raw = $('#create-inputs').value.trim();
+  if (raw) {
+    try {
+      inputs = JSON.parse(raw);
+    } catch {
+      throw new Error('输入参数不是合法 JSON');
+    }
+    if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error('输入参数必须是 JSON 对象');
+    for (const [key, value] of Object.entries(inputs)) {
+      if (typeof value !== 'string') throw new Error(`输入参数 ${key} 必须是字符串`);
+    }
+  }
+  const name = ($('#create-form [name="name"]').value || '').trim() || `${flow.name} · ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
+  const result = await api('/api/v1/admin/tasks', {
+    method: 'POST',
+    body: { name, clientIds, flowSha256: flow.sha256, ...(inputs ? { inputs } : {}) },
+  });
   $('#create-dialog').close();
   toast(`已下发 ${result.tasks.length} 个任务`);
   await refreshAll();
@@ -539,7 +541,7 @@ async function connectStream() {
         handleStreamFrame(frame);
       }
     }
-  } catch (error) {
+  } catch {
     if (!controller.signal.aborted) {
       setStreamStatus(false);
       scheduleReconnect();
@@ -558,9 +560,9 @@ function handleStreamFrame(frame) {
   if (!data.length) return;
   let payload;
   try { payload = JSON.parse(data.join('\n')); } catch { return; }
-  if (type === 'task.event' || type === 'task.finished') {
+  if (type === 'task.event' || type === 'task.finished' || type === 'task.updated') {
     if (state.selectedTask && payload.taskId === state.selectedTask.id) {
-      state.selectedTask = payload.task;
+      if (payload.task) state.selectedTask = payload.task;
       if (payload.event) state.events.push({ at: payload.at, type: payload.event.type, data: payload.event });
       renderTaskDetail();
     }
@@ -579,7 +581,11 @@ function scheduleReconnect() {
 
 function switchTab(tab) {
   state.activeTab = tab;
-  $$('#tabs button').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
+  $$('.main-tabs .tab').forEach(button => {
+    const active = button.dataset.tab === tab;
+    button.classList.toggle('tab-active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
   $$('.panel').forEach(panel => panel.classList.toggle('active', panel.id === `panel-${tab}`));
 }
 
@@ -595,7 +601,7 @@ function bind() {
   });
   $('#token-cancel').addEventListener('click', () => $('#token-dialog').close());
   $('#token-button').addEventListener('click', openToken);
-  $('#tabs').addEventListener('click', event => {
+  $('.main-tabs').addEventListener('click', event => {
     const button = event.target.closest('button[data-tab]');
     if (button) switchTab(button.dataset.tab);
   });
@@ -621,7 +627,7 @@ function bind() {
       void appendTaskStep({ kind: 'shell', name: '追加命令', command: command.trim(), timeoutMs: 30000 });
     }
   });
-  $('#add-step').addEventListener('click', addDraftStep);
+  $('#workflow-select').addEventListener('change', renderWorkflowMeta);
   $('#create-form').addEventListener('submit', event => {
     event.preventDefault();
     createTask().catch(error => { $('#create-error').textContent = error.message; });
@@ -633,13 +639,6 @@ function bind() {
     if (task) { event.preventDefault(); void openTask(task.dataset.openTask); return; }
     const client = event.target.closest('[data-open-client]');
     if (client) { event.preventDefault(); void openClient(client.dataset.openClient); return; }
-    const remove = event.target.closest('[data-remove-step]');
-    if (remove) {
-      state.draftSteps.splice(Number(remove.dataset.removeStep), 1);
-      state.draftSteps.forEach((step, index) => { step.id = `s${index + 1}`; });
-      renderDraftSteps();
-      return;
-    }
     const flowOpen = event.target.closest('[data-flow-open]');
     if (flowOpen) {
       event.preventDefault();
@@ -649,28 +648,25 @@ function bind() {
     }
     const flowDispatch = event.target.closest('[data-flow-dispatch]');
     if (flowDispatch) { event.preventDefault(); openCreateDialog(flowDispatch.dataset.flowDispatch); return; }
+    const report = event.target.closest('[data-report-task]');
+    if (report) {
+      event.preventDefault();
+      downloadWithAuth(`/api/v1/admin/tasks/${encodeURIComponent(report.dataset.reportTask)}/report`, 'task-report')
+        .catch(error => toast(error.message, true));
+      return;
+    }
+    const viewer = event.target.closest('[data-viewer-task]');
+    if (viewer) {
+      event.preventDefault();
+      openWithAuth(`/api/v1/admin/tasks/${encodeURIComponent(viewer.dataset.viewerTask)}/viewer`)
+        .catch(error => toast(error.message, true));
+      return;
+    }
     const download = event.target.closest('[data-download]');
     if (download) {
       event.preventDefault();
       downloadWithAuth(`/api/v1/admin/releases/${encodeURIComponent(download.dataset.download)}/artifact`)
         .catch(error => toast(error.message, true));
-    }
-    const stepField = event.target.closest('[data-step]');
-    if (stepField) {
-      const row = stepField;
-      const index = Number(row.dataset.step);
-      const field = event.target.dataset.stepField;
-      if (field) {
-        const value = event.target.value;
-        state.draftSteps[index][field] = field === 'durationMs' || field === 'timeoutMs' ? Number(value) : value;
-        if (field === 'flowSha256') {
-          const flow = state.flows.find(item => item.sha256 === value);
-          if (flow) {
-            state.draftSteps[index].name = flow.name;
-            state.draftSteps[index].flowId = flow.id;
-          }
-        }
-      }
     }
   });
 

@@ -300,6 +300,8 @@ export class TaskService {
       }
     }
     const taskName = name === undefined ? `Task ${new Date().toISOString()}` : text(name, 'name', limits.maxNameLength) as string;
+    const flowStep = steps.length === 1 && steps[0].kind === 'flow' ? steps[0] : undefined;
+    const flowRecord = flowStep ? this.store.flowFor(flowStep.flowSha256) : undefined;
     const tasks: TaskRecord[] = [];
     for (const client of clients) {
       const task: TaskRecord = {
@@ -310,6 +312,12 @@ export class TaskService {
         revision: 1,
         steps: structuredClone(steps),
         stepStates: steps.map(freshState),
+        ...(flowStep ? {
+          flowId: flowStep.flowId,
+          flowSha256: flowStep.flowSha256,
+          ...(flowRecord?.flowHash ? { flowHash: flowRecord.flowHash } : {}),
+          ...(flowRecord ? { flowName: flowRecord.name } : {}),
+        } : {}),
         counts: { total: steps.length, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: steps.length },
         createdAt: timestamp(),
         updatedAt: timestamp(),
@@ -427,6 +435,16 @@ export class TaskService {
     });
     await this.store.persist();
     await this.dispatchNext(task.clientId);
+    return task;
+  }
+
+  /** Attach the report the agent uploaded after a run and notify the console. */
+  async attachResult(task: TaskRecord, result: NonNullable<TaskRecord['result']>) {
+    task.result = result;
+    task.updatedAt = timestamp();
+    await this.log(task, 'agent', 'task.result', { taskId: task.id, result });
+    this.broadcast('task.updated', { task, taskId: task.id, clientId: task.clientId });
+    await this.store.persist();
     return task;
   }
 

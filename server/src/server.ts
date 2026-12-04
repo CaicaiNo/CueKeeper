@@ -20,6 +20,7 @@ import { Hub } from './hub.js';
 import { TaskService } from './task-service.js';
 import { FlowService } from './flow-service.js';
 import { ReleaseService } from './release-service.js';
+import { ResultService } from './result-service.js';
 import { AgentApi } from './agent-api.js';
 import { AdminApi } from './admin-api.js';
 import type { AdminEvent } from '../../shared/src/protocol.js';
@@ -267,10 +268,12 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
   );
   const tasks = new TaskService(store, hub, eventLog, config.settings);
   const flows = new FlowService(store);
+  await flows.hydrate();
   const releases = new ReleaseService(store, config.settings);
-  const agents = new AgentApi(config, store, hub, tasks, flows, releases);
+  const results = new ResultService(store, tasks);
+  const agents = new AgentApi(config, store, hub, tasks, flows, releases, results);
   await agents.seedConfiguredAgents();
-  const admin = new AdminApi(config, store, hub, tasks, flows, releases);
+  const admin = new AdminApi(config, store, hub, tasks, flows, releases, results);
 
   function authenticateAdmin(request: IncomingMessage) {
     return admin.authenticate(request);
@@ -831,6 +834,18 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       await admin.taskEvents(response, taskEvents[1], url);
       return;
     }
+    const taskReport = /^\/api\/v1\/admin\/tasks\/([^/]+)\/report$/.exec(url.pathname);
+    if (taskReport) {
+      if (request.method !== 'GET') throw errors.notFound('Unknown API route');
+      await admin.taskReport(response, taskReport[1]);
+      return;
+    }
+    const taskViewer = /^\/api\/v1\/admin\/tasks\/([^/]+)\/viewer$/.exec(url.pathname);
+    if (taskViewer) {
+      if (request.method !== 'GET') throw errors.notFound('Unknown API route');
+      await admin.taskViewer(response, taskViewer[1]);
+      return;
+    }
     const taskAction = /^\/api\/v1\/admin\/tasks\/([^/]+)\/(cancel|pause|resume)$/.exec(url.pathname);
     if (taskAction) {
       if (request.method !== 'POST') throw errors.notFound('Unknown API route');
@@ -873,7 +888,9 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
 
   async function serveAdminAsset(pathname: string, response: ServerResponse) {
     const name = pathname === '/admin/' || pathname === '/admin' ? 'index.html' : pathname.slice('/admin/'.length);
-    if (!/^(index\.html|app\.js|style\.css|icon\.png)$/.test(name)) throw errors.notFound('Unknown admin asset');
+    if (!/^(index\.html|app\.js|style\.css|icon\.png|vendor\/daisyui\.css)$/.test(name)) {
+      throw errors.notFound('Unknown admin asset');
+    }
     const roots = [
       new URL('../../../web/', import.meta.url),
       new URL('../web/', import.meta.url),
@@ -916,7 +933,8 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         return;
       }
       if (url.pathname === '/admin' || url.pathname === '/admin/' || url.pathname === '/admin/app.js' ||
-          url.pathname === '/admin/style.css' || url.pathname === '/admin/icon.png') {
+          url.pathname === '/admin/style.css' || url.pathname === '/admin/icon.png' ||
+          url.pathname === '/admin/vendor/daisyui.css') {
         await serveAdminAsset(url.pathname, response);
         return;
       }
@@ -962,6 +980,13 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
           return;
         }
         throw errors.notFound('Unknown API route');
+      }
+      const agentReport = /^\/api\/v1\/agent\/tasks\/([^/]+)\/report$/.exec(url.pathname);
+      if (agentReport) {
+        if (request.method !== 'PUT') throw errors.notFound('Unknown API route');
+        const { client } = authenticateAgent(request);
+        sendJson(response, 200, { result: await agents.uploadReport(request, client, agentReport[1]) });
+        return;
       }
 
       if (url.pathname === '/api/v1/admin/stream') {

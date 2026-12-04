@@ -1,5 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import { parseFlowDocument } from '../../shared/src/flow-v2.js';
+import { hashFlow } from '../../shared/src/flow.js';
+import { hashFlowV2 } from '../../shared/src/flow-v2.js';
 import type { ClientFlowSummary, FlowRecord } from '../../shared/src/protocol.js';
 import { idPattern, limits, sha256Pattern } from '../../shared/src/protocol.js';
 import type { ServerStore, StoredClientRecord } from './server-store.js';
@@ -33,6 +35,40 @@ function summary(value: unknown, index: number): ClientFlowSummary {
 export class FlowService {
   constructor(private readonly store: ServerStore) {}
 
+  private describe(document: unknown) {
+    const parsed = parseFlowDocument(document, { allowGaps: true });
+    const steps = (parsed.flow as { steps?: Array<{ kind?: string }> }).steps ?? [];
+    return {
+      flowId: parsed.flow.id,
+      version: parsed.version,
+      flowHash: parsed.version === 2
+        ? hashFlowV2(parsed.flow as Parameters<typeof hashFlowV2>[0])
+        : hashFlow(parsed.flow as Parameters<typeof hashFlow>[0]),
+      stepCount: steps.length,
+      shellCount: steps.filter(step => step.kind === 'shell').length,
+    };
+  }
+
+  /** Backfill metadata for flows stored before the server recorded it. */
+  async hydrate() {
+    let changed = false;
+    for (const flow of this.store.state.flows) {
+      if (flow.flowHash && flow.stepCount !== undefined && flow.shellCount !== undefined) continue;
+      try {
+        const raw = await readFile(this.store.flowPath(flow.sha256), 'utf8');
+        const meta = this.describe(JSON.parse(raw) as unknown);
+        flow.flowHash ??= meta.flowHash;
+        flow.stepCount ??= meta.stepCount;
+        flow.shellCount ??= meta.shellCount;
+        changed = true;
+      } catch {
+        // A missing or corrupt legacy flow keeps its metadata; the next sync
+        // uploads it again and validates it.
+      }
+    }
+    if (changed) await this.store.persist();
+  }
+
   /** Replace the client's local inventory and return digests the server lacks. */
   async sync(client: StoredClientRecord, inventory: unknown) {
     if (!Array.isArray(inventory) || inventory.length > limits.maxFlowsPerClient) {
@@ -58,20 +94,23 @@ export class FlowService {
     } catch {
       throw errors.badRequest('The flow document is not valid JSON');
     }
-    let flowId: string;
-    let version: number | undefined;
+    let meta: { flowId: string; version: number; flowHash: string; stepCount: number; shellCount: number };
     try {
-      const parsed = parseFlowDocument(document, { allowGaps: true });
-      flowId = parsed.flow.id;
-      version = parsed.version;
+      meta = this.describe(document);
     } catch (error) {
       throw new HttpError(422, 'FLOW_INVALID',
         error instanceof Error ? error.message : 'The flow document is invalid');
     }
+    const { flowId, version, flowHash, stepCount, shellCount } = meta;
     if (!idPattern.test(flowId)) throw errors.badRequest('The flow id is invalid');
     const existing = this.store.flowFor(sha256);
     if (existing) {
-      if (!existing.sourceClientId) existing.sourceClientId = client.id;
+      let changed = false;
+      if (!existing.sourceClientId) { existing.sourceClientId = client.id; changed = true; }
+      if (!existing.flowHash) { existing.flowHash = flowHash; changed = true; }
+      if (existing.stepCount === undefined) { existing.stepCount = stepCount; changed = true; }
+      if (existing.shellCount === undefined) { existing.shellCount = shellCount; changed = true; }
+      if (changed) await this.store.persist();
       return existing;
     }
     const summary = client.flows.find(flow => flow.sha256 === sha256);
@@ -82,6 +121,9 @@ export class FlowService {
       sha256,
       bytes: raw.length,
       ...(version === undefined ? {} : { version }),
+      ...(flowHash === undefined ? {} : { flowHash }),
+      stepCount,
+      shellCount,
       sourceClientId: client.id,
       createdAt: now,
       updatedAt: now,

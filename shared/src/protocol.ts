@@ -23,6 +23,8 @@ export const limits = {
   maxFlowBytes: 4_194_304,
   maxFlowsPerClient: 5_000,
   maxShellOutputBytes: 16_384,
+  maxReportJsonBytes: 16_777_216,
+  maxReportBundleBytes: 268_435_456,
   maxReleaseBytes: 1_073_741_824,
   maxNameLength: 256,
   maxIdLength: 64,
@@ -163,6 +165,12 @@ export interface TaskRecord {
   revision: number;
   steps: TaskStep[];
   stepStates: TaskStepState[];
+  /** Convenience display fields for a single-workflow task. */
+  flowId?: string;
+  flowSha256?: string;
+  /** Canonical flow hash used by report.flowSha256. */
+  flowHash?: string;
+  flowName?: string;
   currentStepIndex?: number;
   counts: TaskCounts;
   createdAt: string;
@@ -176,7 +184,21 @@ export interface TaskRecord {
   lastAgentSeq?: number;
   /** Last server-assigned event sequence in the task log. */
   eventSeq?: number;
+  /** Final report uploaded by the agent after the run. */
+  result?: TaskResult;
   error?: { code: string; message: string };
+}
+
+export interface TaskResult {
+  format: 'json' | 'zip';
+  sha256: string;
+  bytes: number;
+  flowId: string;
+  status: 'passed' | 'failed' | 'blocked';
+  mode: 'replay' | 'dry-run';
+  uploadedAt: string;
+  /** True when the bundle contains a pre-rendered viewer. */
+  viewer: boolean;
 }
 
 export interface ClientFlowSummary {
@@ -213,8 +235,14 @@ export interface FlowRecord {
   id: string;
   name: string;
   sha256: string;
+  /** Canonical flow hash (report.flowSha256), independent of the file bytes. */
+  flowHash?: string;
   bytes: number;
   version?: number;
+  /** Number of top-level steps in the workflow, when known. */
+  stepCount?: number;
+  /** Number of shell steps (including embedded behavior calls is not expanded). */
+  shellCount?: number;
   sourceClientId?: string;
   createdAt: string;
   updatedAt: string;
@@ -489,7 +517,17 @@ export interface EnrollResponse {
 export interface AdminTaskCreateRequest {
   name?: string;
   clientIds: string[];
-  steps: TaskStep[];
+  /**
+   * Preferred form: dispatch one workflow file. The server builds a single
+   * `flow` step. The workflow may contain shell steps; the client executes it.
+   */
+  flowSha256?: string;
+  flowId?: string;
+  inputs?: Record<string, string>;
+  dryRun?: boolean;
+  headed?: boolean;
+  /** Advanced form: an explicit ordered step list. */
+  steps?: TaskStep[];
   /** Schedule instead of dispatching immediately. */
   queueOnly?: boolean;
 }
@@ -526,6 +564,7 @@ export const paths = {
   agentStream: '/api/v1/agent/stream',
   agentEvents: '/api/v1/agent/events',
   agentFlow: (sha256: string) => `/api/v1/agent/flows/${sha256}`,
+  agentTaskReport: (taskId: string) => `/api/v1/agent/tasks/${taskId}/report`,
   agentUpdate: '/api/v1/agent/update',
   adminOverview: '/api/v1/admin/overview',
   adminClients: '/api/v1/admin/clients',
@@ -536,6 +575,8 @@ export const paths = {
   adminTasks: '/api/v1/admin/tasks',
   adminTask: (id: string) => `/api/v1/admin/tasks/${id}`,
   adminTaskEvents: (id: string) => `/api/v1/admin/tasks/${id}/events`,
+  adminTaskReport: (id: string) => `/api/v1/admin/tasks/${id}/report`,
+  adminTaskViewer: (id: string) => `/api/v1/admin/tasks/${id}/viewer`,
   adminTaskAction: (id: string, action: 'cancel' | 'pause' | 'resume') =>
     `/api/v1/admin/tasks/${id}/${action}`,
   adminStream: '/api/v1/admin/stream',

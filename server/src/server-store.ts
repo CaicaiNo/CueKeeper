@@ -167,6 +167,22 @@ export class ServerStore {
     return join(this.dataDir, 'events');
   }
 
+  get resultRoot() {
+    return join(this.dataDir, 'results');
+  }
+
+  taskResultDir(taskId: string) {
+    return join(this.resultRoot, taskId);
+  }
+
+  taskResultPath(taskId: string, format: 'json' | 'zip') {
+    return join(this.taskResultDir(taskId), format === 'zip' ? 'report.zip' : 'report.json');
+  }
+
+  taskViewerPath(taskId: string) {
+    return join(this.taskResultDir(taskId), 'viewer.html');
+  }
+
   objectPath(projectId: string, sha256: string) {
     return join(this.dataDir, 'objects', projectId, `${sha256}.zip`);
   }
@@ -207,6 +223,7 @@ export class ServerStore {
     await mkdir(this.flowRoot, { recursive: true, mode: 0o700 });
     await mkdir(this.releaseRoot, { recursive: true, mode: 0o700 });
     await mkdir(this.eventRoot, { recursive: true, mode: 0o700 });
+    await mkdir(this.resultRoot, { recursive: true, mode: 0o700 });
     let raw: string;
     try {
       raw = await readFile(this.statePath, 'utf8');
