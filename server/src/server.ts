@@ -22,6 +22,7 @@ import { FlowService } from './flow-service.js';
 import { ReleaseService } from './release-service.js';
 import { ResultService } from './result-service.js';
 import { RemoteService } from './remote-service.js';
+import { WorkbenchApi } from './workbench-api.js';
 import { AgentApi } from './agent-api.js';
 import { AdminApi } from './admin-api.js';
 import type { AdminEvent } from '../../shared/src/protocol.js';
@@ -274,6 +275,7 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
   const releases = new ReleaseService(store, config.settings);
   const results = new ResultService(store, tasks);
   const remote = new RemoteService(hub);
+  const workbench = new WorkbenchApi(remote, store);
   const agents = new AgentApi(config, store, hub, tasks, flows, releases, results);
   await agents.seedConfiguredAgents();
   const admin = new AdminApi(config, store, hub, tasks, flows, releases, results);
@@ -791,12 +793,17 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       sendJson(response, 200, await admin.requestFlowSync(clientSync[1]));
       return;
     }
-    const clientRemote = /^\/api\/v1\/admin\/clients\/([^/]+)\/remote$/.exec(url.pathname);
-    if (clientRemote) {
-      if (request.method !== 'POST') throw errors.notFound('Unknown API route');
-      if (!store.clientFor(clientRemote[1])) throw errors.notFound(`Unknown client: ${clientRemote[1]}`);
-      sendJson(response, 200, remote.open(clientRemote[1]));
-      return;
+    const clientWorkbench = /^\/api\/v1\/admin\/clients\/([^/]+)\/workbench$/.exec(url.pathname);
+    if (clientWorkbench) {
+      if (request.method === 'GET') {
+        sendJson(response, 200, await workbench.state(clientWorkbench[1]));
+        return;
+      }
+      if (request.method === 'POST') {
+        sendJson(response, 200, await workbench.action(clientWorkbench[1], request));
+        return;
+      }
+      throw errors.notFound('Unknown API route');
     }
     if (url.pathname === '/api/v1/admin/flows') {
       if (request.method !== 'GET') throw errors.notFound('Unknown API route');
@@ -940,12 +947,6 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       if (url.pathname === '/') {
         response.writeHead(302, { Location: '/admin/' });
         response.end();
-        return;
-      }
-      const remoteMatch = /^\/admin\/remote\/([^/]+)(?:\/.*)?$/.exec(url.pathname);
-      if (remoteMatch) {
-        if (!idPattern.test(remoteMatch[1])) throw errors.notFound('Unknown client');
-        await remote.serve(request, response, remoteMatch[1], url);
         return;
       }
       if (url.pathname === '/admin' || url.pathname === '/admin/' || url.pathname === '/admin/app.js' ||

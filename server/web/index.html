@@ -155,15 +155,37 @@
         <a class="tab" id="client-tab-workbench" href="#/clients" role="tab" aria-selected="false">工作台</a>
       </div>
       <div id="client-detail" class="detail panel-card"></div>
-      <div id="client-remote" class="client-remote" hidden>
-        <div class="remote-bar">
-          <span>客户端工作台的实时镜像；录制、回放和流程编辑都在客户端本机执行。</span>
+      <div id="client-workbench" class="workbench-view" hidden>
+        <div class="wb-toolbar">
+          <div class="wb-state">
+            <span id="wb-state" class="badge badge-soft">–</span>
+            <span id="wb-message" class="hint"></span>
+          </div>
           <div class="button-group">
-            <button class="btn btn-sm" type="button" id="client-frame-reload">重新加载</button>
-            <button class="btn btn-sm" type="button" id="client-frame-open">新标签打开</button>
+            <button class="btn btn-sm" type="button" id="wb-undo">撤销</button>
+            <button class="btn btn-sm" type="button" id="wb-redo">重做</button>
+            <button class="btn btn-sm" type="button" id="wb-save">保存</button>
+            <button class="btn btn-sm" type="button" id="wb-dry">校验运行</button>
+            <button class="btn btn-primary btn-sm" type="button" id="wb-run">实时回放</button>
+            <button class="btn btn-sm btn-soft btn-error" type="button" id="wb-stop">停止</button>
           </div>
         </div>
-        <iframe id="client-frame" title="客户端工作台"></iframe>
+        <div class="wb-grid">
+          <aside class="wb-pane">
+            <h3>会话</h3>
+            <div id="wb-session"></div>
+            <h3>本地工作流</h3>
+            <div id="wb-library"></div>
+          </aside>
+          <section class="wb-pane">
+            <div class="wb-pane-head"><h3>步骤</h3><span id="wb-count" class="hint"></span></div>
+            <div id="wb-timeline" class="wb-timeline"></div>
+          </section>
+          <aside class="wb-pane">
+            <div class="wb-pane-head"><h3>步骤详情</h3><span id="wb-step-kind" class="badge badge-soft badge-sm"></span></div>
+            <div id="wb-step-editor"></div>
+          </aside>
+        </div>
       </div>
     </section>
   </main>

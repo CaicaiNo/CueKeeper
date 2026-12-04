@@ -20,8 +20,6 @@ const STARTING_POLL_MS = 400;
  */
 const PREPARING_POLL_MS = 200;
 const requestHeader = 'x-cuekeeper-workbench';
-// Empty locally; the server mirror sets it to /admin/remote/<clientId>.
-const API_BASE = window.__CUEKEEPER_API_BASE__ ?? '';
 
 const bar = document.createElement('div');
 bar.className = 'record-bar';
@@ -230,7 +228,7 @@ async function loadHealth() {
 }
 
 async function request(route, method = 'POST', body) {
-  const response = await fetch(`${API_BASE}/${route}`, {
+  const response = await fetch(`/${route}`, {
     method,
     headers: {
       [requestHeader]: '1',

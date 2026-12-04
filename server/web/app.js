@@ -15,13 +15,19 @@ const state = {
   reconnectTimer: null,
   refreshTimer: null,
   activeTab: 'clients',
+  workbench: null,
+  workbenchClientId: null,
+  workbenchSelected: null,
+  workbenchReport: null,
+  workbenchPoll: null,
+  workbenchBusy: false,
 };
 
 const labels = {
   online: '在线', offline: '离线', busy: '忙碌', disabled: '已禁用',
   queued: '排队中', assigned: '已分配', running: '运行中', paused: '已暂停',
   passed: '通过', failed: '失败', blocked: '阻塞', cancelled: '已取消', interrupted: '已中断',
-  pending: '待执行', skipped: '跳过', draft: '草稿', ready: '可下载',
+  pending: '待执行', skipped: '跳过', resolved: '已解析', draft: '草稿', ready: '可下载',
   'task.started': '任务开始', 'task.progress': '进度', 'step.started': '步骤开始',
   'step.output': '输出', 'flow.step': '流程步骤', 'step.finished': '步骤完成',
   'task.finished': '任务结束', 'task.created': '任务创建', 'task.assigned': '任务下发',
@@ -376,7 +382,17 @@ function setClientView(workbench) {
   $('#client-tab-workbench').classList.toggle('tab-active', workbench);
   $('#client-tab-workbench').setAttribute('aria-selected', String(workbench));
   $('#client-detail').hidden = workbench;
-  $('#client-remote').hidden = !workbench;
+  $('#client-workbench').hidden = !workbench;
+}
+
+function isWorkbenchRoute(clientId) {
+  const next = currentRoute();
+  return next.view === 'client' && next.id === clientId && next.workbench === true;
+}
+
+function stopWorkbenchPoll() {
+  if (state.workbenchPoll) clearTimeout(state.workbenchPoll);
+  state.workbenchPoll = null;
 }
 
 async function route() {
@@ -385,28 +401,326 @@ async function route() {
     showClientRoute(true);
     setClientView(next.workbench === true);
     await loadClientPage(next.id);
-    if (next.workbench === true) await openWorkbench(next.id);
+    if (next.workbench === true) await loadWorkbench(next.id, true);
+    else stopWorkbenchPoll();
     return;
   }
+  stopWorkbenchPoll();
   showClientRoute(false);
   if (location.hash === '#/clients' || location.hash === '') state.activeTab = 'clients';
   switchTab(state.activeTab);
 }
 
-async function openWorkbench(clientId, force = false) {
-  const frame = $('#client-frame');
-  if (!force && frame.dataset.clientId === clientId && frame.getAttribute('src')) return;
+function workbenchSession() {
+  return state.workbench?.state?.session;
+}
+
+function workbenchSteps() {
+  const session = workbenchSession();
+  if (!session) return [];
+  if (Array.isArray(session.v2?.flow?.steps)) return session.v2.flow.steps;
+  return (Array.isArray(session.timeline) ? session.timeline : [])
+    .map(row => row.action)
+    .filter(action => action && typeof action === 'object');
+}
+
+function stepSummary(step) {
+  const parts = [step.kind];
+  if (step.kind === 'type') parts.push(step.text ?? step.input ?? '');
+  else if (step.kind === 'key') parts.push(step.key ?? '');
+  else if (step.kind === 'click' || step.kind === 'hover') {
+    parts.push(step.target?.role ?? step.target?.kind ?? '');
+  } else if (step.kind === 'wait') parts.push(step.condition?.kind ?? '');
+  else if (step.kind === 'activate_app') parts.push(step.scope?.app ?? '');
+  else if (step.kind === 'manual_checkpoint') parts.push(step.reason ?? '');
+  else if (step.kind === 'gap') parts.push(step.code ?? '');
+  else if (step.kind === 'assert') parts.push(step.check?.kind ?? '');
+  const app = step.scope?.app;
+  if (app) parts.push(app);
+  return parts.filter(Boolean).join(' · ');
+}
+
+function workbenchEntries() {
+  const entries = new Map();
+  for (const entry of Array.isArray(state.workbenchReport?.entries) ? state.workbenchReport.entries : []) {
+    if (entry && typeof entry.id === 'string') entries.set(entry.id, entry);
+  }
+  // Live entries are newer than the last report the page kept.
+  for (const entry of Array.isArray(state.workbench?.run?.entries) ? state.workbench.run.entries : []) {
+    if (entry && typeof entry.id === 'string') entries.set(entry.id, entry);
+  }
+  return entries;
+}
+
+function renderWorkbench() {
+  if (!state.workbench) return;
+  const session = workbenchSession();
+  const run = state.workbench.run ?? {};
+  const steps = workbenchSteps();
+  if (state.workbenchSelected && !steps.some(step => step.id === state.workbenchSelected)) {
+    state.workbenchSelected = undefined;
+  }
+  const busy = state.workbenchBusy;
+  const validation = session?.v2?.validation;
+  $('#wb-state').className = `badge badge-soft badge-sm${run.running ? ' badge-success' : ''}`;
+  $('#wb-state').textContent = run.running ? '运行中'
+    : session ? (session.v2?.dirty ? '有未保存修改' : '就绪') : '无会话';
+  $('#wb-message').textContent = run.checkpoint
+    ? `等待人工确认 · ${run.checkpoint.stepId ?? ''}`
+    : validation && validation.ok === false
+      ? (validation.errors?.[0]?.message ?? '校验未通过')
+      : '';
+
+  const apps = session ? Object.keys(session.appPaths ?? {}) : [];
+  $('#wb-session').innerHTML = session ? `
+    <div class="wb-session-name">${escape(session.name || session.v2?.flow?.id || '未命名')}</div>
+    <div class="mono wb-path">${escape(session.flowPath || session.directory || '')}</div>
+    <div class="wb-facts">
+      <span>v${escape(session.version)}</span>
+      <span>${steps.length} 步</span>
+      <span>${session.durationMs === undefined ? '—' : `${(session.durationMs / 1000).toFixed(1)}s`}</span>
+    </div>
+    ${apps.length ? `<div class="hint">${escape(apps.join(' · '))}</div>` : ''}
+    <span class="badge badge-soft badge-sm">${session.v2?.dirty ? '未保存' : '已保存'}</span>`
+    : '<p class="hint">客户端工作台没有打开的工作流。从下面的本地工作流里选一条。</p>';
+
+  const items = Array.isArray(state.workbench.batch?.items) ? state.workbench.batch.items : [];
+  $('#wb-library').innerHTML = items.length ? items.map(item => `
+    <div class="wb-lib${item.path === session?.flowPath ? ' active' : ''}">
+      <div class="wb-lib-text">
+        <strong>${escape(item.name || item.flowName || item.file)}</strong>
+        <span class="mono">${escape(item.file || item.path)}</span>
+      </div>
+      <button class="btn btn-ghost btn-xs" type="button" data-wb-open="${escape(item.path)}">打开</button>
+    </div>`).join('') : '<p class="hint">客户端队列里没有 test-* 工作流；当前会话仍可直接查看和编辑。</p>';
+
+  const entries = workbenchEntries();
+  $('#wb-count').textContent = steps.length ? `${steps.length} 步` : '';
+  $('#wb-timeline').innerHTML = steps.length ? steps.map((step, index) => {
+    const entry = entries.get(step.id);
+    return `<button type="button" class="wb-row${state.workbenchSelected === step.id ? ' active' : ''}" data-wb-step="${escape(step.id)}">
+      <span class="wb-idx">${String(index + 1).padStart(2, '0')}</span>
+      <span class="wb-kind">${escape(step.kind)}</span>
+      <span class="wb-summary">${escape(stepSummary(step))}</span>
+      <span class="wb-status">${entry?.status ? statusHtml(entry.status) : ''}</span>
+      <span class="wb-time">${entry?.durationMs === undefined ? '' : `${entry.durationMs} ms`}</span>
+    </button>`;
+  }).join('') : '<p class="hint">没有步骤。</p>';
+
+  const step = steps.find(item => item.id === state.workbenchSelected);
+  $('#wb-step-kind').textContent = step ? step.kind : '';
+  const editor = $('#wb-step-editor');
+  const typing = editor.contains(document.activeElement) && editor.dataset.stepId === step?.id;
+  if (!typing) {
+    if (!step) {
+      editor.dataset.stepId = '';
+      editor.innerHTML = '<p class="hint">点一条步骤查看和修改。</p>';
+    } else {
+      renderStepEditor(step, steps.indexOf(step), steps.length);
+    }
+  }
+
+  $('#wb-undo').disabled = busy || !session?.v2?.canUndo;
+  $('#wb-redo').disabled = busy || !session?.v2?.canRedo;
+  $('#wb-save').disabled = busy || !session?.v2?.dirty;
+  $('#wb-dry').disabled = busy || !session;
+  $('#wb-run').disabled = busy || !session || run.running === true;
+  $('#wb-stop').disabled = busy || run.running !== true;
+}
+
+
+function stepFields(step) {
+  const fields = [];
+  const scope = step.scope;
+  if (scope && (scope.kind === 'window' || scope.kind === 'surface')) {
+    fields.push({ key: 'scope.app', label: '应用', value: scope.app ?? '' });
+    fields.push({ key: 'scope.windowKey', label: '窗口标识', value: scope.windowKey ?? '' });
+    fields.push({ key: 'scope.windowTitle', label: '窗口标题', value: scope.windowTitle ?? '' });
+  } else if (scope?.kind === 'app') {
+    fields.push({ key: 'scope.app', label: '应用', value: scope.app ?? '' });
+  } else if (scope?.kind === 'file') {
+    fields.push({ key: 'scope.path', label: '文件路径', value: scope.path ?? '' });
+  } else if (scope?.kind === 'process') {
+    fields.push({ key: 'scope.name', label: '进程名', value: scope.name ?? '' });
+    fields.push({ key: 'scope.path', label: '进程路径', value: scope.path ?? '' });
+  }
+  if (step.target?.kind === 'element') {
+    fields.push({ key: 'target.role', label: '控件角色', value: step.target.role ?? '' });
+    fields.push({ key: 'target.name', label: '控件名称', value: step.target.name ?? '' });
+    fields.push({ key: 'target.identifier', label: '控件标识', value: step.target.identifier ?? '' });
+  }
+  if (step.kind === 'type') {
+    if (step.input !== undefined) fields.push({ key: 'input', label: '输入参数名', value: step.input });
+    else fields.push({ key: 'text', label: '输入文本', value: step.text ?? '' });
+  }
+  if (step.kind === 'key') fields.push({ key: 'key', label: '按键', value: step.key ?? '' });
+  if (step.kind === 'click') {
+    fields.push({ key: 'count', label: '点击次数', value: String(step.count ?? 1), type: 'number' });
+    fields.push({ key: 'button', label: '鼠标键', value: step.button ?? 'left', options: [['left', '左键'], ['right', '右键']] });
+  }
+  if (step.kind === 'wait' && step.timeoutMs !== undefined) {
+    fields.push({ key: 'timeoutMs', label: '超时（毫秒）', value: String(step.timeoutMs), type: 'number' });
+  }
+  if (step.kind === 'scroll') {
+    if (step.direction !== undefined) {
+      fields.push({ key: 'direction', label: '方向', value: step.direction, options: [['up', '上'], ['down', '下'], ['left', '左'], ['right', '右']] });
+    }
+    if (step.amount !== undefined) fields.push({ key: 'amount', label: '幅度', value: String(step.amount), type: 'number' });
+  }
+  return fields;
+}
+
+function renderStepEditor(step, index, total) {
+  const editor = $('#wb-step-editor');
+  editor.dataset.stepId = step.id;
+  const fields = stepFields(step);
+  editor.innerHTML = `
+    <div class="wb-step-meta mono">${escape(step.id)}${step.scope?.app ? ` · ${escape(step.scope.app)}` : ''}</div>
+    ${fields.length ? `<div class="wb-form">${fields.map(field => `
+      <label class="field"><span>${escape(field.label)}</span>
+        ${field.options
+          ? `<select class="select select-sm" data-wb-field="${field.key}">${field.options.map(([value, label]) =>
+            `<option value="${escape(value)}"${value === field.value ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select>`
+          : `<input class="input input-sm" data-wb-field="${field.key}"${field.type === 'number' ? ' type="number"' : ''} value="${escape(field.value)}">`}
+      </label>`).join('')}</div>`
+      : '<p class="hint">这种步骤没有可在这里直接修改的字段；完整内容见下方 JSON，捕获缺口需要回到客户端重新拾取。</p>'}
+    <div class="button-group">
+      ${fields.length ? '<button class="btn btn-primary btn-sm" type="button" id="wb-step-apply">应用修改</button>' : ''}
+      <button class="btn btn-sm" type="button" id="wb-step-up"${index <= 0 ? ' disabled' : ''}>上移</button>
+      <button class="btn btn-sm" type="button" id="wb-step-down"${index >= total - 1 ? ' disabled' : ''}>下移</button>
+      <button class="btn btn-sm btn-soft btn-error" type="button" id="wb-step-del">删除</button>
+    </div>
+    <details class="advanced">
+      <summary>完整步骤 JSON</summary>
+      <pre class="wb-step-json">${escape(JSON.stringify(step, null, 2))}</pre>
+    </details>`;
+}
+
+function collectStepPatch(step) {
+  const patch = {};
+  const scope = () => {
+    if (!patch.scope) {
+      patch.scope = { kind: step.scope.kind };
+      if (step.scope.surface !== undefined) patch.scope.surface = step.scope.surface;
+    }
+    return patch.scope;
+  };
+  const target = () => {
+    if (!patch.target) patch.target = { kind: 'element' };
+    return patch.target;
+  };
+  for (const node of document.querySelectorAll('#wb-step-editor [data-wb-field]')) {
+    const key = node.dataset.wbField;
+    const value = node.value;
+    if (key.startsWith('scope.')) {
+      const field = key.slice('scope.'.length);
+      if (value === (step.scope?.[field] ?? '')) continue;
+      scope()[field] = value;
+    } else if (key.startsWith('target.')) {
+      const field = key.slice('target.'.length);
+      if (value === (step.target?.[field] ?? '')) continue;
+      target()[field] = value === '' && (field === 'name' || field === 'identifier') ? null : value;
+    } else if (key === 'count' || key === 'timeoutMs' || key === 'amount') {
+      const number = Number(value);
+      if (!Number.isFinite(number)) throw new Error(`${key} 必须是数字`);
+      if (number === step[key]) continue;
+      patch[key] = number;
+    } else if (value !== (step[key] ?? '')) {
+      patch[key] = value;
+    }
+  }
+  return patch;
+}
+
+function blurWorkbenchEditor() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+
+async function applyStepPatch() {
+  const step = workbenchSteps().find(item => item.id === state.workbenchSelected);
+  if (!step || !step.scope) { toast('这条步骤没有可编辑字段', true); return; }
+  let patch;
   try {
-    const { url } = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}/remote`, {
-      method: 'POST', body: {},
-    });
-    frame.dataset.clientId = clientId;
-    frame.src = url;
+    patch = collectStepPatch(step);
   } catch (error) {
     toast(error.message, true);
-    location.hash = `#/clients/${encodeURIComponent(clientId)}`;
+    return;
+  }
+  if (!Object.keys(patch).length) { toast('没有修改'); return; }
+  blurWorkbenchEditor();
+  await workbenchAction('edit', { op: { kind: 'update', id: step.id, patch } });
+}
+
+async function editStepOp(op) {
+  blurWorkbenchEditor();
+  await workbenchAction('edit', { op });
+}
+
+async function loadWorkbench(clientId, quiet = false) {
+  try {
+    const data = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}/workbench`);
+    if (!isWorkbenchRoute(clientId)) return;
+    if (state.workbenchClientId !== clientId) {
+      state.workbenchClientId = clientId;
+      state.workbenchSelected = undefined;
+      state.workbenchReport = undefined;
+    }
+    state.workbench = data;
+    renderWorkbench();
+    startWorkbenchPoll(clientId);
+  } catch (error) {
+    if (!isWorkbenchRoute(clientId)) return;
+    stopWorkbenchPoll();
+    if (!quiet) toast(error.message, true);
+    $('#wb-state').textContent = '不可用';
+    $('#wb-message').textContent = error.message;
   }
 }
+
+function startWorkbenchPoll(clientId) {
+  stopWorkbenchPoll();
+  state.workbenchPoll = setTimeout(async () => {
+    state.workbenchPoll = null;
+    if (!isWorkbenchRoute(clientId)) return;
+    try {
+      const data = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}/workbench`);
+      if (!isWorkbenchRoute(clientId)) return;
+      state.workbench = data;
+      renderWorkbench();
+    } catch {
+      // A transient tunnel error must not stop the view from recovering.
+    }
+    if (isWorkbenchRoute(clientId)) startWorkbenchPoll(clientId);
+  }, 1500);
+}
+
+async function workbenchAction(action, payload = {}) {
+  const client = state.selectedClient;
+  if (!client || state.workbenchBusy) return;
+  state.workbenchBusy = true;
+  $('#wb-message').textContent = action === 'run' ? '等待客户端执行…' : '处理中…';
+  try {
+    const result = await api(`/api/v1/admin/clients/${encodeURIComponent(client.id)}/workbench`, {
+      method: 'POST', body: { action, ...payload },
+    });
+    if (action === 'run') {
+      if (result.report) state.workbenchReport = result.report;
+      toast(`运行${labels[result.report?.status] ?? ''}`);
+    } else {
+      if (action === 'save') toast('已保存修订');
+      if (action === 'open') toast('已打开工作流');
+      await loadWorkbench(client.id, true);
+    }
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.workbenchBusy = false;
+    $('#wb-message').textContent = '';
+    renderWorkbench();
+  }
+}
+
+
 
 async function loadClientPage(clientId, quiet = false) {
   try {
@@ -721,6 +1035,42 @@ function bind() {
   $('#release-form').addEventListener('submit', uploadRelease);
 
   document.addEventListener('click', event => {
+    const wbOpen = event.target.closest('[data-wb-open]');
+    if (wbOpen) {
+      event.preventDefault();
+      void workbenchAction('open', { path: wbOpen.dataset.wbOpen });
+      return;
+    }
+    const wbStep = event.target.closest('[data-wb-step]');
+    if (wbStep) {
+      event.preventDefault();
+      state.workbenchSelected = wbStep.dataset.wbStep;
+      renderWorkbench();
+      return;
+    }
+    if (event.target.closest('#wb-step-apply')) {
+      event.preventDefault();
+      void applyStepPatch();
+      return;
+    }
+    if (event.target.closest('#wb-step-del')) {
+      event.preventDefault();
+      const step = workbenchSteps().find(item => item.id === state.workbenchSelected);
+      if (step && confirm(`删除步骤 ${step.id}？`)) void editStepOp({ kind: 'delete', id: step.id });
+      return;
+    }
+    if (event.target.closest('#wb-step-up') || event.target.closest('#wb-step-down')) {
+      event.preventDefault();
+      const steps = workbenchSteps();
+      const index = steps.findIndex(item => item.id === state.workbenchSelected);
+      if (index >= 0) {
+        const toIndex = index + (event.target.closest('#wb-step-up') ? -1 : 1);
+        if (toIndex >= 0 && toIndex < steps.length) {
+          void editStepOp({ kind: 'move', id: steps[index].id, toIndex });
+        }
+      }
+      return;
+    }
     const task = event.target.closest('[data-open-task]');
     if (task) { event.preventDefault(); void openTask(task.dataset.openTask); return; }
     const flowOpen = event.target.closest('[data-flow-open]');
@@ -791,13 +1141,24 @@ function bind() {
   $('#client-new-task').addEventListener('click', () => {
     openCreateDialog(undefined, state.selectedClient?.id);
   });
-  $('#client-frame-reload').addEventListener('click', () => {
-    if (state.selectedClient) void openWorkbench(state.selectedClient.id, true);
+  $('#wb-undo').addEventListener('click', () => void workbenchAction('undo'));
+  $('#wb-redo').addEventListener('click', () => void workbenchAction('redo'));
+  $('#wb-save').addEventListener('click', () => void workbenchAction('save'));
+  $('#wb-dry').addEventListener('click', () => void workbenchAction('run', { mode: 'dry-run' }));
+  $('#wb-run').addEventListener('click', () => {
+    const session = workbenchSession();
+    if (!session) return;
+    if (session.v2?.dirty) {
+      toast('有未保存的修改，先保存再实时回放', true);
+      return;
+    }
+    if (!confirm(`将在客户端实时回放「${session.name || session.v2?.flow?.id || ''}」。确认开始？`)) return;
+    void workbenchAction('run', {
+      mode: 'live', confirm: true,
+      ...(session.v2?.live ? { target: session.v2.live } : {}),
+    });
   });
-  $('#client-frame-open').addEventListener('click', () => {
-    const frame = $('#client-frame');
-    if (frame.getAttribute('src')) window.open(frame.src, '_blank', 'noopener');
-  });
+  $('#wb-stop').addEventListener('click', () => void workbenchAction('stop'));
   window.addEventListener('hashchange', () => { void route(); });
 }
 

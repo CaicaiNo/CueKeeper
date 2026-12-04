@@ -413,5 +413,5 @@ test('the workbench serves the recording controls without inline alerts', async 
   assert.match(script, /api\/record\/status/);
   assert.match(script, /record-timer/);
   assert.doesNotMatch(script, /\balert\(/);
-  assert.match(await (await fetch(url)).text(), /<script type="module" src="\.\/record\.js"><\/script>/);
+  assert.match(await (await fetch(url)).text(), /<script type="module" src="\/record\.js"><\/script>/);
 });

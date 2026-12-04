@@ -599,7 +599,6 @@ export const paths = {
   adminClients: '/api/v1/admin/clients',
   adminClient: (id: string) => `/api/v1/admin/clients/${id}`,
   adminClientFlows: (id: string) => `/api/v1/admin/clients/${id}/flows`,
-  adminClientRemote: (id: string) => `/api/v1/admin/clients/${id}/remote`,
   adminFlows: '/api/v1/admin/flows',
   adminFlow: (sha256: string) => `/api/v1/admin/flows/${sha256}`,
   adminTasks: '/api/v1/admin/tasks',

@@ -455,49 +455,6 @@ test('enforces admin/agent auth and hides token digests', async t => {
   assert.equal(badFlow.status, 409);
 });
 
-test('mirrors one client workbench through the agent tunnel', async t => {
-  const { server } = await serverFor(t);
-  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
-  t.after(() => agent.close());
-
-  const opened = await call(server, '/api/v1/admin/clients/agent-1/remote', {
-    token: 'admin-token', method: 'POST', body: {},
-  });
-  assert.equal(opened.status, 200);
-  const first = await fetch(new URL(opened.body.url, server.url), { redirect: 'manual' });
-  assert.equal(first.status, 302);
-  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0];
-  assert.match(cookie, /^ck_remote=/);
-
-  const pending = fetch(`${server.url}/admin/remote/agent-1/style.css`, { headers: { cookie } });
-  const frame = await agent.next('http.request');
-  assert.equal(frame.data.request.method, 'GET');
-  assert.equal(frame.data.request.path, '/style.css');
-  const reply = await call(server, '/api/v1/agent/proxy', {
-    token: 'agent-token', method: 'POST',
-    body: {
-      requestId: frame.data.request.requestId,
-      status: 200,
-      headers: { 'content-type': 'text/css; charset=utf-8' },
-      bodyBase64: Buffer.from('body{}').toString('base64'),
-    },
-  });
-  assert.equal(reply.status, 200);
-  const mirrored = await pending;
-  assert.equal(mirrored.status, 200);
-  assert.equal(mirrored.headers.get('content-type'), 'text/css; charset=utf-8');
-  assert.equal(await mirrored.text(), 'body{}');
-  assert.match(mirrored.headers.get('content-security-policy') ?? '', /frame-ancestors 'self'/);
-
-  const denied = await fetch(`${server.url}/admin/remote/agent-1/style.css`, { redirect: 'manual' });
-  assert.equal(denied.status, 401);
-  const otherAgent = await call(server, '/api/v1/agent/proxy', {
-    token: 'agent-token', method: 'POST',
-    body: { requestId: 'pxy_unknown', status: 200, headers: {}, bodyBase64: '' },
-  });
-  assert.equal(otherAgent.status, 404);
-});
-
 test('sets a client alias and keeps the enrollment name', async t => {
   const { server } = await serverFor(t);
   const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
@@ -541,46 +498,91 @@ test('a workflow download keeps its non-ASCII display name', async t => {
   assert.match(fallback, /\.flow\.json$/);
 });
 
-test('legacy workbench assets and API calls are rewritten into the mirror prefix', async t => {
+async function answerWorkbench(server, frame, value, status = 200) {
+  await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: {
+      requestId: frame.data.request.requestId,
+      status,
+      headers: { 'content-type': 'application/json' },
+      bodyBase64: Buffer.from(JSON.stringify(value)).toString('base64'),
+    },
+  });
+}
+
+test('reads the client workbench through curated APIs', async t => {
   const { server } = await serverFor(t);
   const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
   t.after(() => agent.close());
-  const opened = await call(server, '/api/v1/admin/clients/agent-1/remote', {
-    token: 'admin-token', method: 'POST', body: {},
-  });
-  const first = await fetch(new URL(opened.body.url, server.url), { redirect: 'manual' });
-  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0];
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', { token: 'admin-token' });
+  const replies = {
+    '/api/state': { session: { id: 'ses_1', version: 2, name: '跨 App', v2: { flow: { steps: [] } } }, allowLive: true },
+    '/api/batch/state': { items: [{ path: '/tmp/a.flow.json', file: 'a.flow.json', name: 'A' }] },
+    '/api/run/status': { running: false, entries: [] },
+  };
+  for (let index = 0; index < 3; index += 1) {
+    const frame = await agent.next('http.request');
+    const path = frame.data.request.path;
+    assert.ok(path in replies, path);
+    assert.equal(frame.data.request.method, 'POST');
+    await answerWorkbench(server, frame, replies[path]);
+  }
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.state.session.id, 'ses_1');
+  assert.equal(result.body.batch.items[0].path, '/tmp/a.flow.json');
+  assert.equal(result.body.run.running, false);
 
-  const page = fetch(`${server.url}/admin/remote/agent-1/`, { headers: { cookie } });
-  const pageFrame = await agent.next('http.request');
-  assert.equal(pageFrame.data.request.path, '/');
-  await call(server, '/api/v1/agent/proxy', {
-    token: 'agent-token', method: 'POST',
-    body: {
-      requestId: pageFrame.data.request.requestId,
-      status: 200,
-      headers: { 'content-type': 'text/html; charset=utf-8' },
-      bodyBase64: Buffer.from(
-        '<html><head><script type="module" src="/app.js"></script>' +
-        '<link rel="stylesheet" href="/style.css"></head></html>',
-      ).toString('base64'),
-    },
+  const enrolled = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST',
+    body: { name: 'Offline client', hostname: 'off.local', os: 'macos', arch: 'arm64', version: '0.1.0', capabilities: ['replay'] },
   });
-  const html = await (await page).text();
-  assert.match(html, /src="\.\/app\.js"/);
-  assert.match(html, /href="\.\/style\.css"/);
-  assert.match(html, /var base="\/admin\/remote\/agent-1"/);
+  const offline = await call(server, `/api/v1/admin/clients/${enrolled.body.clientId}/workbench`, { token: 'admin-token' });
+  assert.equal(offline.status, 409);
+});
 
-  const css = fetch(`${server.url}/admin/remote/agent-1/style.css`, { headers: { cookie } });
-  const cssFrame = await agent.next('http.request');
-  await call(server, '/api/v1/agent/proxy', {
-    token: 'agent-token', method: 'POST',
-    body: {
-      requestId: cssFrame.data.request.requestId,
-      status: 200,
-      headers: { 'content-type': 'text/css; charset=utf-8' },
-      bodyBase64: Buffer.from("body{background:url('/icon.png')}").toString('base64'),
-    },
+test('dispatches only known workbench actions', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const unknown = await call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST', body: { action: 'sudo' },
   });
-  assert.equal(await (await css).text(), "body{background:url('./icon.png')}");
+  assert.equal(unknown.status, 400);
+
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST', body: { action: 'run', mode: 'dry-run' },
+  });
+  const stateFrame = await agent.next('http.request');
+  assert.equal(stateFrame.data.request.path, '/api/state');
+  await answerWorkbench(server, stateFrame, { session: { id: 'ses_1' } });
+  const runFrame = await agent.next('http.request');
+  assert.equal(runFrame.data.request.path, '/api/run');
+  const body = JSON.parse(Buffer.from(runFrame.data.request.bodyBase64, 'base64').toString());
+  assert.deepEqual(body, { session: 'ses_1', mode: 'dry-run' });
+  await answerWorkbench(server, runFrame, { status: 'passed', entries: [] });
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.report.status, 'passed');
+});
+
+test('applies one edit operation to the client workbench', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST',
+    body: { action: 'edit', op: { kind: 'delete', id: 's1' } },
+  });
+  const stateFrame = await agent.next('http.request');
+  assert.equal(stateFrame.data.request.path, '/api/state');
+  await answerWorkbench(server, stateFrame, { session: { id: 'ses_1' } });
+  const editFrame = await agent.next('http.request');
+  assert.equal(editFrame.data.request.path, '/api/v2/edit');
+  const body = JSON.parse(Buffer.from(editFrame.data.request.bodyBase64, 'base64').toString());
+  assert.deepEqual(body, { session: 'ses_1', op: { kind: 'delete', id: 's1' } });
+  await answerWorkbench(server, editFrame, { ok: true });
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result.ok, true);
 });

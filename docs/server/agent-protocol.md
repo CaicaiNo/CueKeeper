@@ -47,28 +47,32 @@ cuekeeper agent update
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传失败只记日志，不重跑任务。纯 `shell` 任务的步骤结果仍通过事件回传。
-- 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、镜像页标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
+- 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、工作台标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
 
-## 远程工作台镜像
+## 服务端工作台视图
 
-管理台客户端详情页的「工作台」标签打开的是客户端本机的真实工作台页面，用于查看当前录制/回放进度并编辑、保存、运行流程。
+管理台客户端详情的「工作台」标签不是 iframe 镜像，而是服务端自己的界面，布局参考客户端的三栏（会话 / 步骤 / 步骤详情）。它只通过一组固定的 workbench API 读取和修改客户端当前流程：
 
-```text
-浏览器 /admin/remote/<clientId>/
-  -> 服务端 RemoteService
-  -> SSE http.request 帧
-  -> agent fetch http://127.0.0.1:<workbench-port>/<path>
-  -> POST /api/v1/agent/proxy 回传状态、头和 base64 响应体
-```
+- `GET /api/v1/admin/clients/{id}/workbench`：汇总 `/api/state`、`/api/batch/state`、`/api/run/status`。
+- `POST /api/v1/admin/clients/{id}/workbench`：
 
-- `POST /api/v1/admin/clients/{id}/remote` 需要 admin token，且客户端必须在线；返回带一次性 key 的入口 URL。
-- 首次导航用 key 换一个 `HttpOnly`、`Path=/admin/remote/<id>/` 的会话 cookie，有效期 15 分钟并在每次请求时续期；子资源靠 cookie 鉴权。
-- 请求体上限 8 MiB；普通请求 60 秒超时，`/api/run` 允许 15 分钟。管理台只做隧道，不复制客户端的业务逻辑。
-- **客户端本地配置不开放给服务端**：`/api/import`、`/api/agent/*`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp` 会被 agent 直接拒绝（403）；`/api/batch/open` 仍允许，因为它是从客户端队列里选中一条工作流来编辑。页面在镜像模式下还会隐藏导入目录、连接服务器、使用引导入口，并标注「本地配置只读」。
-- 兼容旧客户端：如果客户端工作台还是旧构建（资源用 `/app.js` 这类根路径），服务端在转发 HTML/CSS 时会改写成镜像前缀并注入一个 fetch 包装，旧页面也能正常加载和调用 API；新构建自带 `remote.js`，不会重复注入。
-- 一致性：镜像页里任何成功的非 GET 操作（保存、编辑、录制、批量修改）都会让 agent 在 600 ms 后自动 `sync` 一次，把新增/修改的工作流按 SHA-256 上报，避免服务端库存与客户端本地文件长期不一致。
-- 服务端下发/修改的任务仍走原有 `task.assigned` / `task.updated` SSE；断线重连后用 sync 快照恢复，不需要镜像通道。
-- Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有镜像，`http.request` 会返回 503。
+| action | 载荷 | 作用 |
+| --- | --- | --- |
+| `open` | `{ path }` | 从客户端本地队列打开一条工作流 |
+| `edit` | `{ op }` | 一个 `EditOp`：`update`/`delete`/`move`/`insert`/`assert`，写回客户端草稿 |
+| `save` | `{}` | 在客户端生成修订文件 |
+| `undo` / `redo` | `{}` | 撤销/重做编辑 |
+| `run` | `{ mode: "live"\|"dry-run", confirm, target?, inputs? }` | 运行当前流程；实时回放需要 `confirm: true` |
+| `stop` | `{}` | 停止当前运行 |
+| `status` | `{}` | 刷新运行状态 |
+
+- 传输仍是 agent 隧道的 `http.request` 帧和 `POST /api/v1/agent/proxy` 回传，但服务端只允许上表涉及的路径；客户端本地配置（权限、导入目录、sudo 密码、Agent 连接）没有对应接口。
+- 页面可直接编辑常用字段：应用/窗口、控件角色/名称/标识、输入文本或参数名、按键、点击次数/鼠标键、等待超时、滚动方向/幅度，并支持删除与上移/下移。拾取控件、插入步骤、解决捕获缺口等仍需在客户端工作台完成。
+- 左侧本地工作流来自客户端的批次队列（`test-*` / `flow.edited-*`）；原始 `recording-*.flow.json` 不在队列里，但当前已打开的录制会照常显示在中间时间线。
+- agent 端仍会拒绝 `/api/import`、`/api/agent/*`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp`，作为第二道防线。
+- 服务端 UI 每 1.5 秒轮询一次工作台状态；实时回放前必须确认，存在未保存修改时要先保存。
+- 一致性：工作台里的成功修改会让 agent 在 600 ms 后自动 sync 工作流；服务端任务仍走 `task.updated` / sync 快照。
+- Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有工作台，相关接口返回 503。
 
 ## 接入流程
 
