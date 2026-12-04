@@ -168,7 +168,10 @@ writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify({
 const reportPath = args[args.indexOf('--report') + 1];
 writeFileSync(reportPath, JSON.stringify({
   flowId: 'shell-flow', flowSha256: '${'d'.repeat(64)}', status: 'passed', mode: 'replay',
-  entries: [{ id: 'shell-1', kind: 'shell', status: 'passed' }],
+  entries: [{
+    id: 'shell-1', kind: 'shell', status: 'passed',
+    shell: { stdout: { text: 'v2-shell-ok' }, stderr: { text: 'v2-shell-err' } },
+  }],
 }));
 console.log(JSON.stringify({ kind: 'step', entry: { id: 'shell-1', kind: 'shell', status: 'passed' } }));
 `, { mode: 0o700 });
@@ -183,11 +186,16 @@ console.log(JSON.stringify({ kind: 'step', entry: { id: 'shell-1', kind: 'shell'
   assert.equal(observed.flow.steps[0].kind, 'shell');
   assert.deepEqual(observed.flow.steps[0].argv, ['/bin/echo', 'ok']);
   assert.ok(observed.args.includes('--report'));
+  assert.ok(observed.args.includes('--allow-shell'));
+  assert.ok(observed.args.includes('--capture-shell-output'));
   assert.equal(observed.args.includes('--foreground'), false);
   assert.equal(steps.length, 1);
   assert.equal(counts.passed, 1);
   assert.ok(events.some(event => event.type === 'flow.step' && event.entry.id === 'shell-1'));
   assert.equal(runner.report().flowSha256, 'd'.repeat(64));
+  const log = runner.logText() ?? '';
+  assert.match(log, /v2-shell-ok/);
+  assert.match(log, /v2-shell-err/);
 });
 
 test('a failed flow keeps the report the CLI emitted with ok:false', async t => {

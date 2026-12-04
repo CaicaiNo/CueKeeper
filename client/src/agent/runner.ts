@@ -306,6 +306,10 @@ export class TaskRunner {
       const flow = JSON.parse(raw) as { version?: unknown };
       const reportPath = join(directory, 'report.json');
       const args = ['run', flowPath, '--json', '--progress', '--report', reportPath];
+      // A flow can contain shell steps; the CLI's own gate mirrors the
+      // agent's --allow-shell setting. Capture the output so the retained
+      // task log contains the command's stdout/stderr.
+      if (this.options.allowShell) args.push('--allow-shell', '--capture-shell-output');
       if (step.dryRun === true) args.push('--dry-run');
       else {
         args.push('--headed');
@@ -391,8 +395,13 @@ export class TaskRunner {
         const diagnostic = stderr.trim();
         this.appendTaskLog(`flow ${stepId}`, stderr);
         for (const entry of (finalReport?.entries ?? []) as Array<Record<string, unknown>>) {
-          const output = [entry.stdout, entry.stderr]
-            .filter((value): value is string => typeof value === 'string' && value.length > 0)
+          const shell = entry.shell as
+            { stdout?: { text?: unknown }; stderr?: { text?: unknown } } | undefined;
+          const output = [
+            entry.stdout, entry.stderr,
+            typeof shell?.stdout?.text === 'string' ? `stdout:\n${shell.stdout.text}` : '',
+            typeof shell?.stderr?.text === 'string' ? `stderr:\n${shell.stderr.text}` : '',
+          ].filter((value): value is string => typeof value === 'string' && value.length > 0)
             .join('\n');
           if (output) this.appendTaskLog(`flow ${stepId} · ${String(entry.id ?? '')}`, output);
         }
