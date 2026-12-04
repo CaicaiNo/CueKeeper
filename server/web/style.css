@@ -289,6 +289,9 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .state-badge.failed::before, .state-badge.blocked::before, .state-badge.cancelled::before,
 .state-badge.interrupted::before, .state-badge.offline::before { background: var(--color-error); }
 .state-badge.queued { color: var(--color-secondary); }
+.state-badge.partial { color: var(--color-warning); }
+.state-badge.partial::before { background: var(--color-warning); }
+.state-badge.skipped { color: var(--muted); }
 .state-badge.queued::before { background: var(--color-secondary); }
 .state-badge.disabled { color: var(--muted); }
 
