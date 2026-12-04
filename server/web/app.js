@@ -1,0 +1,711 @@
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+
+const state = {
+  token: sessionStorage.getItem('cuekeeper-admin-token') || '',
+  clients: [],
+  tasks: [],
+  flows: [],
+  releases: [],
+  overview: null,
+  selectedTask: null,
+  selectedClient: null,
+  events: [],
+  stream: null,
+  reconnectTimer: null,
+  refreshTimer: null,
+  draftSteps: [],
+  activeTab: 'clients',
+};
+
+const labels = {
+  online: '在线', offline: '离线', busy: '忙碌', disabled: '已禁用',
+  queued: '排队中', assigned: '已分配', running: '运行中', paused: '已暂停',
+  passed: '通过', failed: '失败', blocked: '阻塞', cancelled: '已取消', interrupted: '已中断',
+  pending: '待执行', skipped: '跳过', draft: '草稿', ready: '可下载',
+  'task.started': '任务开始', 'task.progress': '进度', 'step.started': '步骤开始',
+  'step.output': '输出', 'flow.step': '流程步骤', 'step.finished': '步骤完成',
+  'task.finished': '任务结束', 'task.created': '任务创建', 'task.assigned': '任务下发',
+  'task.updated': '任务更新', 'task.paused': '任务暂停', 'task.resumed': '任务继续',
+  'task.cancelled': '任务取消',
+};
+
+function text(value) { return value === undefined || value === null ? '–' : String(value); }
+function escape(value) {
+  return text(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+function shortSha(sha) { return sha ? `${sha.slice(0, 10)}…` : '–'; }
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes)) return '–';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GiB`;
+}
+function formatTime(iso) {
+  if (!iso) return '–';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('zh-CN', { hour12: false });
+}
+function statusClass(value) { return labels[value] ? value : 'offline'; }
+function statusHtml(value) {
+  return `<span class="status ${statusClass(value)}">${escape(labels[value] ?? value)}</span>`;
+}
+function toast(message, bad = false) {
+  const element = $('#toast');
+  element.textContent = message;
+  element.className = `toast${bad ? ' bad' : ''}`;
+  element.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { element.hidden = true; }, 3500);
+}
+
+async function api(path, options = {}) {
+  if (!state.token) { openToken(); throw new Error('missing token'); }
+  const headers = { Authorization: `Bearer ${state.token}`, ...(options.headers || {}) };
+  if (options.body !== undefined && !(options.body instanceof Uint8Array)) {
+    headers['Content-Type'] = 'application/json';
+    options = { ...options, body: JSON.stringify(options.body) };
+  }
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401) { openToken(); throw new Error('unauthorized'); }
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value?.error?.message || `HTTP ${response.status}`);
+  return value;
+}
+
+function openToken() {
+  const dialog = $('#token-dialog');
+  $('#token-input').value = state.token;
+  if (!dialog.open) dialog.showModal();
+}
+
+function setStreamStatus(online) {
+  const element = $('#stream-status');
+  element.className = `pill ${online ? 'online' : 'offline'}`;
+  element.textContent = online ? '实时已连接' : '未连接';
+}
+
+async function loadOverview() {
+  const data = await api('/api/v1/admin/overview');
+  state.overview = data;
+  $('#stat-clients').textContent = data.clients.total;
+  $('#stat-clients-detail').textContent = `${data.clients.online} 在线 · ${data.clients.offline} 离线`;
+  $('#stat-online').textContent = data.clients.online;
+  $('#stat-running').textContent = data.tasks.running;
+  $('#stat-queued').textContent = `${data.tasks.queued} 个排队`;
+  $('#stat-failed').textContent = data.tasks.failed;
+  $('#stat-flows').textContent = data.flows;
+  $('#stat-releases').textContent = data.releases;
+}
+
+async function loadClients() {
+  const data = await api('/api/v1/admin/clients');
+  state.clients = data.clients;
+  renderClients();
+  renderClientChoices();
+}
+
+function renderClients() {
+  const body = $('#clients-body');
+  if (!state.clients.length) { body.innerHTML = '<tr><td colspan="8" class="empty">还没有客户端连接</td></tr>'; return; }
+  body.innerHTML = state.clients.map(client => `
+    <tr data-client="${escape(client.id)}">
+      <td>${statusHtml(client.status)}</td>
+      <td>${escape(client.name)}<div class="mono">${escape(client.id)}</div></td>
+      <td>${escape(client.version)}</td>
+      <td>${escape(client.os)} / ${escape(client.arch)}</td>
+      <td>${client.activeTaskId ? `<a href="#" data-open-task="${escape(client.activeTaskId)}">${escape(client.activeTaskId)}</a>` : '–'}</td>
+      <td>${client.queuedTaskCount}</td>
+      <td>${formatTime(client.lastSeenAt)}</td>
+      <td><button class="ghost" data-open-client="${escape(client.id)}" type="button">详情</button></td>
+    </tr>`).join('');
+}
+
+async function loadTasks() {
+  const data = await api('/api/v1/admin/tasks?limit=200');
+  state.tasks = data.tasks;
+  renderTasks();
+}
+
+function currentStepName(task) {
+  if (task.currentStepIndex === undefined || !task.steps[task.currentStepIndex]) return '–';
+  const step = task.steps[task.currentStepIndex];
+  return `${task.currentStepIndex + 1}. ${step.name || step.id}`;
+}
+
+function progressHtml(task) {
+  const done = task.counts.passed + task.counts.failed + task.counts.blocked + task.counts.skipped;
+  const percent = task.counts.total ? Math.round(done / task.counts.total * 100) : 0;
+  return `<div class="progress"><span class="progress-bar"><i style="width:${percent}%"></i></span><span>${done}/${task.counts.total}</span></div>`;
+}
+
+function renderTasks() {
+  const body = $('#tasks-body');
+  if (!state.tasks.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有任务</td></tr>'; return; }
+  body.innerHTML = state.tasks.map(task => `
+    <tr data-task="${escape(task.id)}">
+      <td>${statusHtml(task.state)}</td>
+      <td>${escape(task.name)}<div class="mono">${escape(task.id)}</div></td>
+      <td>${escape(state.clients.find(client => client.id === task.clientId)?.name || task.clientId)}</td>
+      <td>${progressHtml(task)}</td>
+      <td>${escape(currentStepName(task))}</td>
+      <td>${formatTime(task.createdAt)}</td>
+      <td><button class="ghost" data-open-task="${escape(task.id)}" type="button">详情</button></td>
+    </tr>`).join('');
+}
+
+async function loadFlows() {
+  const data = await api('/api/v1/admin/flows');
+  state.flows = data.flows;
+  renderFlows();
+}
+
+function renderFlows() {
+  const body = $('#flows-body');
+  if (!state.flows.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有从客户端同步工作流</td></tr>'; return; }
+  body.innerHTML = state.flows.map(flow => `
+    <tr>
+      <td>${escape(flow.name)}<div class="mono">${escape(flow.id)}</div></td>
+      <td class="mono">${shortSha(flow.sha256)}</td>
+      <td>v${text(flow.version)}</td>
+      <td>${formatBytes(flow.bytes)}</td>
+      <td>${escape(flow.sourceClientId || '–')}</td>
+      <td>${formatTime(flow.updatedAt)}</td>
+      <td>
+        <button class="ghost" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>
+        <button class="ghost" data-flow-dispatch="${escape(flow.sha256)}" type="button">下发</button>
+      </td>
+    </tr>`).join('');
+}
+
+async function loadReleases() {
+  const data = await api('/api/v1/admin/releases');
+  state.releases = data.releases;
+  renderReleases();
+}
+
+function renderReleases() {
+  const body = $('#releases-body');
+  if (!state.releases.length) { body.innerHTML = '<tr><td colspan="7" class="empty">还没有发布包</td></tr>'; return; }
+  body.innerHTML = state.releases.map(release => `
+    <tr>
+      <td>${escape(release.version)}<div class="mono">${escape(release.id)}</div></td>
+      <td>${escape(release.platform)} / ${escape(release.arch)}</td>
+      <td>${escape(release.channel)}</td>
+      <td>${formatBytes(release.bytes)}</td>
+      <td>${statusHtml(release.state)}</td>
+      <td>${formatTime(release.publishedAt || release.createdAt)}</td>
+      <td>${release.state === 'ready' ? `<a class="mono" href="/api/v1/admin/releases/${encodeURIComponent(release.id)}/artifact" data-download="${escape(release.id)}">下载</a>` : '–'}</td>
+    </tr>`).join('');
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadOverview(), loadClients(), loadTasks(), loadFlows(), loadReleases()]);
+  } catch (error) {
+    if (!/missing token|unauthorized/.test(error.message)) toast(error.message, true);
+  }
+}
+
+function scheduleRefresh() {
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(() => { void refreshAll(); }, 350);
+}
+
+async function downloadWithAuth(path, fallbackName = 'download') {
+  if (!state.token) { openToken(); throw new Error('missing token'); }
+  const response = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = match?.[1] || fallbackName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function openTask(taskId) {
+  try {
+    const [detail, events] = await Promise.all([
+      api(`/api/v1/admin/tasks/${encodeURIComponent(taskId)}`),
+      api(`/api/v1/admin/tasks/${encodeURIComponent(taskId)}/events?limit=300`),
+    ]);
+    state.selectedTask = detail.task;
+    state.selectedClient = detail.client;
+    state.events = events.events;
+    renderTaskDetail();
+    const dialog = $('#task-dialog');
+    if (!dialog.open) dialog.showModal();
+  } catch (error) { toast(error.message, true); }
+}
+
+function renderTaskDetail() {
+  const task = state.selectedTask;
+  if (!task) return;
+  $('#task-dialog-title').textContent = task.name;
+  const done = task.counts.passed + task.counts.failed + task.counts.blocked + task.counts.skipped;
+  const percent = task.counts.total ? Math.round(done / task.counts.total * 100) : 0;
+  const steps = task.stepStates.map((step, index) => {
+    const spec = task.steps[index] || {};
+    const flowSteps = (step.flowSteps || []).map(entry => `
+      <div class="mono">${escape(entry.id)} · ${escape(entry.kind)} · ${escape(labels[entry.status] || entry.status)}${entry.code ? ` · ${escape(entry.code)}` : ''}${entry.message ? ` — ${escape(entry.message)}` : ''}</div>`).join('');
+    const output = [step.stdout, step.stderr].filter(Boolean).join('\n');
+    return `
+      <div class="step-line">
+        <span class="index">${index + 1}</span>
+        <span class="kind">${escape(step.kind)}</span>
+        <div>
+          <strong>${escape(spec.name || step.stepId)}</strong>
+          ${spec.kind === 'shell' ? `<div class="mono">${escape(spec.command || (spec.argv || []).join(' '))}</div>` : ''}
+          ${spec.kind === 'flow' ? `<div class="mono">flow ${escape(spec.flowId)} · ${shortSha(spec.flowSha256)}</div>` : ''}
+          ${step.code || step.message ? `<div class="message">${escape(step.code || '')}${step.message ? ` — ${escape(step.message)}` : ''}</div>` : ''}
+          ${flowSteps ? `<div class="message">${flowSteps}</div>` : ''}
+          ${output ? `<pre>${escape(output.slice(0, 4000))}</pre>` : ''}
+        </div>
+        <div>${statusHtml(step.state)}</div>
+      </div>`;
+  }).join('');
+  const events = state.events.slice(-120).reverse().map(record => `
+    <div class="event">
+      <span>${formatTime(record.at)}</span>
+      <span class="type">${escape(labels[record.type] || record.type)}</span>
+      <span>${escape(record.data?.stepId || record.data?.message || record.data?.entry?.id || '')}</span>
+    </div>`).join('');
+  $('#task-detail').innerHTML = `
+    <div class="detail-grid">
+      <div class="box"><span>状态</span><strong>${statusHtml(task.state)}</strong></div>
+      <div class="box"><span>客户端</span><strong>${escape(state.selectedClient?.name || task.clientId)}</strong></div>
+      <div class="box"><span>进度</span><strong>${done}/${task.counts.total} · ${percent}%</strong></div>
+      <div class="box"><span>修订</span><strong>r${task.revision}</strong></div>
+      <div class="box"><span>开始</span><strong>${formatTime(task.startedAt)}</strong></div>
+      <div class="box"><span>结束</span><strong>${formatTime(task.finishedAt)}</strong></div>
+    </div>
+    ${task.error ? `<p class="error">${escape(task.error.code)} — ${escape(task.error.message)}</p>` : ''}
+    <h3>步骤</h3>
+    <div class="steps">${steps || '<p class="hint">没有步骤</p>'}</div>
+    <h3>实时事件</h3>
+    <div class="events">${events || '<p class="hint">还没有事件</p>'}</div>`;
+  const terminal = ['passed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(task.state);
+  $('#task-append-wait').disabled = terminal;
+  $('#task-append-shell').disabled = terminal;
+  $('#task-pause').disabled = terminal || task.state === 'paused';
+  $('#task-resume').disabled = terminal || task.state !== 'paused';
+  $('#task-cancel').disabled = terminal;
+}
+
+async function openClient(clientId) {
+  try {
+    const data = await api(`/api/v1/admin/clients/${encodeURIComponent(clientId)}`);
+    state.selectedClient = data.client;
+    $('#client-dialog-title').textContent = data.client.name;
+    $('#client-disable').textContent = data.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
+    const tasks = data.tasks.map(task => `
+      <div class="step-line">
+        <span class="index">${statusHtml(task.state)}</span>
+        <span class="kind">${escape(task.name)}</span>
+        <div class="mono">${escape(task.id)} · ${task.counts.passed}/${task.counts.total}</div>
+        <button class="ghost" data-open-task="${escape(task.id)}" type="button">详情</button>
+      </div>`).join('');
+    const flows = data.flows.map(flow => `
+      <div class="step-line">
+        <span class="index">${flow.server ? '✓' : '…'}</span>
+        <span class="kind">${escape(flow.name)}</span>
+        <div class="mono">${shortSha(flow.sha256)} · ${formatBytes(flow.bytes)}</div>
+        ${flow.server ? `<button class="ghost" data-flow-open="${escape(flow.sha256)}" type="button">查看</button>` : '<span class="hint">未同步</span>'}
+      </div>`).join('');
+    $('#client-detail').innerHTML = `
+      <div class="detail-grid">
+        <div class="box"><span>状态</span><strong>${statusHtml(data.client.status)}</strong></div>
+        <div class="box"><span>平台</span><strong>${escape(data.client.os)} / ${escape(data.client.arch)}</strong></div>
+        <div class="box"><span>版本</span><strong>${escape(data.client.version)}</strong></div>
+        <div class="box"><span>主机</span><strong>${escape(data.client.hostname)}</strong></div>
+        <div class="box"><span>最后在线</span><strong>${formatTime(data.client.lastSeenAt)}</strong></div>
+        <div class="box"><span>工作流</span><strong>${data.flows.length}</strong></div>
+      </div>
+      <h3>任务</h3>
+      <div class="steps">${tasks || '<p class="hint">没有任务</p>'}</div>
+      <h3>本地工作流</h3>
+      <div class="steps">${flows || '<p class="hint">客户端还没有上报工作流</p>'}</div>`;
+    const dialog = $('#client-dialog');
+    if (!dialog.open) dialog.showModal();
+  } catch (error) { toast(error.message, true); }
+}
+
+function openCreateDialog(prefillFlow, prefillClient) {
+  state.draftSteps = [];
+  $('#create-form').reset();
+  $('#create-error').textContent = '';
+  const choices = state.clients.map(client => `
+    <label class="choice"><input type="checkbox" name="client" value="${escape(client.id)}" ${client.id === prefillClient ? 'checked' : ''}> ${escape(client.name)}</label>`).join('');
+  $('#client-choices').innerHTML = choices || '<p class="hint">还没有客户端</p>';
+  if (prefillFlow) {
+    const flow = state.flows.find(item => item.sha256 === prefillFlow);
+    if (flow) {
+      state.draftSteps.push({
+        id: 's1', kind: 'flow', name: flow.name, flowId: flow.id, flowSha256: flow.sha256,
+      });
+    }
+  }
+  renderDraftSteps();
+  const dialog = $('#create-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+function renderDraftSteps() {
+  const list = $('#step-list');
+  if (!state.draftSteps.length) { list.innerHTML = '<p class="hint">还没有步骤，从下面添加。</p>'; return; }
+  list.innerHTML = state.draftSteps.map((step, index) => {
+    if (step.kind === 'flow') {
+      const options = state.flows.map(flow => `<option value="${escape(flow.sha256)}" ${flow.sha256 === step.flowSha256 ? 'selected' : ''}>${escape(flow.name)} (${escape(flow.id)})</option>`).join('');
+      return `<div class="step-row" data-step="${index}">
+        <span class="kind">${index + 1} · flow</span>
+        <select data-step-field="flowSha256">${options}</select>
+        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
+      </div>`;
+    }
+    if (step.kind === 'shell') {
+      return `<div class="step-row" data-step="${index}">
+        <span class="kind">${index + 1} · shell</span>
+        <div>
+          <input data-step-field="name" value="${escape(step.name || '')}" placeholder="步骤名称">
+          <textarea data-step-field="command" rows="2" placeholder="/bin/sh -c 或填写完整命令">${escape(step.command || '')}</textarea>
+          <input data-step-field="timeoutMs" type="number" min="1" max="120000" value="${step.timeoutMs || 30000}" placeholder="超时 ms">
+        </div>
+        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
+      </div>`;
+    }
+    if (step.kind === 'wait') {
+      return `<div class="step-row" data-step="${index}">
+        <span class="kind">${index + 1} · wait</span>
+        <input data-step-field="durationMs" type="number" min="1" max="300000" value="${step.durationMs || 5000}">
+        <button class="ghost" type="button" data-remove-step="${index}">移除</button>
+      </div>`;
+    }
+    return `<div class="step-row" data-step="${index}">
+      <span class="kind">${index + 1} · note</span>
+      <input data-step-field="text" value="${escape(step.text || '')}" placeholder="备注">
+      <button class="ghost" type="button" data-remove-step="${index}">移除</button>
+    </div>`;
+  }).join('');
+}
+
+function addDraftStep() {
+  const kind = $('#step-kind').value;
+  const id = `s${state.draftSteps.length + 1}`;
+  if (kind === 'flow') {
+    const flow = state.flows[0];
+    if (!flow) { toast('还没有可下发的工作流，先让客户端同步', true); return; }
+    state.draftSteps.push({ id, kind, name: flow.name, flowId: flow.id, flowSha256: flow.sha256 });
+  } else if (kind === 'shell') {
+    state.draftSteps.push({ id, kind, command: '', timeoutMs: 30000 });
+  } else if (kind === 'wait') {
+    state.draftSteps.push({ id, kind, durationMs: 5000 });
+  } else {
+    state.draftSteps.push({ id, kind, text: '' });
+  }
+  renderDraftSteps();
+}
+
+function collectSteps() {
+  return state.draftSteps.map((step, index) => {
+    const row = document.querySelector(`[data-step="${index}"]`);
+    const value = name => row?.querySelector(`[data-step-field="${name}"]`)?.value;
+    const base = { id: step.id, kind: step.kind };
+    if (step.kind === 'flow') {
+      const sha = value('flowSha256') || step.flowSha256;
+      const flow = state.flows.find(item => item.sha256 === sha);
+      if (!flow) throw new Error('请选择有效的工作流');
+      return { ...base, name: flow.name, flowId: flow.id, flowSha256: flow.sha256 };
+    }
+    if (step.kind === 'shell') {
+      const command = (value('command') || '').trim();
+      if (!command) throw new Error(`第 ${index + 1} 步的命令为空`);
+      const stepValue = { ...base, command, timeoutMs: Number(value('timeoutMs') || 30000) };
+      const name = (value('name') || '').trim();
+      if (name) stepValue.name = name;
+      return stepValue;
+    }
+    if (step.kind === 'wait') return { ...base, durationMs: Number(value('durationMs') || 5000) };
+    return { ...base, text: (value('text') || '').trim() || '备注' };
+  });
+}
+
+async function createTask() {
+  const form = new FormData($('#create-form'));
+  const clientIds = [...document.querySelectorAll('#client-choices input[name="client"]:checked')].map(input => input.value);
+  if (!clientIds.length) throw new Error('至少选择一个客户端');
+  const steps = collectSteps();
+  if (!steps.length) throw new Error('至少添加一个步骤');
+  const name = (form.get('name') || '').trim() || undefined;
+  const result = await api('/api/v1/admin/tasks', { method: 'POST', body: { name, clientIds, steps } });
+  $('#create-dialog').close();
+  toast(`已下发 ${result.tasks.length} 个任务`);
+  await refreshAll();
+}
+
+async function taskAction(action) {
+  const task = state.selectedTask;
+  if (!task) return;
+  try {
+    if (action === 'cancel' && !confirm(`取消任务「${task.name}」？`)) return;
+    const result = await api(`/api/v1/admin/tasks/${encodeURIComponent(task.id)}/${action}`, { method: 'POST', body: {} });
+    state.selectedTask = result.task;
+    renderTaskDetail();
+    scheduleRefresh();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function appendTaskStep(step) {
+  const task = state.selectedTask;
+  if (!task) return;
+  try {
+    const result = await api(`/api/v1/admin/tasks/${encodeURIComponent(task.id)}`, {
+      method: 'PATCH',
+      body: { revision: task.revision, appendSteps: [{ ...step, id: `a${Date.now().toString(36)}` }] },
+    });
+    state.selectedTask = result.task;
+    renderTaskDetail();
+    toast('已追加步骤，客户端会在下一步前应用');
+    scheduleRefresh();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function uploadRelease(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const error = $('#release-error');
+  error.textContent = '';
+  const file = data.get('artifact');
+  if (!(file instanceof File) || !file.size) { error.textContent = '请选择发布包文件'; return; }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const sha256 = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const metadata = {
+      version: data.get('version').trim(),
+      platform: data.get('platform'),
+      arch: data.get('arch'),
+      channel: data.get('channel'),
+      filename: file.name,
+      bytes: file.size,
+      sha256,
+      notes: (data.get('notes') || '').trim() || undefined,
+      mandatory: data.get('mandatory') === 'on',
+    };
+    const created = await api('/api/v1/admin/releases', { method: 'POST', body: metadata });
+    await api(`/api/v1/admin/releases/${encodeURIComponent(created.release.id)}/artifact`, {
+      method: 'PUT', body: bytes, headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    form.reset();
+    toast('发布包已上传');
+    await loadReleases();
+  } catch (uploadError) {
+    error.textContent = uploadError.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function connectStream() {
+  if (!state.token) { setStreamStatus(false); return; }
+  state.stream?.abort();
+  const controller = new AbortController();
+  state.stream = controller;
+  try {
+    const response = await fetch('/api/v1/admin/stream', {
+      headers: { Authorization: `Bearer ${state.token}` }, signal: controller.signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
+    setStreamStatus(true);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        handleStreamFrame(frame);
+      }
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      setStreamStatus(false);
+      scheduleReconnect();
+    }
+  }
+}
+
+function handleStreamFrame(frame) {
+  let type = 'message';
+  const data = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('event:')) type = line.slice(6).trim();
+    else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+  }
+  if (!data.length) return;
+  let payload;
+  try { payload = JSON.parse(data.join('\n')); } catch { return; }
+  if (type === 'task.event' || type === 'task.finished') {
+    if (state.selectedTask && payload.taskId === state.selectedTask.id) {
+      state.selectedTask = payload.task;
+      if (payload.event) state.events.push({ at: payload.at, type: payload.event.type, data: payload.event });
+      renderTaskDetail();
+    }
+  }
+  if (type === 'client.online' || type === 'client.offline' || type === 'client.updated' ||
+      type === 'task.created' || type === 'task.updated' || type === 'task.finished' ||
+      type === 'flow.updated' || type === 'release.updated' || type === 'task.event') {
+    scheduleRefresh();
+  }
+}
+
+function scheduleReconnect() {
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = setTimeout(() => { void connectStream(); }, 3000);
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  $$('#tabs button').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
+  $$('.panel').forEach(panel => panel.classList.toggle('active', panel.id === `panel-${tab}`));
+}
+
+function bind() {
+  $('#token-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const token = $('#token-input').value.trim();
+    if (!token) return;
+    state.token = token;
+    sessionStorage.setItem('cuekeeper-admin-token', token);
+    $('#token-dialog').close();
+    void refreshAll().then(connectStream);
+  });
+  $('#token-cancel').addEventListener('click', () => $('#token-dialog').close());
+  $('#token-button').addEventListener('click', openToken);
+  $('#tabs').addEventListener('click', event => {
+    const button = event.target.closest('button[data-tab]');
+    if (button) switchTab(button.dataset.tab);
+  });
+  $('#refresh-clients').addEventListener('click', () => void loadClients());
+  $('#refresh-tasks').addEventListener('click', () => void loadTasks());
+  $('#refresh-flows').addEventListener('click', () => void loadFlows());
+  $('#refresh-releases').addEventListener('click', () => void loadReleases());
+  $('#new-task').addEventListener('click', () => openCreateDialog());
+  $('#new-task-from-flow').addEventListener('click', () => openCreateDialog(state.flows[0]?.sha256));
+  $('#task-close').addEventListener('click', () => $('#task-dialog').close());
+  $('#client-close').addEventListener('click', () => $('#client-dialog').close());
+  $('#create-close').addEventListener('click', () => $('#create-dialog').close());
+  $('#create-cancel').addEventListener('click', () => $('#create-dialog').close());
+  $('#task-pause').addEventListener('click', () => void taskAction('pause'));
+  $('#task-resume').addEventListener('click', () => void taskAction('resume'));
+  $('#task-cancel').addEventListener('click', () => void taskAction('cancel'));
+  $('#task-append-wait').addEventListener('click', () => {
+    void appendTaskStep({ kind: 'wait', name: '等待', durationMs: 1000 });
+  });
+  $('#task-append-shell').addEventListener('click', () => {
+    const command = prompt('要追加的 Shell 命令（在客户端本机执行）');
+    if (command?.trim()) {
+      void appendTaskStep({ kind: 'shell', name: '追加命令', command: command.trim(), timeoutMs: 30000 });
+    }
+  });
+  $('#add-step').addEventListener('click', addDraftStep);
+  $('#create-form').addEventListener('submit', event => {
+    event.preventDefault();
+    createTask().catch(error => { $('#create-error').textContent = error.message; });
+  });
+  $('#release-form').addEventListener('submit', uploadRelease);
+
+  document.addEventListener('click', event => {
+    const task = event.target.closest('[data-open-task]');
+    if (task) { event.preventDefault(); void openTask(task.dataset.openTask); return; }
+    const client = event.target.closest('[data-open-client]');
+    if (client) { event.preventDefault(); void openClient(client.dataset.openClient); return; }
+    const remove = event.target.closest('[data-remove-step]');
+    if (remove) {
+      state.draftSteps.splice(Number(remove.dataset.removeStep), 1);
+      state.draftSteps.forEach((step, index) => { step.id = `s${index + 1}`; });
+      renderDraftSteps();
+      return;
+    }
+    const flowOpen = event.target.closest('[data-flow-open]');
+    if (flowOpen) {
+      event.preventDefault();
+      downloadWithAuth(`/api/v1/admin/flows/${encodeURIComponent(flowOpen.dataset.flowOpen)}?download=1`, 'flow.json')
+        .catch(error => toast(error.message, true));
+      return;
+    }
+    const flowDispatch = event.target.closest('[data-flow-dispatch]');
+    if (flowDispatch) { event.preventDefault(); openCreateDialog(flowDispatch.dataset.flowDispatch); return; }
+    const download = event.target.closest('[data-download]');
+    if (download) {
+      event.preventDefault();
+      downloadWithAuth(`/api/v1/admin/releases/${encodeURIComponent(download.dataset.download)}/artifact`)
+        .catch(error => toast(error.message, true));
+    }
+    const stepField = event.target.closest('[data-step]');
+    if (stepField) {
+      const row = stepField;
+      const index = Number(row.dataset.step);
+      const field = event.target.dataset.stepField;
+      if (field) {
+        const value = event.target.value;
+        state.draftSteps[index][field] = field === 'durationMs' || field === 'timeoutMs' ? Number(value) : value;
+        if (field === 'flowSha256') {
+          const flow = state.flows.find(item => item.sha256 === value);
+          if (flow) {
+            state.draftSteps[index].name = flow.name;
+            state.draftSteps[index].flowId = flow.id;
+          }
+        }
+      }
+    }
+  });
+
+  $('#client-disable').addEventListener('click', async () => {
+    if (!state.selectedClient) return;
+    const disabled = state.selectedClient.status !== 'disabled';
+    try {
+      const result = await api(`/api/v1/admin/clients/${encodeURIComponent(state.selectedClient.id)}`, {
+        method: 'PATCH', body: { disabled },
+      });
+      state.selectedClient = result.client;
+      $('#client-disable').textContent = result.client.status === 'disabled' ? '启用客户端' : '禁用客户端';
+      toast(disabled ? '客户端已禁用' : '客户端已启用');
+      await refreshAll();
+    } catch (error) { toast(error.message, true); }
+  });
+  $('#client-sync').addEventListener('click', async () => {
+    if (!state.selectedClient) return;
+    try {
+      await api(`/api/v1/admin/clients/${encodeURIComponent(state.selectedClient.id)}/sync`, { method: 'POST', body: {} });
+      toast('已请求客户端同步工作流');
+    } catch (error) { toast(error.message, true); }
+  });
+  $('#client-new-task').addEventListener('click', () => {
+    const clientId = state.selectedClient?.id;
+    $('#client-dialog').close();
+    openCreateDialog(undefined, clientId);
+  });
+}
+
+async function start() {
+  bind();
+  if (!state.token) { openToken(); return; }
+  await refreshAll();
+  await connectStream();
+}
+
+start();

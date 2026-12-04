@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "host": "127.0.0.1",
+  "port": 8787,
+  "projects": [
+    { "id": "default", "name": "Default", "artifactTtlDays": 30 }
+  ],
+  "tokens": [
+    {
+      "id": "admin",
+      "tokenSha256": "REPLACE_WITH_SHA256_OF_ADMIN_TOKEN",
+      "scopes": ["admin", "runs:read", "runs:write"]
+    }
+  ],
+  "enrollment": [
+    {
+      "id": "default",
+      "tokenSha256": "REPLACE_WITH_SHA256_OF_ENROLLMENT_TOKEN"
+    }
+  ],
+  "agents": [],
+  "settings": {
+    "allowShell": true,
+    "requireLocalShellApproval": true,
+    "heartbeatIntervalMs": 15000,
+    "updateCheckIntervalMs": 300000,
+    "releaseChannel": "stable"
+  }
+}

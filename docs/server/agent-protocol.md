@@ -1,0 +1,337 @@
+# 服务端 / 客户端协议
+
+协议版本 `1`，定义在 `shared/src/protocol.ts`。传输为 HTTP/1.1；服务端推送使用 SSE。所有接口返回 JSON（下载接口除外），错误统一为：
+
+```json
+{
+  "requestId": "req_...",
+  "error": {
+    "status": 403,
+    "code": "FORBIDDEN",
+    "retryable": false,
+    "message": "..."
+  }
+}
+```
+
+## 认证
+
+| 角色 | 请求头 | 说明 |
+| --- | --- | --- |
+| 管理台 | `Authorization: Bearer <admin-token>` | 配置中 `scopes` 含 `admin` |
+| 客户端 | `Authorization: Bearer <agent-token>` | enrollment 换取，或 `agents[].tokenSha256` 对应明文 |
+| 报告上传 | `Authorization: Bearer <runs-token>` | 原有 `runs:read` / `runs:write` |
+
+token 只以 SHA-256 摘要保存在配置或 `meta/state.json`。agent token 响应只在 enrollment 时返回一次。
+
+## 接入流程
+
+### 1. Enrollment
+
+```http
+POST /api/v1/agent/enroll
+Authorization: Bearer <enrollment-token>
+Content-Type: application/json
+
+{
+  "name": "Mac mini 01",
+  "hostname": "mini.local",
+  "os": "macos",
+  "arch": "arm64",
+  "version": "0.1.0",
+  "capabilities": ["replay", "shell", "screenshot"],
+  "labels": ["lab"]
+}
+```
+
+```json
+{
+  "protocol": 1,
+  "clientId": "cli_...",
+  "token": "<agent-token>",
+  "serverTime": "2026-12-04T00:00:00.000Z"
+}
+```
+
+agent 把 `clientId` 和 `token` 存到本地私有配置（权限 0600）。token 丢失只能重新 enrollment 或由管理员在配置中预置。
+
+### 2. 同步
+
+```http
+POST /api/v1/agent/sync
+Authorization: Bearer <agent-token>
+```
+
+```json
+{
+  "version": "0.1.0",
+  "hostname": "mini.local",
+  "os": "macos",
+  "arch": "arm64",
+  "capabilities": ["replay", "shell"],
+  "flows": [
+    {
+      "id": "login",
+      "name": "登录回归",
+      "sha256": "<flow 原始字节 sha256>",
+      "bytes": 12345,
+      "updatedAt": "2026-12-04T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+响应：
+
+```json
+{
+  "protocol": 1,
+  "serverTime": "...",
+  "client": { "id": "cli_...", "status": "online", "connected": false, "...": "..." },
+  "tasks": [ /* 未终结任务，按创建时间排序 */ ],
+  "missingFlows": ["<sha256>"],
+  "settings": {
+    "heartbeatIntervalMs": 15000,
+    "allowShell": true,
+    "requireLocalShellApproval": true,
+    "updateCheckIntervalMs": 300000
+  },
+  "update": { "available": false, "currentVersion": "0.1.0" }
+}
+```
+
+`missingFlows` 是服务端没有的摘要；agent 应逐个 `PUT /api/v1/agent/flows/{sha256}`。上传体必须与摘要对应的原始 JSON 字节完全一致。
+
+### 3. SSE 连接
+
+```http
+GET /api/v1/agent/stream
+Authorization: Bearer <agent-token>
+Accept: text/event-stream
+```
+
+连接建立后第一条事件是 `hello`，内容为：
+
+```json
+{
+  "protocol": 1,
+  "serverTime": "...",
+  "client": { "...": "..." },
+  "tasks": [ /* 未终结任务 */ ],
+  "settings": { "...": "..." },
+  "update": { "...": "..." }
+}
+```
+
+之后服务端按需推送：
+
+| 事件 | 载荷 | 客户端动作 |
+| --- | --- | --- |
+| `task.assigned` | `{ seq, type, at, task }` | 若本地没有该任务，开始执行；已有则按 `stepStates` 恢复 |
+| `task.updated` | `{ task }` | 更新待执行步骤；运行中的前缀步骤不变 |
+| `task.paused` | `{ taskId, revision }` | 当前步骤完成后暂停，不再启动下一步 |
+| `task.resumed` | `{ taskId, revision }` | 从当前步骤继续 |
+| `task.cancelled` | `{ taskId, revision, reason }` | 终止当前步骤并回传 `task.finished(cancelled)` |
+| `flow.sync` | `{}` | 重新执行一次 sync |
+| `release.available` | `{ release }` | 可选：立即提示/下载更新 |
+| `server.notice` | `{ level, message }` | 展示或记录 |
+
+SSE 注释行 `: heartbeat` 每 `heartbeatIntervalMs` 发送一次。断线后客户端应指数退避重连，重连后以 `hello` 快照为准；服务端不重放旧事件。
+
+### 4. 事件回传
+
+```http
+POST /api/v1/agent/events
+Authorization: Bearer <agent-token>
+Content-Type: application/json
+```
+
+```json
+{
+  "events": [
+    { "seq": 1, "type": "task.started", "taskId": "tsk_...", "revision": 1, "at": "..." },
+    { "seq": 2, "type": "step.started", "taskId": "tsk_...", "revision": 1, "at": "...",
+      "stepId": "s1", "index": 0 },
+    { "seq": 3, "type": "flow.step", "taskId": "tsk_...", "revision": 1, "at": "...",
+      "stepId": "s1", "entry": { "id": "inner-1", "kind": "click", "status": "passed" } },
+    { "seq": 4, "type": "step.finished", "taskId": "tsk_...", "revision": 1, "at": "...",
+      "stepId": "s1", "index": 0, "state": "passed", "durationMs": 40 },
+    { "seq": 5, "type": "task.finished", "taskId": "tsk_...", "revision": 1, "at": "...",
+      "state": "passed", "counts": { "total": 1, "passed": 1, "failed": 0,
+      "blocked": 0, "skipped": 0, "notCompleted": 0 } }
+  ]
+}
+```
+
+响应：
+
+```json
+{ "protocol": 1, "accepted": 5, "lastSeq": 5, "serverTime": "..." }
+```
+
+- `seq` 按任务单调递增，从 1 开始。服务端忽略 `seq <= lastAgentSeq` 的重复事件，所以网络重试是安全的。
+- 一个批次最多 500 条、1 MiB。服务端先校验整批的目标任务和归属，再统一写入；批次中任一条非法则整批拒绝。
+- `revision` 是客户端收到的任务修订号；服务端用它做诊断，不据此丢弃步骤事件。
+- `step.finished.state`：`passed`、`failed`、`blocked`、`skipped`、`cancelled`、`interrupted`。
+- `task.finished.state`：`passed`、`failed`、`blocked`、`cancelled`、`interrupted`。
+- `task.finished` 之后服务端把该客户端队列中的下一个任务置为 `assigned` 并推送。
+
+## 任务模型
+
+```json
+{
+  "id": "tsk_...",
+  "clientId": "cli_...",
+  "name": "回归 · 登录",
+  "state": "queued",
+  "revision": 1,
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "flow",
+      "flowId": "login",
+      "flowSha256": "<sha256>",
+      "inputs": { "account": "demo" },
+      "dryRun": false,
+      "headed": true
+    },
+    {
+      "id": "s2",
+      "kind": "shell",
+      "command": "./scripts/reset-fixture.sh",
+      "cwd": "/Users/test/fixtures",
+      "env": { "TOKEN": { "secretEnv": "FIXTURE_TOKEN" } },
+      "timeoutMs": 30000,
+      "expectedExitCode": 0,
+      "captureOutput": true
+    },
+    { "id": "s3", "kind": "wait", "durationMs": 5000 },
+    { "id": "s4", "kind": "note", "text": "检查退出后的状态" }
+  ],
+  "stepStates": [
+    { "stepId": "s1", "kind": "flow", "state": "pending" }
+  ],
+  "counts": { "total": 4, "passed": 0, "failed": 0, "blocked": 0,
+    "skipped": 0, "notCompleted": 4 },
+  "createdAt": "...",
+  "updatedAt": "..."
+}
+```
+
+步骤约束：
+
+- `flow`：`flowSha256` 必须已在服务端工作流库中；agent 可通过 `GET /api/v1/agent/flows/{sha256}` 取文档。`inputs` 最多 100 个字符串键值；`dryRun`/`headed` 透传。
+- `shell`：`argv` 与 `command` 二选一；`argv` 1–65 项，逐项原样传参；`command` 走客户端配置的 shell。`env` 最多 32 项，值可以是普通字符串或 `{ "secretEnv": "NAME" }`；服务端不保存 secret 值。
+- `wait`：1–300,000 ms。
+- `note`：最多 4,000 字符，不执行。
+- 一个任务最多 200 步、1 MiB。
+
+### 状态机
+
+```text
+queued → assigned → running → passed | failed | blocked | interrupted
+                         ↘ paused → running
+queued/assigned/running/paused → cancelled
+```
+
+一个客户端同一时间只有一个 `assigned`/`running`/`paused` 任务；其余 `queued`。
+
+### 实时修改
+
+```http
+PATCH /api/v1/admin/tasks/{taskId}
+Authorization: Bearer <admin-token>
+```
+
+```json
+{
+  "revision": 3,
+  "name": "可选的新名称",
+  "appendSteps": [{ "id": "s5", "kind": "wait", "durationMs": 1000 }]
+}
+```
+
+- 必须带当前 `revision`；不匹配返回 `409 TASK_REVISION_CONFLICT`。
+- `queued` / `assigned` / `paused` 可以替换整个 `steps`。
+- `running` 时，`0..currentStepIndex`（含当前步）必须保持完全一致；改动已开始的步骤返回 `409 TASK_STEP_LOCKED`。需要改前缀时先 `POST /pause`。
+- 修改成功后 `revision + 1`，服务端向 agent 推送 `task.updated`；agent 在下一步开始前应用新的待执行步骤。
+- 暂停、恢复、取消分别使用 `POST /tasks/{id}/pause|resume|cancel`。
+
+## 工作流
+
+```http
+PUT /api/v1/agent/flows/{sha256}
+Authorization: Bearer <agent-token>
+Content-Type: application/json
+```
+
+- body 是 flow 文档原始字节；`sha256` 必须匹配。
+- 服务端按 v1/v2 schema 校验；允许带 `gap` 的录制草稿。
+- 已存在同摘要时幂等返回已有记录。
+
+管理端：
+
+- `GET /api/v1/admin/flows`：库列表。
+- `GET /api/v1/admin/flows/{sha256}?download=1`：原始 JSON（附件）。
+- `DELETE /api/v1/admin/flows/{sha256}`：删除工作流文档。
+- `GET /api/v1/admin/clients/{id}/flows`：客户端本地清单及 `server` 是否已有文档。
+- `POST /api/v1/admin/clients/{id}/sync`：向在线客户端推送 `flow.sync`。
+
+跨机器复用：管理员从客户端 A 同步工作流 → 在任务步骤中选择该 `flowSha256` → 下发给客户端 B；B 通过 `GET /api/v1/agent/flows/{sha256}` 获取后再执行。
+
+## 发布 / 自动更新
+
+1. `POST /api/v1/admin/releases` 创建元数据（版本、平台、架构、通道、文件名、字节数、SHA-256、说明、是否强制）。
+2. `PUT /api/v1/admin/releases/{id}/artifact` 以原始字节上传，服务端边写边算摘要，长度/摘要不符拒绝。
+3. 客户端可随时：
+
+```http
+GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
+```
+
+```json
+{
+  "available": true,
+  "currentVersion": "0.1.0",
+  "latest": {
+    "id": "rel_...",
+    "version": "0.2.0",
+    "platform": "macos",
+    "arch": "arm64",
+    "channel": "stable",
+    "filename": "cuekeeper-0.2.0-macos-arm64.tar.gz",
+    "bytes": 12345678,
+    "sha256": "<sha256>",
+    "mandatory": false,
+    "url": "/api/v1/releases/rel_.../artifact",
+    "publishedAt": "..."
+  }
+}
+```
+
+4. 下载 `url`（同一 agent token 即可）。客户端负责校验 SHA-256、解包、替换和重启；服务端不执行安装。
+
+## 管理 API 摘要
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/overview` | 汇总计数 |
+| GET | `/api/v1/admin/clients` | 客户端列表（不含 token 摘要） |
+| GET | `/api/v1/admin/clients/{id}` | 客户端 + 任务 + 本地工作流 |
+| PATCH | `/api/v1/admin/clients/{id}` | 改名、标签、禁用 |
+| GET | `/api/v1/admin/tasks?clientId=&state=&limit=` | 任务列表 |
+| POST | `/api/v1/admin/tasks` | 创建并下发；body `{ name, clientIds, steps, queueOnly }` |
+| GET | `/api/v1/admin/tasks/{id}` | 任务 + 客户端 |
+| PATCH | `/api/v1/admin/tasks/{id}` | 实时修改（见上） |
+| POST | `/api/v1/admin/tasks/{id}/cancel` | `{ reason? }` |
+| POST | `/api/v1/admin/tasks/{id}/pause` | 暂停 |
+| POST | `/api/v1/admin/tasks/{id}/resume` | 恢复 |
+| GET | `/api/v1/admin/tasks/{id}/events?after=&limit=` | 事件明细 |
+| GET | `/api/v1/admin/stream` | 管理台 SSE：客户端/任务/工作流/发布事件 |
+| GET/POST | `/api/v1/admin/flows` | 工作流列表 |
+| GET/DELETE | `/api/v1/admin/flows/{sha256}` | 下载/删除 |
+| GET/POST | `/api/v1/admin/releases` | 发布列表 / 创建元数据 |
+| PUT | `/api/v1/admin/releases/{id}/artifact` | 上传发布包 |
+| DELETE | `/api/v1/admin/releases/{id}` | 删除发布包 |
+
+管理台 SSE 事件类型：`client.updated`、`client.online`、`client.offline`、`client.flows`、`task.created`、`task.updated`、`task.event`、`task.finished`、`flow.updated`、`release.updated`。`task.event` 的载荷含完整 `task` 和原始 agent `event`，便于表格增量更新。

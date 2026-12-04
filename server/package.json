@@ -1,0 +1,19 @@
+{
+  "name": "@cuekeeper/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CueKeeper central server: agents, tasks, flows, releases and report uploads",
+  "bin": {
+    "cuekeeper-server": "dist/server/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p ../tsconfig.server.json",
+    "start": "node dist/server/src/cli.js serve --config ../server.json --data ../server-data",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@sinclair/typebox": "0.34.41",
+    "fflate": "0.8.2"
+  }
+}

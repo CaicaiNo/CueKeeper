@@ -1,5 +1,7 @@
 # 自建上传服务
 
+> 这是原有报告上传接口的说明。完整的客户端管理、实时任务、工作流和自动更新服务见 [服务端总览](server/README.md) 与 [客户端协议](server/agent-protocol.md)。`/api/v1/projects/...` 接口保持不变。
+
 `cuekeeper serve` 实现[报告上传协议 v1](upload-protocol.md)的服务端：接收 `report upload` 的分块上传，校验整包后发布运行摘要，并提供列表、详情、原始 ZIP 下载和查看器。首版为单机、单 workspace、文件系统存储，不依赖数据库服务或对象存储。
 
 ## 启动
