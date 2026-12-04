@@ -12,6 +12,8 @@ CueKeeper 整体使用 root 会让导入的命令、测试工作台和桌面适�
 
 ## Flow 契约
 
+v2 flow 也接受无作用域的 `kind: "shell"` 步骤：`argv` 或 `shell: true + command`，可带 `cwd`、`env`、`timeoutMs`、`expectedExitCode`。v2 只开放用户态执行；`privilege: "sudo"` 或 `"root"` 仍是 v1 test item 的能力。工作台「插入步骤」会生成这种 v2 Shell 步骤，实时回放需本地 `--allow-shell`。
+
 提供可应用的 Draft-07 JSON Patch，覆盖 flow 顶层动作、内嵌 behavior、独立 behavior 和 report。所有新增对象均封闭。`privilege: "root"` 与 `privilegeMode` 是 HAOC-82 的增补，权威定义以 `schemas/flow.schema.json` 与 `schemas/report.schema.json` 为准；`design/shell-steps/schema-diff.json` 保留为 HAOC-78 的原始补丁。`env` 只允许契约规定格式的动态键。现有分支和版本号保持原样，旧 flow、behavior 和 report 无需迁移。旧版 CueKeeper 会按未知动作拒绝含 shell 的文档。[Schema diff](../design/shell-steps/schema-diff.json)
 
 | 字段 | 约束与行为 |

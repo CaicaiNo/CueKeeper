@@ -532,6 +532,10 @@ export function v2StepLabel(step, appName = id => id) {
     case 'open_system_surface': return `打开 ${SURFACE_LABELS[step.scope.surface] ?? step.scope.surface}`;
     case 'surface_press': return `操作 ${SURFACE_LABELS[step.scope.surface] ?? step.scope.surface}`;
     case 'manual_checkpoint': return `人工检查点 · 触发 ${step.triggerStepId}`;
+    case 'shell': {
+      const command = step.shell === true ? step.command : (step.argv ?? []).join(' ');
+      return `Shell · ${command.length > 60 ? `${command.slice(0, 60)}…` : command}`;
+    }
     case 'gap': return `缺口 · ${step.code}`;
     default: return KIND_LABELS[step.kind] ?? step.kind;
   }
@@ -541,11 +545,12 @@ export function v2StepLabel(step, appName = id => id) {
 export const V2_TARGET_KINDS = new Set(['click', 'type', 'scroll', 'drag', 'hover', 'paste']);
 /** The steps the P2 insert operation accepts. */
 export const V2_INSERT_KINDS = new Map([
-  ['wait', '等待'], ['launch_app', '启动应用'], ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'],
+  ['wait', '等待'], ['shell', 'Shell'], ['launch_app', '启动应用'],
+  ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'],
 ]);
 /** The steps a duplicate can insert again. */
 export const V2_COPYABLE_KINDS = new Set([
-  'click', 'type', 'key', 'wait', 'assert', 'launch_app', 'activate_app', 'focus_window',
+  'click', 'type', 'key', 'wait', 'assert', 'launch_app', 'activate_app', 'focus_window', 'shell',
 ]);
 
 // --- Behavior library -----------------------------------------------------------

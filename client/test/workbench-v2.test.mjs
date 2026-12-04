@@ -22,7 +22,8 @@ const examplePath = name => new URL(`../../examples/${name}.json`, import.meta.u
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 
 test('the insert menu only offers steps without element or assertion payloads', () => {
-  assert.deepEqual([...V2_INSERT_KINDS.keys()], ['wait', 'launch_app', 'activate_app', 'focus_window']);
+  assert.deepEqual([...V2_INSERT_KINDS.keys()],
+    ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window']);
   assert.equal(V2_INSERT_KINDS.has('click'), false);
   assert.equal(V2_INSERT_KINDS.has('type'), false);
   assert.equal(V2_INSERT_KINDS.has('assert'), false);
@@ -98,7 +99,8 @@ test('a v2 recording opens editable with a diff, undo/redo and a read-only check
     kind: 'element', role: 'searchfield', name: '地址栏',
   });
   assert.equal(retargeted.diff.changed, true);
-  assert.equal(retargeted.dirty, true);
+  assert.equal(retargeted.dirty, false);
+  assert.match(retargeted.live.path, /flow\.edited\.json$/);
   assert.deepEqual(retargeted.diff.modified.find(item => item.id === 'type-address').fields,
     ['target.name', 'target.role']);
   assert.equal(retargeted.canUndo, true);
@@ -139,7 +141,7 @@ test('a v2 recording opens editable with a diff, undo/redo and a read-only check
   assert.equal(refused.detail.stepId, 'wait-browser');
   const state = await post('state', {});
   assert.equal(JSON.stringify(stepOf(state.session.v2.flow, 'wait-browser').scope), before);
-  assert.equal(state.session.v2.saved.length, 0);
+  assert.equal(state.session.v2.saved.length, 1);
 
   // The dry run reports the structural scope plan of the edited flow.
   const dry = await post('run', { session: session.id, mode: 'dry-run' });
@@ -246,11 +248,29 @@ test('saving writes a sibling revision, keeps the recording bytes and a live run
   assert.equal(done.flow.inputs, undefined);
   assert.equal(done.diff.changed, true);
 
-  // A live run before saving is refused; the saved workflow is the unit of
-  // replay, and the refusal says so in the same words as the page.
-  const refused = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
-  assert.match(refused.error, /save the workflow before a live replay/);
+  // Edits auto-save to one stable working copy, so a live run needs no manual
+  // save and the recording file itself is never touched.
+  assert.equal(done.dirty, false);
+  assert.match(done.live.path, /flow\.edited\.json$/);
+  const autoSaved = JSON.parse(await readFile(done.live.path, 'utf8'));
+  assert.equal(flowV2Check.Check(autoSaved), true);
+  assert.equal(stepOf(autoSaved, 'type-address').text, 'ck.test');
+  assert.equal(stepOf(autoSaved, 'type-address').target.name, '地址栏');
+  assert.equal(sha256(await readFile(join(directory, 'flow.json'))), sha256(originalBytes));
 
+  const live = await post('run', { session: session.id, mode: 'live', confirm: true });
+  assert.equal(live.status, 'passed');
+  assert.equal(live.exitCode, 0);
+  assert.equal(live.stopped, false);
+  const argv = JSON.parse(await readFile(argvFile, 'utf8'));
+  assert.equal(argv[0], 'run');
+  assert.equal(argv[1], done.live.path);
+  assert.ok(argv.includes('--foreground'));
+  assert.ok(argv.includes('--headed'));
+  assert.ok(argv.includes('--json'));
+  assert.equal(argv.includes('--checkpoint-events'), false);
+
+  // An explicit save still writes a timestamped sibling revision.
   const saved = await post('save', { session: session.id }, 201);
   assert.match(saved.output, /flow\.edited-.+\.json$/);
   assert.equal(saved.originalSha256, sha256(originalBytes));
@@ -261,27 +281,15 @@ test('saving writes a sibling revision, keeps the recording bytes and a live run
   assert.equal(stepOf(revision, 'type-address').target.name, '地址栏');
   assert.equal(saved.v2.diff.changed, true);
   assert.equal(saved.v2.dirty, false);
-  assert.equal(saved.v2.saved.length, 1);
 
   // A page reload sees the same edited flow from the server's editor state.
   const state = await post('state', {});
   assert.equal(stepOf(state.session.v2.flow, 'type-address').text, 'ck.test');
   assert.equal(state.session.v2.saved.at(-1).path, saved.output);
 
-  // The live replay wraps the CLI with the foreground/headed flags and the
-  // revision path, then returns the v2 report it printed.
-  const live = await post('run', { session: session.id, mode: 'live', confirm: true });
-  assert.equal(live.status, 'passed');
-  assert.equal(live.exitCode, 0);
-  assert.equal(live.stopped, false);
-  const argv = JSON.parse(await readFile(argvFile, 'utf8'));
-  assert.equal(argv[0], 'run');
-  assert.equal(argv[1], saved.output);
-  assert.ok(argv.includes('--foreground'));
-  assert.ok(argv.includes('--headed'));
-  assert.ok(argv.includes('--json'));
-  // A flow without checkpoints keeps the human terminal channel.
-  assert.equal(argv.includes('--checkpoint-events'), false);
+  const liveFromRevision = await post('run', { session: session.id, mode: 'live', confirm: true });
+  assert.equal(liveFromRevision.status, 'passed');
+  assert.equal(JSON.parse(await readFile(argvFile, 'utf8'))[1], saved.output);
 
   process.env.CUEKEEPER_V2_STUB_STATUS = 'failed';
   const failed = await post('run', { session: session.id, mode: 'live', confirm: true });
@@ -323,7 +331,7 @@ test('a freshly imported recording replays live without a revision file', async 
   assert.deepEqual((await readdir(directory)).filter(name => name.startsWith('flow.edited-')), []);
 });
 
-test('a live replay follows the newest revision and refuses an unsaved edit', async t => {
+test('a live replay follows the auto-saved working copy and explicit revisions', async t => {
   const { root, directory } = await fixture(t);
   const argvFile = join(root, 'argv.json');
   const stub = await reportingStub(root);
@@ -336,24 +344,25 @@ test('a live replay follows the newest revision and refuses an unsaved edit', as
     session: session.id, mode: 'live', confirm: true, inputs: { address: 'ck.test', note: 'hello' },
   });
 
-  // One unsaved edit has no file to replay: ask for the workflow to be saved
-  // instead of silently running a recording that no longer matches the timeline.
+  // Every edit auto-saves one working copy; the live run uses it directly.
   const edited = await edit(post, session, { kind: 'update', id: 'type-note', patch: { text: 'hello' } });
-  assert.equal(edited.dirty, true);
-  assert.equal(edited.live, undefined);
-  const refused = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
-  assert.match(refused.error, /save the workflow before a live replay/);
-  await assert.rejects(readFile(argvFile), error => error.code === 'ENOENT');
+  assert.equal(edited.dirty, false);
+  assert.match(edited.live.path, /flow\.edited\.json$/);
+  const replayed = await runLive();
+  assert.equal(replayed.status, 'passed');
+  assert.equal(JSON.parse(await readFile(argvFile, 'utf8'))[1], edited.live.path);
 
   // Undoing the edit returns to the recording bytes, so the raw file replays.
   const undone = await post('v2/undo', { session: session.id });
   assert.equal(undone.dirty, false);
   assert.deepEqual(undone.live, { path: recording, revision: false });
-  const replayed = await runLive();
-  assert.equal(replayed.status, 'passed');
+  const fromRecording = await runLive();
+  assert.equal(fromRecording.status, 'passed');
   assert.equal(JSON.parse(await readFile(argvFile, 'utf8'))[1], recording);
 
-  // Once a revision is saved it is the replay target, even for the same bytes.
+  // An explicit save after another edit writes a timestamped revision and
+  // that becomes the target.
+  await edit(post, session, { kind: 'update', id: 'type-note', patch: { text: 'manual' } });
   const saved = await post('save', { session: session.id }, 201);
   const state = await post('state', {});
   assert.deepEqual(state.session.v2.live, { path: saved.output, revision: true });
@@ -361,10 +370,13 @@ test('a live replay follows the newest revision and refuses an unsaved edit', as
   assert.equal(fromRevision.status, 'passed');
   assert.equal(JSON.parse(await readFile(argvFile, 'utf8'))[1], saved.output);
 
-  // Editing after the save leaves the revision behind and blocks the run.
+  // Editing after that auto-saves the stable working copy again; no manual
+  // save is needed before replay.
   await edit(post, session, { kind: 'update', id: 'type-note', patch: { text: 'changed' } });
-  const refusedAgain = await post('run', { session: session.id, mode: 'live', confirm: true }, 400);
-  assert.match(refusedAgain.error, /save the workflow before a live replay/);
+  const afterEdit = await post('state', {});
+  assert.match(afterEdit.session.v2.live.path, /flow\.edited\.json$/);
+  const replayedAgain = await runLive();
+  assert.equal(replayedAgain.status, 'passed');
 });
 
 test('a capture gap can be imported, blocks running and is replaced in place', async t => {
@@ -921,7 +933,6 @@ test('a checkpoint flow waits in the workbench and resumes when the page answers
   const { root, directory, stub, argvFile } = await checkpointFixture(t);
   const { post } = await server(t, { root, cliPath: stub, allowLive: true });
   const session = await post('import', { directory });
-  const saved = await post('save', { session: session.id }, 201);
 
   const running = post('run', { session: session.id, mode: 'live', confirm: true });
   const waiting = await waitForCheckpoint(post, session.id);
@@ -943,7 +954,7 @@ test('a checkpoint flow waits in the workbench and resumes when the page answers
 
   const argv = JSON.parse(await readFile(argvFile, 'utf8'));
   assert.equal(argv[0], 'run');
-  assert.equal(argv[1], saved.output);
+  assert.equal(argv[1], session.v2.flowPath);
   assert.ok(argv.includes('--checkpoint-events'));
   assert.ok(argv.includes('--foreground'));
   assert.ok(argv.includes('--json'));

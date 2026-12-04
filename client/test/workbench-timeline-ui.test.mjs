@@ -60,7 +60,8 @@ async function bootPage(t) {
   };
   const before = await call('state', {});
   const edited = await call('v2/edit', { session: before.session.id, op: { kind: 'delete', id: 's6' } });
-  assert.equal(edited.dirty, true);
+  assert.equal(edited.dirty, false);
+  assert.match(edited.live.path, /flow\.edited\.json$/);
   assert.deepEqual(edited.diff.removed.map(item => item.id), ['s6']);
   assert.ok(edited.diff.moved.some(move => move.id === 's7' && move.from === 7 && move.to === 6),
     'the delete reports the later steps as zero-based moves');
@@ -170,35 +171,27 @@ test('the workbench page selects a clicked timeline step and keeps the list in p
     assert.equal(items.some(item => item.includes('第 7 步 → 第 6 步')), false, 'no off-by-one step numbers');
   });
 
-  await t.test('an unsaved edit asks for the workflow before a live replay', async () => {
+  await t.test('an auto-saved edit opens a live replay on the working copy', async () => {
     const button = liveButton(document);
     assert.ok(button, 'live replay button renders');
     assert.equal(button.disabled, false, 'the button is enabled, so this goes through the real entry');
     button.click();
 
     const dialog = document.getElementById('dialog');
-    assert.match(dialog.textContent, /请先保存工作流/);
-    assert.doesNotMatch(dialog.textContent, /revision|version/i);
-
-    // Confirm the desktop takeover and submit: the page refuses the replay and
-    // names the missing action instead of starting anything.
-    const confirm = dialog.querySelectorAll('input').find(node => node.getAttribute('type') === 'checkbox');
-    confirm.checked = true;
-    const form = dialog.children.find(node => node.tagName === 'FORM');
-    await form.onsubmit({ preventDefault() {} });
-    const error = dialog.querySelectorAll('p').find(node => node.classList.contains('form-error'));
-    assert.match(error.textContent, /请先保存工作流/);
-    assert.doesNotMatch(error.textContent, /revision|version/i);
+    await waitFor(() => dialog.open && /将回放自动保存的工作流：/.test(dialog.textContent),
+      'the replay dialog did not name the auto-saved workflow');
+    assert.match(dialog.textContent, /flow\.edited\.json/);
+    assert.doesNotMatch(dialog.textContent, /请先保存工作流/);
     dialog.close();
   });
 
-  await t.test('saving the workflow makes the replay use that saved workflow', async () => {
-    const save = v2Header(document).children.find(node => node.textContent === '保存工作流');
-    assert.ok(save, 'save button renders');
+  await t.test('another explicit revision becomes the replay target', async () => {
+    const save = v2Header(document).children.find(node => node.textContent === '另存修订');
+    assert.ok(save, 'revision button renders');
     save.click();
     // Wait for the save to land: the header reports it only after the API call
     // returns, and the replay target is not the revision before that.
-    await waitFor(() => /已保存工作流/.test(document.getElementById('status').textContent),
+    await waitFor(() => /已另存修订/.test(document.getElementById('status').textContent),
       'the save did not finish');
 
     const button = liveButton(document);
@@ -208,10 +201,10 @@ test('the workbench page selects a clicked timeline step and keeps the list in p
     // the saved workflow instead of assuming one round trip is enough.
     await waitFor(() => {
       const panel = document.getElementById('dialog');
-      return panel.open && /将回放已保存的工作流：/.test(panel.textContent);
+      return panel.open && /将回放自动保存的工作流：/.test(panel.textContent);
     }, 'the replay dialog did not name the saved workflow');
     const dialog = document.getElementById('dialog');
-    assert.match(dialog.textContent, /将回放已保存的工作流：/);
+    assert.match(dialog.textContent, /flow\.edited-\d{4}-/);
     assert.doesNotMatch(dialog.textContent, /revision|version/i);
   });
 });

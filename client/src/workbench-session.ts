@@ -374,8 +374,8 @@ async function loadV2Session(
       images.set(String(index), { path: await localFile(directory, image, 8 * 1024 * 1024), type });
       thumbnail = `/thumbnail/${id}/${index}`;
     }
-    const scope = step.kind === 'gap' ? undefined : step.scope;
-    const key = scope ? scopeKey(scope) : `gap:${step.id}`;
+    const scope = step.kind === 'gap' || step.kind === 'shell' ? undefined : step.scope;
+    const key = scope ? scopeKey(scope) : `${step.kind}:${step.id}`;
     const last = groups.at(-1);
     if (!last || last.key !== key) groups.push(scopeGroupOf(scope, key, step.id));
     else last.stepIds.push(step.id);
@@ -402,7 +402,7 @@ async function loadV2Session(
 
   const appIds = new Set(Object.keys(flow.appPaths ?? {}));
   for (const step of flow.steps) {
-    if (step.kind === 'gap') continue;
+    if (step.kind === 'gap' || step.kind === 'shell') continue;
     const scope = step.scope;
     if (scope.kind === 'file' || scope.kind === 'process') {
       // A file or process check names no app.

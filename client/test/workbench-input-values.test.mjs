@@ -368,6 +368,13 @@ test('a revision clear lands on the sidecar the lookup actually reads', async t 
   const cliPath = await stubCli(root, log);
   const { post } = await server(t, { root, directory, cliPath });
   const session = await post('import', { directory });
+  await post('v2/edit', {
+    session: session.id,
+    op: {
+      kind: 'update', id: 'type-address',
+      patch: { target: { kind: 'element', role: 'textfield', name: 'Address field' } },
+    },
+  });
   // The saved revision becomes the replay target, but the values belong to the
   // recording's sidecar: the reader finds it by flowId.
   const saved = await post('save', { session: session.id }, 201);

@@ -542,6 +542,19 @@ export async function startWorkbench(options: {
     };
   }
 
+  async function autoSaveV2(): Promise<{ status: number; body: unknown } | undefined> {
+    if (!editable) return undefined;
+    try {
+      await editable.saveWorkingCopy();
+      return undefined;
+    } catch (error) {
+      if (error instanceof EditError) {
+        return { status: 400, body: { error: error.code, message: error.message, detail: error.toDetail() } };
+      }
+      throw error;
+    }
+  }
+
   function sessionView(loaded: NonNullable<typeof session>) {
     const view = { ...loaded.view } as Record<string, unknown>;
     const editor = v2View();
@@ -1217,6 +1230,8 @@ export async function startWorkbench(options: {
           }
           throw error;
         }
+        const saveFailure = await autoSaveV2();
+        if (saveFailure) return send(response, saveFailure.status, saveFailure.body);
         return send(response, 200, v2View());
       }
       if (path === '/api/v2/edit') {
@@ -1230,6 +1245,8 @@ export async function startWorkbench(options: {
             error: result.error.code, message: result.error.message, detail: result.error,
           });
         }
+        const saveFailure = await autoSaveV2();
+        if (saveFailure) return send(response, saveFailure.status, saveFailure.body);
         return send(response, 200, v2View());
       }
       if (path === '/api/v2/replace') {
@@ -1245,6 +1262,8 @@ export async function startWorkbench(options: {
           }
           throw error;
         }
+        const saveFailure = await autoSaveV2();
+        if (saveFailure) return send(response, saveFailure.status, saveFailure.body);
         return send(response, 200, v2View());
       }
       if (path === '/api/v2/undo' || path === '/api/v2/redo') {
@@ -1255,6 +1274,15 @@ export async function startWorkbench(options: {
             error: path === '/api/v2/undo' ? 'NOTHING_TO_UNDO' : 'NOTHING_TO_REDO',
           });
         }
+        const saveFailure = await autoSaveV2();
+        if (saveFailure) return send(response, saveFailure.status, saveFailure.body);
+        return send(response, 200, v2View());
+      }
+      if (path === '/api/v2/revert') {
+        if (running) return send(response, 409, { error: 'A test is running' });
+        if (!editable.revert()) return send(response, 409, { error: 'NOTHING_TO_REVERT' });
+        const saveFailure = await autoSaveV2();
+        if (saveFailure) return send(response, saveFailure.status, saveFailure.body);
         return send(response, 200, v2View());
       }
       // Runtime values live next to the flow, not in it: the page reads them to
@@ -1441,6 +1469,8 @@ export async function startWorkbench(options: {
             ? inputValues(flow.inputs as string[], { ...stored, ...requested })
             : undefined;
           const args = ['run', live.path, '--foreground', '--headed', '--json', '--progress'];
+          if (allowShell) args.push('--allow-shell');
+          if (allowSudo) args.push('--allow-sudo');
           if (autoCheckpoints && secureCheckpoints.length) args.push('--auto-checkpoints');
           // A checkpoint flow uses the machine channel: the CLI announces the
           // wait on stderr and reads one answer line from stdin.
@@ -1473,7 +1503,8 @@ export async function startWorkbench(options: {
               const step = flow.steps.find(entry => entry.id === event.stepId);
               checkpointWait = {
                 ...event,
-                ...(step && step.kind !== 'gap' ? { scope: step.scope as WindowScope } : {}),
+                ...(step && step.kind !== 'gap' && step.kind !== 'shell'
+                  ? { scope: step.scope as WindowScope } : {}),
                 deadline: Date.now() + event.timeoutMs,
               };
             },

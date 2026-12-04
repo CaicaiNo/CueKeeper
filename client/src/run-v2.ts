@@ -26,6 +26,11 @@ import { CheckpointFault, runHandOff } from './manual-checkpoint.js';
 import type { CheckpointChannel, CheckpointMetadata, CheckpointRequest } from './manual-checkpoint.js';
 import { ReportV2Session } from './report-v2.js';
 import type { AppIdentityRecord, StepResult } from './report-v2.js';
+import {
+  hasShellSecrets, planShellStep, privateShellDirectory, removeShellDirectory, runShell, shellBudget,
+} from './shell.js';
+import type { ShellInput } from './shell.js';
+import type { ShellRunOptions } from './run.js';
 import { RunLease, ScopeResolver } from './scope.js';
 import type { WindowBinding } from './scope.js';
 import { SystemChecks } from './system-check.js';
@@ -73,6 +78,8 @@ export interface FlowV2RunOptions {
   autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
   /** System secure input probe; a hand-off cannot prove recovery without it. */
   secureInputActive?: () => Promise<boolean>;
+  /** Local user-mode shell steps; omitted means shell steps are blocked. */
+  shell?: ShellRunOptions;
   /** Read-only visibility of supported macOS system dialogs. */
   systemDialogVisible?: () => Promise<boolean>;
   /**
@@ -956,7 +963,7 @@ function assertionOutcome(observation: AssertionObservation): StepOutcome {
 function recordedTitles(flow: FlowV2): Map<string, string> {
   const titles = new Map<string, string>();
   for (const step of flow.steps) {
-    if (step.kind === 'gap' || step.scope.kind !== 'window') continue;
+    if (step.kind === 'gap' || step.kind === 'shell' || step.scope.kind !== 'window') continue;
     if (!titles.has(step.scope.app)) titles.set(step.scope.app, step.scope.windowTitle);
   }
   return titles;
@@ -980,6 +987,7 @@ class StepRunner {
     requireSecureState: boolean;
     /** False while the replay overlay owns Escape as its stop key. */
     allowSyntheticEscape: boolean;
+    shell?: ShellRunOptions;
   }) {}
 
   private get desktop() { return this.ctx.desktop; }
@@ -2073,6 +2081,8 @@ class StepRunner {
         return this.waitStep(step);
       case 'assert':
         return this.assertStep(step);
+      case 'shell':
+        return this.shellStep(step);
       case 'open_system_surface':
       case 'surface_press':
         throw new Fault('SURFACE_UNSUPPORTED',
@@ -2689,7 +2699,7 @@ class StepRunner {
     point: Point,
   ): ElementLocator | undefined {
     const next = this.upcomingStep;
-    if (next === undefined || next.kind === 'gap' || next.scope.kind !== 'window' ||
+    if (next === undefined || next.kind === 'gap' || next.kind === 'shell' || next.scope.kind !== 'window' ||
         next.scope.app !== 'com.apple.finder' ||
         next.scope.windowKey !== binding.windowKey) return undefined;
     const wanted = next.scope.windowTitle.trim();
@@ -3725,6 +3735,36 @@ class StepRunner {
       stateCheck,
     };
   }
+
+  /** One local user-mode shell step; no desktop scope or focus is involved. */
+  private async shellStep(step: Extract<StepV2, { kind: 'shell' }>): Promise<StepOutcome> {
+    const options = this.ctx.shell;
+    if (!options?.allowShell) {
+      throw new Fault('SHELL_NOT_ALLOWED', 'Shell steps require --allow-shell', true);
+    }
+    const directory = await privateShellDirectory();
+    try {
+      const input = step as unknown as ShellInput;
+      const plan = await planShellStep(input, {
+        baseDir: options.baseDir,
+        hostEnv: options.hostEnv ?? process.env,
+        tempDir: directory,
+      });
+      const outcome = await runShell(plan, {
+        signal: this.signal,
+        budget: shellBudget(),
+        canCapture: options.captureOutput === true && !hasShellSecrets(input),
+      });
+      return {
+        status: outcome.status === 'passed' ? 'passed' : 'failed',
+        ...(outcome.code === undefined ? {} : { code: outcome.code }),
+        ...(outcome.message === undefined ? {} : { message: outcome.message }),
+        shell: outcome.shell as NonNullable<StepResult['shell']>,
+      };
+    } finally {
+      await removeShellDirectory(directory);
+    }
+  }
 }
 
 /**
@@ -3871,6 +3911,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     ...(systemDialogVisible === undefined ? {} : { systemDialogVisible }),
     requireSecureState: flow.steps.some(step => step.kind === 'manual_checkpoint'),
     allowSyntheticEscape: options.allowSyntheticEscape ?? true,
+    ...(options.shell === undefined ? {} : { shell: options.shell }),
   });
 
   let status: ReportV2['status'] = 'passed';

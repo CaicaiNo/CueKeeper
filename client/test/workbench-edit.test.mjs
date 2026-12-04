@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -322,6 +323,31 @@ test('saveRevision writes a new sibling file and leaves the recording byte-ident
   await editor.saveRevision(explicit);
   assert.equal((await stat(explicit)).isFile(), true);
   assert.deepEqual(await readFile(path), rawBefore);
+});
+
+test('auto-save keeps one stable working copy, supports revert and inserts shell steps', async t => {
+  const { root, path, editor } = await fixture(t);
+  const rawBefore = await readFile(path);
+  editor.updateStep('type-address', {
+    target: { kind: 'element', role: 'textfield', name: 'Address field' },
+  });
+  const saved = await editor.saveWorkingCopy();
+  assert.equal(saved.path, join(root, 'flow.edited.json'));
+  assert.equal(existsSync(saved.path), true);
+  assert.equal(editor.replayTarget().kind, 'revision');
+  assert.deepEqual(await readFile(path), rawBefore, 'auto-save never rewrites the recording');
+
+  assert.equal(editor.revert(), true);
+  assert.equal(editor.replayTarget().path, path);
+  await editor.saveWorkingCopy();
+  assert.deepEqual(await readFile(path), rawBefore);
+
+  editor.insertStep(0, { id: 'shell-1', kind: 'shell', shell: true, command: 'printf ok' });
+  assert.equal(editor.flow.steps[0].kind, 'shell');
+  editor.replaceStep('shell-1', { id: 'ignored', kind: 'shell', shell: true, command: 'printf changed' });
+  assert.equal(editor.flow.steps[0].id, 'shell-1');
+  assert.equal(editor.flow.steps[0].command, 'printf changed');
+  assert.equal(editor.validate().ok, true);
 });
 
 test('drag endpoints use the same element target rules', async t => {

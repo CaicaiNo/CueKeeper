@@ -922,9 +922,24 @@ async function v2Save() {
     renderV2();
     renderTimeline();
     renderInspector();
-    status(`已保存工作流 · ${result.output}`, 'success');
+    status(`已另存修订 · ${result.output}`, 'success');
   } catch (error) {
     status(error.message, 'error');
+  }
+}
+
+async function v2Revert() {
+  const result = await api('v2/revert', { session: state.session.id }).catch(error => {
+    status(error.message, 'error');
+    return undefined;
+  });
+  if (result?.flow) {
+    state.v2 = result;
+    retireDryRunReport();
+    renderV2();
+    renderTimeline();
+    renderInspector();
+    status('已回退到录制版本，并自动保存', 'success');
   }
 }
 
@@ -966,7 +981,6 @@ async function v2Delete(stepId) {
     throw new Error('流程至少保留一个步骤。');
   }
   await v2Edit({ kind: 'delete', id: stepId });
-  await v2Save();
 }
 
 /** A step delete is one confirmation dialog, then the workflow saves itself. */
@@ -1136,7 +1150,7 @@ function applyTemplateDialog(template) {
       field(`${parameter.label}（${parameter.name}）`, control)),
     field('新工作流名称', name),
     state.v2?.dirty
-      ? muted('当前工作流有未保存修改；应用模板会切换到新会话，请先保存要保留的修改。')
+      ? muted('应用模板会切换到新会话；当前编辑已自动保存。')
       : undefined,
     muted('应用会写入一条新的「全局录制」工作流并切换当前会话；模板文件与原始录制都不会改变。'),
   ], '应用', async () => {
@@ -1333,7 +1347,8 @@ function renderV2() {
     el('div', { className: 'v2-copy' },
       el('strong', {}, v2StepLabel(step, appLabel)),
       el('small', { className: 'muted' },
-        `${step.kind === 'gap' ? gapReason(step.code) : v2ScopeText(step.scope)}`,
+        `${step.kind === 'gap' ? gapReason(step.code)
+          : step.kind === 'shell' ? 'Shell 命令' : v2ScopeText(step.scope)}`,
         pointConfirmChip(step))),
     statusCell(entry, stateCheckLabel(entry?.stateCheck)),
     rowActions(step));
@@ -1350,7 +1365,7 @@ function renderV2() {
     el('div', { className: 'v2-header' },
       el('h2', { className: 'card-title' }, el('span', { className: 'sec' }, '03'), ' 时间线'),
       stateChip(dirty ? 'inferred' : 'confirmed',
-        dirty ? '未保存修改' : diff.changed ? '已保存工作流' : '与录制一致'),
+        dirty ? '正在自动保存' : diff.changed ? '已自动保存' : '与录制一致'),
       state.v2Running
         ? stateChip(state.v2Checkpoint ? 'inferred' : 'confirmed',
           state.v2Checkpoint ? '等待人工授权' : '回放中')
@@ -1363,9 +1378,14 @@ function renderV2() {
       filter,
       button('撤销', () => void v2Undo(), { style: 'small', icon: 'undo', disabled: busy || !editor.canUndo }),
       button('重做', () => void v2Redo(), { style: 'small', icon: 'refresh', disabled: busy || !editor.canRedo }),
+      button('回退到录制', () => void v2Revert(), {
+        style: 'small', icon: 'clock', disabled: busy || !diff.changed,
+        title: '放弃所有编辑，回到录制版本并自动保存',
+      }),
       button('插入步骤', () => v2InsertDialog(), { style: 'small', icon: 'plus', disabled: busy }),
-      button('保存工作流', () => void v2Save(), {
-        style: 'small', icon: 'save', disabled: busy || !dirty,
+      button('另存修订', () => void v2Save(), {
+        style: 'small', icon: 'save', disabled: busy,
+        title: '编辑会自动保存；这里另存一份带时间戳的修订',
       }),
       state.templateMode
         ? button('保存模板', () => v2SaveTemplate(), {
@@ -1404,7 +1424,7 @@ function renderV2() {
       state.templateMode
         ? muted('模板标记模式：每行左侧的 {} 图标用来选中要变成变量的值；保存模板只生成副本，当前工作流不变。')
         : undefined,
-      muted('拖拽行可排序；点击行后「插入步骤」接在其后。未保存的修改在离开页面前会提示。')));
+      muted('拖拽行可排序；点击行后「插入步骤」接在其后。编辑会自动保存，可用撤销、重做或回退到录制。')));
   v2RenderedFlow = flowKey;
   const nextRows = v2Section.querySelector('.v2-rows');
   if (nextRows) nextRows.scrollTop = scrollTop;
@@ -1595,9 +1615,9 @@ async function v2LiveDialog() {
     el('div', { className: 'actions' }, saveCredential, clearCredential)) : undefined;
   openDialog('实时回放全局录制流程', [
     muted(!live
-      ? '当前有未保存的修改，请先保存工作流。'
+      ? '自动保存尚未完成，请稍后重试。'
       : live.revision
-        ? `将回放已保存的工作流：${live.path}`
+        ? `将回放自动保存的工作流：${live.path}`
         : `将直接回放导入的录制文件：${live.path}`),
     muted('会占用前台并可能触发 macOS 权限提示；运行期间点「停止回放」会中断 CLI。'),
     ...(storedWarning ? [muted(`已存参数值读取失败，本次请手动填写：${storedWarning}`)] : []),
@@ -1619,7 +1639,7 @@ async function v2LiveDialog() {
   ], '开始回放', async () => {
     if (!stillCurrent()) throw new Error('当前工作流已切换，请重新打开回放弹窗。');
     if (!confirmed.checked) throw new Error('确认后才会开始实时回放。');
-    if (!state.v2?.live) throw new Error('当前有未保存的修改，请先保存工作流。');
+    if (!state.v2?.live) throw new Error('自动保存尚未完成，请稍后重试。');
     // Values are submitted verbatim: trimming silently changed a filename or a
     // URL that legitimately began or ended with a space. Only emptiness blocks.
     const filled = [...controls.entries()].map(([name, control]) => [name, control.node.value]);
@@ -1721,6 +1741,7 @@ function v2EditDialog(step) {
     case 'key': return v2KeyDialog(step);
     case 'wait': return v2WaitDialog(step);
     case 'assert': return v2AssertDialog(step);
+    case 'shell': return v2ShellDialog(step);
     case 'launch_app': case 'activate_app': case 'focus_window':
     case 'open_system_surface': case 'surface_press':
       return v2ScopeDialog(step);
@@ -1730,13 +1751,41 @@ function v2EditDialog(step) {
   }
 }
 
+/** Edit one v2 shell step as a single command plus timeout. */
+function v2ShellDialog(step) {
+  const command = el('textarea', {
+    className: 'textarea', rows: 5, maxLength: 16384,
+    value: step.shell === true ? step.command : (step.argv ?? []).join(' '),
+  });
+  const timeout = el('input', {
+    type: 'number', className: 'input input-sm', min: '1', max: '120000', step: '1000',
+    value: String(step.timeoutMs ?? 30000),
+  });
+  openDialog(withStepId('编辑 Shell 步骤', step), [
+    field('Shell 命令', command),
+    field('超时（毫秒）', timeout),
+    muted('Shell 步骤在本地用户态执行；实时回放需要工作台以 --allow-shell 启动。'),
+  ], '应用', async () => {
+    if (!command.value.trim()) throw new Error('填写 Shell 命令。');
+    const timeoutMs = Number(timeout.value);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
+      throw new Error('超时需为 1–120000 毫秒。');
+    }
+    const { argv: _argv, ...rest } = step;
+    return v2Call('v2/replace', {
+      id: step.id,
+      step: { ...rest, kind: 'shell', shell: true, command: command.value, timeoutMs },
+    });
+  });
+}
+
 /** A step without an editor still opens its facts under the same id. */
 function v2StepFactsDialog(step) {
   openDialog(withStepId('步骤详情（只读）', step), [
     infoList([
       ['步骤 id', step.id],
       ['动作', v2StepLabel(step, appLabel)],
-      ['作用域', step.kind === 'gap' ? '缺口' : v2ScopeText(step.scope)],
+      ['作用域', step.kind === 'gap' ? '缺口' : step.kind === 'shell' ? 'Shell 命令' : v2ScopeText(step.scope)],
     ], 'meta-grid'),
     v2PickEntry(step),
     muted('这一步目前没有可视化编辑器；可在 flow 文件里修改后重新导入。'),
@@ -2417,7 +2466,6 @@ function v2DeleteGapDialog(step) {
   const removeGap = async () => {
     if (!confirmed.checked || onlyStep) return;
     if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
-    await v2Save();
     gapDialog.close();
     status(`已移除缺口 ${step.id} 并自动保存；可用「撤销」恢复。`, 'success');
   };
@@ -2455,7 +2503,6 @@ function v2GapDialog(step) {
   const removeGap = async () => {
     if (!confirmed.checked || onlyStep) return;
     if (!await gapDialog.run(() => v2Edit({ kind: 'delete', id: step.id }))) return;
-    await v2Save();
     // Only the dialog that asked may close: a late answer must not close the
     // import dialog the operator opened meanwhile.
     gapDialog.close();
@@ -2501,19 +2548,25 @@ function v2GapDialog(step) {
 
 function v2InsertDialog() {
   const anchor = v2SelectedStep() ?? v2Steps().at(-1);
-  const anchorScope = anchor && anchor.kind !== 'gap' ? anchor.scope : undefined;
+  const anchorScope = anchor && anchor.kind !== 'gap' && anchor.kind !== 'shell' ? anchor.scope : undefined;
   const kind = select([...V2_INSERT_KINDS.entries()]);
   const app = input({ value: anchorScope?.app ?? '', maxLength: 256, placeholder: 'com.apple.TextEdit' });
+  const appBox = field('App 标识', app);
   const title = input({ value: anchorScope?.kind === 'window' ? anchorScope.windowTitle : '', maxLength: 256 });
   const key = input({ value: anchorScope?.kind === 'window' ? anchorScope.windowKey : '', maxLength: 64 });
   const titleBox = field('窗口标题', title);
   const keyBox = field('windowKey', key);
+  const command = el('textarea', { className: 'textarea', rows: 4, maxLength: 16384, placeholder: 'echo hello' });
+  const commandBox = field('Shell 命令', command);
   const timeout = el('input', { type: 'number', className: 'input input-sm', min: '1000', max: '1800000', step: '1000', value: '15000' });
   const timeoutBox = field('等待超时（毫秒）', timeout);
   const sync = () => {
+    const shell = kind.value === 'shell';
     const appScope = kind.value === 'launch_app' || kind.value === 'activate_app';
-    showControlGroup(titleBox, !appScope);
-    showControlGroup(keyBox, !appScope);
+    showControlGroup(appBox, !shell);
+    showControlGroup(titleBox, !shell && !appScope);
+    showControlGroup(keyBox, !shell && !appScope);
+    showControlGroup(commandBox, shell);
     showControlGroup(timeoutBox, kind.value === 'wait');
   };
   kind.onchange = sync;
@@ -2527,13 +2580,23 @@ function v2InsertDialog() {
     return { kind: 'window', app: app.value.trim(), windowTitle: title.value.trim(), windowKey: key.value.trim() };
   };
   openDialog('插入步骤', [
-    field('类型', kind), field('App 标识', app), titleBox, keyBox, timeoutBox,
+    field('类型', kind), appBox, titleBox, keyBox, commandBox, timeoutBox,
     muted(anchor ? `插入到 ${anchor.id} 之后。` : '插入到流程末尾。'),
   ], '插入', async () => {
     const index = anchor ? v2Steps().findIndex(entry => entry.id === anchor.id) + 1 : v2Steps().length;
     const timeoutMs = Number(timeout.value);
     if (kind.value === 'wait' && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 1800000)) {
       throw new Error('超时需为 1000–1800000 毫秒。');
+    }
+    if (kind.value === 'shell') {
+      if (!command.value.trim()) throw new Error('填写 Shell 命令。');
+      return v2Edit({
+        kind: 'insert', index,
+        step: {
+          id: id('shell'), kind: 'shell', shell: true, command: command.value,
+          ...(anchor?.atMs === undefined ? {} : { atMs: anchor.atMs }),
+        },
+      });
     }
     const step = stepTemplate(kind.value, {
       id: id(kind.value), scope: scopeValue(),
@@ -2910,12 +2973,12 @@ function mergeDialog(rows) {
 /** The window a built-in insert should default to: a window of the target app. */
 function builtinScopeDefault(item) {
   const anchor = v2SelectedStep() ?? v2Steps().at(-1);
-  const anchorScope = anchor && anchor.kind !== 'gap' && anchor.scope.kind === 'window'
+  const anchorScope = anchor && anchor.kind !== 'gap' && anchor.kind !== 'shell' && anchor.scope.kind === 'window'
     ? anchor.scope : undefined;
   const matches = scope => item.app === undefined || scope.app === item.app;
   if (anchorScope && matches(anchorScope)) return anchorScope;
   const windows = v2Steps()
-    .filter(step => step.kind !== 'gap' && step.scope.kind === 'window')
+    .filter(step => step.kind !== 'gap' && step.kind !== 'shell' && step.scope.kind === 'window')
     .map(step => step.scope)
     .filter(matches);
   if (windows.length) return windows.at(-1);
