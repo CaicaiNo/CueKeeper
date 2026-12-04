@@ -290,7 +290,8 @@ export class TaskRunner {
       const raw = await readFile(source, 'utf8');
       await writeFile(flowPath, raw, { mode: 0o600 });
       const flow = JSON.parse(raw) as { version?: unknown };
-      const args = ['run', flowPath, '--json', '--progress'];
+      const reportPath = join(directory, 'report.json');
+      const args = ['run', flowPath, '--json', '--progress', '--report', reportPath];
       if (step.dryRun === true) args.push('--dry-run');
       else {
         args.push('--headed');
@@ -301,13 +302,13 @@ export class TaskRunner {
         await writeFile(inputPath, `${JSON.stringify(step.inputs)}\n`, { mode: 0o600 });
         args.push('--inputs', inputPath);
       }
-      return await this.runFlowProcess(step.id, args, directory);
+      return await this.runFlowProcess(step.id, args, directory, reportPath);
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(() => {});
     }
   }
 
-  private runFlowProcess(stepId: string, args: string[], cwd: string): Promise<StepResult> {
+  private runFlowProcess(stepId: string, args: string[], cwd: string, reportPath?: string): Promise<StepResult> {
     const cliPath = this.options.cliPath ?? fileURLToPath(new URL('../cli.js', import.meta.url));
     return new Promise<StepResult>((resolve) => {
       const child = this.spawn(process.execPath, [cliPath, ...args], {
@@ -347,6 +348,18 @@ export class TaskRunner {
           // so key off the report shape rather than the ok flag.
           finalReport = value.data as typeof finalReport;
           this.flowReportValue = value.data as Record<string, unknown>;
+        }
+      };
+      const loadReportFile = async () => {
+        if (!reportPath) return;
+        try {
+          const parsed = JSON.parse(await readFile(reportPath, 'utf8')) as Record<string, unknown>;
+          if (parsed && typeof parsed.status === 'string') {
+            finalReport = parsed as typeof finalReport;
+            this.flowReportValue = parsed;
+          }
+        } catch {
+          // The stdout report remains the fallback for an older or interrupted CLI.
         }
       };
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
@@ -391,7 +404,7 @@ export class TaskRunner {
       });
       child.once('close', (code, signal) => {
         if (stdoutBuffer.trim()) onLine(stdoutBuffer);
-        finish(code, signal);
+        void loadReportFile().finally(() => finish(code, signal));
       });
       // Cancellation is handled by the runner's cancel() through currentAbort;
       // the child group gets SIGTERM directly there.

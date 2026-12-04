@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   AgentEvent, AgentHello, AgentSyncRequest, AgentSyncResponse, EnrollRequest, EnrollResponse,
   TaskResult, UpdateManifest,
@@ -178,9 +179,10 @@ export class AgentHttp {
 
   /** Upload the final workflow report (v1/v2 JSON) for a finished task. */
   async uploadReport(taskId: string, body: string): Promise<TaskResult> {
+    const sha256 = createHash('sha256').update(body).digest('hex');
     const response = await this.request(paths.agentTaskReport(taskId), {
       method: 'PUT', body,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Report-Sha256': sha256 },
     });
     return await response.json() as TaskResult;
   }

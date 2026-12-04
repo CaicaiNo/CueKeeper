@@ -102,6 +102,7 @@ test('a finished task uploads its workflow report once', async t => {
   };
   const runtime = new AgentRuntime({
     config: config(root), configPath: join(root, 'agent.json'), http,
+    reportDir: join(root, 'reports'),
     sleep: async () => undefined,
     runner: () => ({
       update() {}, pause() {}, resume() {}, cancel() {},
@@ -114,6 +115,143 @@ test('a finished task uploads its workflow report once', async t => {
   controller.abort();
   await started;
   assert.deepEqual(uploads, [{ taskId: 'tsk_report', body: '{"flowId":"f"}' }]);
+  const kept = join(root, 'reports', 'tsk_report.json');
+  assert.equal(readFileSync(kept, 'utf8'), '{"flowId":"f"}');
+  assert.equal(statSync(kept).mode & 0o777, 0o600);
+});
+
+test('a transient report upload failure is retried and the local report is kept', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const attempts = [];
+  const task = {
+    id: 'tsk_retry_report', clientId: 'cli_test', name: 'report retry', state: 'assigned', revision: 1,
+    flowId: 'f', flowSha256: 'a'.repeat(64), flowHash: 'b'.repeat(64),
+    steps: [{ id: 's1', kind: 'flow', flowId: 'f', flowSha256: 'a'.repeat(64) }],
+    stepStates: [{ stepId: 's1', kind: 'flow', state: 'pending' }],
+    counts: { total: 1, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: 1 },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  let firstSync = true;
+  const http = {
+    async sync() {
+      const tasks = firstSync ? [task] : [];
+      firstSync = false;
+      return syncResponse({ tasks });
+    },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async uploadReport(taskId, body) {
+      attempts.push({ taskId, body });
+      if (attempts.length < 3) throw new Error('network reset');
+      return {};
+    },
+    async *stream(signal) { while (!signal.aborted) await sleep(5); },
+  };
+  const runtime = new AgentRuntime({
+    config: config(root), configPath: join(root, 'agent.json'), http,
+    reportDir: join(root, 'reports'), reportUploadAttempts: 4,
+    sleep: async () => undefined,
+    runner: () => ({
+      update() {}, pause() {}, resume() {}, cancel() {},
+      run: async () => ({ total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, notCompleted: 0 }),
+      report: () => ({ body: '{"flowId":"f","flowSha256":"' + 'b'.repeat(64) + '"}', flowSha256: 'b'.repeat(64) }),
+    }),
+  });
+  const started = runtime.start(controller.signal);
+  const deadline = Date.now() + 2_000;
+  while (attempts.length < 3 && Date.now() < deadline) await sleep(5);
+  controller.abort();
+  await started;
+  assert.equal(attempts.length, 3);
+  assert.equal(readFileSync(join(root, 'reports', 'tsk_retry_report.json'), 'utf8').includes('"flowId":"f"'), true);
+});
+
+test('a report that never uploads is kept locally after the retry budget', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  let attempts = 0;
+  const task = {
+    id: 'tsk_offline_report', clientId: 'cli_test', name: 'report offline', state: 'assigned', revision: 1,
+    flowId: 'f', flowSha256: 'a'.repeat(64), flowHash: 'b'.repeat(64),
+    steps: [{ id: 's1', kind: 'flow', flowId: 'f', flowSha256: 'a'.repeat(64) }],
+    stepStates: [{ stepId: 's1', kind: 'flow', state: 'pending' }],
+    counts: { total: 1, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: 1 },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  let firstSync = true;
+  const http = {
+    async sync() {
+      const tasks = firstSync ? [task] : [];
+      firstSync = false;
+      return syncResponse({ tasks });
+    },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async uploadReport() { attempts += 1; throw new Error('offline'); },
+    async *stream(signal) { while (!signal.aborted) await sleep(5); },
+  };
+  const runtime = new AgentRuntime({
+    config: config(root), configPath: join(root, 'agent.json'), http,
+    reportDir: join(root, 'reports'), reportUploadAttempts: 2,
+    sleep: async () => undefined,
+    runner: () => ({
+      update() {}, pause() {}, resume() {}, cancel() {},
+      run: async () => ({ total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, notCompleted: 0 }),
+      report: () => ({ body: '{"flowId":"f","flowSha256":"' + 'b'.repeat(64) + '"}', flowSha256: 'b'.repeat(64) }),
+    }),
+  });
+  const started = runtime.start(controller.signal);
+  const deadline = Date.now() + 2_000;
+  while (attempts < 2 && Date.now() < deadline) await sleep(5);
+  controller.abort();
+  await started;
+  assert.equal(attempts, 2);
+  assert.equal(readFileSync(join(root, 'reports', 'tsk_offline_report.json'), 'utf8').includes('"flowId":"f"'), true);
+});
+
+test('a report whose workflow digest does not match the task is not uploaded', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const uploads = [];
+  const task = {
+    id: 'tsk_mismatch', clientId: 'cli_test', name: 'report mismatch', state: 'assigned', revision: 1,
+    flowId: 'f', flowSha256: 'a'.repeat(64), flowHash: 'b'.repeat(64),
+    steps: [{ id: 's1', kind: 'flow', flowId: 'f', flowSha256: 'a'.repeat(64) }],
+    stepStates: [{ stepId: 's1', kind: 'flow', state: 'pending' }],
+    counts: { total: 1, passed: 0, failed: 0, blocked: 0, skipped: 0, notCompleted: 1 },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  let firstSync = true;
+  const http = {
+    async sync() {
+      const tasks = firstSync ? [task] : [];
+      firstSync = false;
+      return syncResponse({ tasks });
+    },
+    async events() { return { accepted: 0, lastSeq: 0 }; },
+    async update() { return { available: false }; },
+    async uploadReport(taskId, body) { uploads.push({ taskId, body }); return {}; },
+    async *stream(signal) { while (!signal.aborted) await sleep(5); },
+  };
+  const runtime = new AgentRuntime({
+    config: config(root), configPath: join(root, 'agent.json'), http,
+    reportDir: join(root, 'reports'),
+    sleep: async () => undefined,
+    runner: () => ({
+      update() {}, pause() {}, resume() {}, cancel() {},
+      run: async () => ({ total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, notCompleted: 0 }),
+      report: () => ({ body: '{"flowId":"f"}', flowSha256: 'c'.repeat(64) }),
+    }),
+  });
+  const started = runtime.start(controller.signal);
+  await sleep(30);
+  controller.abort();
+  await started;
+  assert.deepEqual(uploads, []);
 });
 
 test('reconnect retries the stream with backoff and accepts a fresh hello', async t => {

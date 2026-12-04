@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { ReadableStream } from 'node:stream/web';
 import test from 'node:test';
@@ -62,6 +63,18 @@ test('the agent HTTP client enrolls, syncs, posts events, transfers flows and st
       }
       return;
     }
+    if (url.pathname === '/api/v1/agent/tasks/tsk_1/report') {
+      assert.equal(request.method, 'PUT');
+      assert.equal(request.headers['content-type'], 'application/json');
+      assert.equal(request.headers['x-report-sha256'], createHash('sha256').update(body).digest('hex'));
+      assert.equal(body, '{"flowId":"f","flowSha256":"abc","status":"passed","mode":"replay"}');
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({
+        format: 'json', sha256: request.headers['x-report-sha256'], bytes: body.length,
+        flowId: 'f', status: 'passed', mode: 'replay', uploadedAt: new Date().toISOString(), viewer: true,
+      }));
+      return;
+    }
     if (url.pathname === '/api/v1/agent/update') {
       response.end(JSON.stringify({
         available: true, currentVersion: '0.1.0',
@@ -101,6 +114,8 @@ test('the agent HTTP client enrolls, syncs, posts events, transfers flows and st
   }]);
   assert.equal(events.accepted, 1);
   await client.uploadFlow('a'.repeat(64), Buffer.from('{"flow":true}'));
+  const report = await client.uploadReport('tsk_1', '{"flowId":"f","flowSha256":"abc","status":"passed","mode":"replay"}');
+  assert.equal(report.format, 'json');
   assert.equal(Buffer.from(await client.downloadFlow('a'.repeat(64))).toString('utf8'), '{"flow":true}');
   const manifest = await client.update({ version: '0.1.0' });
   assert.equal(manifest.available, true);

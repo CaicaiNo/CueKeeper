@@ -31,6 +31,10 @@ export interface AgentRuntimeOptions {
   autoUpdate?: boolean;
   http?: AgentHttp;
   sleep?: Sleep;
+  /** Local copy of every workflow report, kept after upload for recovery. */
+  reportDir?: string;
+  /** Upload attempts per report before it is left for manual recovery. */
+  reportUploadAttempts?: number;
   runner?: (task: TaskRecord, allowShell: boolean) => TaskRunner;
   log?: (level: 'info' | 'warn', message: string) => void;
   reconnectBaseMs?: number;
@@ -70,6 +74,7 @@ export class AgentRuntime {
   private readonly flowsDir: string;
   private readonly allowShell: boolean;
   private readonly configPath: string;
+  private readonly reportDir: string;
 
   constructor(private readonly options: AgentRuntimeOptions) {
     this.http = options.http ?? new AgentHttp({ server: options.config.server, token: options.config.token });
@@ -80,6 +85,7 @@ export class AgentRuntime {
     this.flowsDir = options.flowsDir ?? options.config.flowsDir ?? defaultFlowsDir();
     this.allowShell = options.allowShell === true;
     this.configPath = options.configPath ?? defaultAgentConfigPath();
+    this.reportDir = options.reportDir ?? join(this.configHome, 'agent-reports');
   }
 
   status(): AgentStatus {
@@ -235,18 +241,52 @@ export class AgentRuntime {
     });
   }
 
-  /** Upload a workflow report after its task finishes; report failures never retry the task. */
+  /**
+   * Upload a workflow report after its task finishes. The report is written
+   * locally first, then retried on transient failures; a failed upload never
+   * reruns the task and the local copy stays available for recovery.
+   */
   private async uploadReport(runner: TaskRunner, task: TaskRecord): Promise<void> {
     const report = typeof runner.report === 'function' ? runner.report() : undefined;
     if (!report) return;
-    if (task.flowHash !== undefined && report.flowSha256 !== undefined && report.flowSha256 !== task.flowHash) {
+    if (task.flowHash !== undefined && report.flowSha256 !== task.flowHash) {
       this.log('warn', `report for ${task.id} belongs to another workflow; not uploaded`);
       return;
     }
+    const kept = await this.keepReport(task.id, report.body);
+    const attempts = Math.max(1, Math.min(10, this.options.reportUploadAttempts ?? 4));
+    let attempt = 0;
+    let lastError: unknown;
+    while (attempt < attempts) {
+      attempt += 1;
+      try {
+        await this.http.uploadReport(task.id, report.body);
+        return;
+      } catch (error) {
+        lastError = error;
+        const retryable = !(error instanceof AgentApiError) || error.retryable;
+        if (!retryable || attempt >= attempts) break;
+        await this.sleep(Math.min(5_000, 250 * 2 ** (attempt - 1))).catch(() => undefined);
+      }
+    }
+    const reason = lastError instanceof Error ? lastError.message : String(lastError);
+    this.log('warn',
+      `report upload for ${task.id} failed after ${attempt} attempt(s)${kept ? ' and was kept locally' : ''}: ${reason}`);
+  }
+
+  /** A private, task-addressed copy of the report body. Never log the path. */
+  private async keepReport(taskId: string, body: string): Promise<boolean> {
+    const safe = taskId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) ||
+      sha256Hex(Buffer.from(taskId)).slice(0, 16);
     try {
-      await this.http.uploadReport(task.id, report.body);
+      await mkdir(this.reportDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(this.reportDir, `${safe}.json`), body, { mode: 0o600 });
+      return true;
     } catch (error) {
-      this.log('warn', `report upload for ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+      // Never log the path or an fs message that may contain it.
+      const code = (error as NodeJS.ErrnoException).code ?? 'ERROR';
+      this.log('warn', `report for ${taskId} could not be kept locally (${code})`);
+      return false;
     }
   }
 

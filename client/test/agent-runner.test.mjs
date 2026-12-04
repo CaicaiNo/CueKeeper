@@ -147,6 +147,49 @@ console.log(JSON.stringify({ ok: true, data: { flowId: 'agent-flow', flowSha256:
   assert.equal(JSON.parse(report.body).flowId, 'agent-flow');
 });
 
+test('a workflow containing a shell step is passed to the CLI as one flow', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-flow-shell-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const flowPath = join(root, 'flow.json');
+  const flow = {
+    version: 1, id: 'shell-flow', name: 'Shell flow',
+    target: { app: 'com.example.Shell', window: 'Fixture' },
+    steps: [{ id: 'shell-1', kind: 'shell', argv: ['/bin/echo', 'ok'] }],
+  };
+  writeFileSync(flowPath, JSON.stringify(flow));
+  const argsPath = join(root, 'args.json');
+  const cli = join(root, 'fake-cli.mjs');
+  writeFileSync(cli, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify({
+  args, flow: JSON.parse(readFileSync(args[1], 'utf8')),
+}));
+const reportPath = args[args.indexOf('--report') + 1];
+writeFileSync(reportPath, JSON.stringify({
+  flowId: 'shell-flow', flowSha256: '${'d'.repeat(64)}', status: 'passed', mode: 'replay',
+  entries: [{ id: 'shell-1', kind: 'shell', status: 'passed' }],
+}));
+console.log(JSON.stringify({ kind: 'step', entry: { id: 'shell-1', kind: 'shell', status: 'passed' } }));
+`, { mode: 0o700 });
+  chmodSync(cli, 0o700);
+  const steps = [{ id: 's1', kind: 'flow', flowId: 'shell-flow', flowSha256: 'a'.repeat(64) }];
+  const { runner, events, cleanup } = harness(task(steps), {
+    cliPath: cli, flowFile: async () => flowPath,
+  });
+  t.after(cleanup);
+  const counts = await runner.run();
+  const observed = JSON.parse(readFileSync(argsPath, 'utf8'));
+  assert.equal(observed.flow.steps[0].kind, 'shell');
+  assert.deepEqual(observed.flow.steps[0].argv, ['/bin/echo', 'ok']);
+  assert.ok(observed.args.includes('--report'));
+  assert.equal(observed.args.includes('--foreground'), false);
+  assert.equal(steps.length, 1);
+  assert.equal(counts.passed, 1);
+  assert.ok(events.some(event => event.type === 'flow.step' && event.entry.id === 'shell-1'));
+  assert.equal(runner.report().flowSha256, 'd'.repeat(64));
+});
+
 test('a failed flow keeps the report the CLI emitted with ok:false', async t => {
   const root = mkdtempSync(join(tmpdir(), 'cuekeeper-agent-flow-fail-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
