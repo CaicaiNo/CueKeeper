@@ -134,6 +134,25 @@ async function openWithAuth(path) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+async function previewFlow(sha256) {
+  if (!state.token) { openToken(); return; }
+  try {
+    const response = await fetch(`/api/v1/admin/flows/${encodeURIComponent(sha256)}`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (response.status === 401) { openToken(); throw new Error('unauthorized'); }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const text = await response.text();
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { /* show the raw text */ }
+    $('#flow-preview-title').textContent = parsed?.name || parsed?.id || '工作流详情';
+    $('#flow-preview-json').textContent = parsed ? JSON.stringify(parsed, null, 2) : text;
+    const dialog = $('#flow-preview');
+    dialog.dataset.sha256 = sha256;
+    if (!dialog.open) dialog.showModal();
+  } catch (error) { toast(error.message, true); }
+}
+
 async function loadOverview() {
   const data = await api('/api/v1/admin/overview');
   state.overview = data;
@@ -1281,6 +1300,12 @@ function bind() {
   $('#task-close').addEventListener('click', () => $('#task-dialog').close());
   $('#create-close').addEventListener('click', () => $('#create-dialog').close());
   $('#confirm-cancel').addEventListener('click', () => $('#confirm-dialog').close());
+  $('#flow-preview-download').addEventListener('click', () => {
+    const sha256 = $('#flow-preview').dataset.sha256;
+    if (!sha256) return;
+    downloadWithAuth(`/api/v1/admin/flows/${encodeURIComponent(sha256)}?download=1`, 'flow.json')
+      .catch(error => toast(error.message, true));
+  });
   $('#create-cancel').addEventListener('click', () => $('#create-dialog').close());
   $('#task-pause').addEventListener('click', () => void taskAction('pause'));
   $('#task-resume').addEventListener('click', () => void taskAction('resume'));
@@ -1377,8 +1402,7 @@ function bind() {
     const flowOpen = event.target.closest('[data-flow-open]');
     if (flowOpen) {
       event.preventDefault();
-      downloadWithAuth(`/api/v1/admin/flows/${encodeURIComponent(flowOpen.dataset.flowOpen)}?download=1`, 'flow.json')
-        .catch(error => toast(error.message, true));
+      void previewFlow(flowOpen.dataset.flowOpen);
       return;
     }
     const flowDispatch = event.target.closest('[data-flow-dispatch]');

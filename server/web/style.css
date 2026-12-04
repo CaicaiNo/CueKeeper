@@ -379,6 +379,18 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .detail h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
 
 #confirm-message { margin: 8px 0 0; line-height: 1.65; }
+#flow-preview-json {
+  margin: 8px 0 0;
+  background: var(--color-base-100);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 12px;
+  font: 11px/1.5 var(--mono);
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* ── 任务详情时间线 ───────────────────────────────────────────────────── */
 
