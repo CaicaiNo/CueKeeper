@@ -1230,7 +1230,12 @@ function renderCasePicker() {
   const blocked = chosen.filter(flow => flow.gapCount);
   $('#workflow-warning').hidden = blocked.length === 0;
   $('#workflow-warning').textContent = blocked.length ? `${blocked.map(flow => flow.name).join('、')} 有未解决缺口` : '';
-  $('#create-submit').disabled = chosen.length === 0;
+  $('#create-submit').disabled = chosen.length === 0 || chosen.some(flow => flow.gapCount);
+  const inputsBox = $('#create-inputs')?.closest('details');
+  if (inputsBox) {
+    inputsBox.hidden = chosen.length !== 1;
+    if (chosen.length !== 1) $('#create-inputs').value = '';
+  }
 }
 
 function renderClientChoices(prefillClient) {
@@ -1285,7 +1290,7 @@ async function createTask() {
   const clientIds = [...document.querySelectorAll('#client-choices input[name="client"]:checked')].map(input => input.value);
   if (!clientIds.length) throw new Error('至少选择一个客户端');
   let inputs;
-  const raw = $('#create-inputs').value.trim();
+  const raw = flows.length === 1 ? $('#create-inputs').value.trim() : '';
   if (raw) {
     try { inputs = JSON.parse(raw); } catch { throw new Error('输入参数不是合法 JSON'); }
     if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error('输入参数必须是 JSON 对象');
