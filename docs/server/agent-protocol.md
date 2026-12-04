@@ -136,6 +136,8 @@ Accept: text/event-stream
 | `release.available` | `{ release }` | 可选：立即提示/下载更新 |
 | `server.notice` | `{ level, message }` | 展示或记录 |
 
+`hello.tasks` 和 sync 响应里的 `tasks` 包含该客户端所有未终结任务（含 `queued`）。agent 只执行 `assigned`、`running`、`paused`；`queued` 只用于展示队列和断线恢复，不要提前执行。
+
 SSE 注释行 `: heartbeat` 每 `heartbeatIntervalMs` 发送一次。断线后客户端应指数退避重连，重连后以 `hello` 快照为准；服务端不重放旧事件。
 
 ### 4. 事件回传
