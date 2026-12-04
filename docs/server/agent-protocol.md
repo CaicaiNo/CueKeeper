@@ -45,7 +45,7 @@ cuekeeper agent update
 - 工作台按钮通过本地回环 `/api/agent/state|start|stop` 调用同一套逻辑；enrollment token 只在该回环请求里传递，不进入页面状态或日志。Agent 是工作台的子进程，工作台关闭时一并停止。通过工作台启动的 Agent 固定带 `--allow-shell --auto-update`，界面上不再提供这两个开关，也不提供单独的停止按钮。
 - 直接运行 CLI 的 `agent start` 默认不执行 Shell；必须显式加 `--allow-shell`，并且服务端 `settings.allowShell` 不能是 `false` 才会放行 Shell 步骤。
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
-- 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。服务端缺少的摘要会在 sync 后自动上传。
+- 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。sync 只上报清单，不会自动上传文档；管理员在客户端详情勾选工作流后，服务端发送 `flow.upload`，agent 只上传所选摘要。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传前在 `~/.cuekeeper/agent-reports/` 保留一份 0600 本地副本，并带上 `X-Report-Sha256`。瞬时失败按指数退避重试；最终失败只记日志并保留本地副本，不重跑任务。报告摘要与任务工作流不一致时不上传。纯 `shell` 任务的步骤结果仍通过事件回传。
 - 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、工作台标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
 
@@ -145,7 +145,7 @@ Authorization: Bearer <agent-token>
 }
 ```
 
-`missingFlows` 是服务端没有的摘要；agent 应逐个 `PUT /api/v1/agent/flows/{sha256}`。上传体必须与摘要对应的原始 JSON 字节完全一致。
+`missingFlows` 为兼容保留字段，现在恒为空；文档上传改由管理端选择性触发（见 `flow.upload`）。上传体必须与摘要对应的原始 JSON 字节完全一致。
 
 ### 3. SSE 连接
 
@@ -177,7 +177,8 @@ Accept: text/event-stream
 | `task.paused` | `{ taskId, revision }` | 当前步骤完成后暂停，不再启动下一步 |
 | `task.resumed` | `{ taskId, revision }` | 从当前步骤继续 |
 | `task.cancelled` | `{ taskId, revision, reason }` | 终止当前步骤并回传 `task.finished(cancelled)` |
-| `flow.sync` | `{}` | 重新执行一次 sync |
+| `flow.upload` | `{ sha256s }` | 从本地清单中按摘要上传指定工作流 |
+| `flow.sync` | `{}` | 旧版全量 sync；服务端不再发送 |
 | `release.available` | `{ release }` | 可选：立即提示/下载更新 |
 | `server.notice` | `{ level, message }` | 展示或记录 |
 
@@ -360,9 +361,9 @@ Content-Type: application/json
 - `GET /api/v1/admin/flows/{sha256}?download=1`：原始 JSON（附件）。
 - `DELETE /api/v1/admin/flows/{sha256}`：删除工作流文档。
 - `GET /api/v1/admin/clients/{id}/flows`：客户端本地清单及 `server` 是否已有文档。
-- `POST /api/v1/admin/clients/{id}/sync`：向在线客户端推送 `flow.sync`。
+- `POST /api/v1/admin/clients/{id}/flows/upload`：`{ sha256s }`，向在线客户端推送 `flow.upload`，只上传选中的工作流。
 
-跨机器复用：管理员从客户端 A 同步工作流 → 在任务步骤中选择该 `flowSha256` → 下发给客户端 B；B 通过 `GET /api/v1/agent/flows/{sha256}` 获取后再执行。
+跨机器复用：管理员在客户端 A 详情里勾选需要的本地工作流同步到服务端 → 在任务里选择该 `flowSha256` → 下发给客户端 B；B 通过 `GET /api/v1/agent/flows/{sha256}` 获取后再执行。
 
 ## 发布 / 自动更新
 

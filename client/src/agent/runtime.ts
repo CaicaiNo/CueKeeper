@@ -166,9 +166,6 @@ export class AgentRuntime {
     this.options.config.lastSyncAt = new Date().toISOString();
     this.options.config.lastVersion = version;
     await writeAgentConfig(this.options.config, this.configPath).catch(() => undefined);
-    for (const warning of await uploadMissingFlows(this.http, inventory, response.missingFlows)) {
-      this.log('warn', warning);
-    }
     if (response.update.available && this.options.autoUpdate) {
       await this.applyUpdate(response.update, signal);
     } else if (response.update.available) {
@@ -358,6 +355,23 @@ export class AgentRuntime {
     if (event === 'http.request') {
       const value = data as { request?: AgentHttpRequest };
       if (value.request) void this.forwardWorkbenchRequest(value.request, signal);
+      return;
+    }
+    if (event === 'flow.upload') {
+      const value = data as { sha256s?: unknown };
+      if (Array.isArray(value.sha256s)) {
+        await this.uploadFlows(value.sha256s.filter((sha): sha is string => typeof sha === 'string'));
+      }
+    }
+  }
+
+  /** Upload exactly the workflows the admin selected. */
+  private async uploadFlows(sha256s: string[]) {
+    if (!sha256s.length) return;
+    const inventory = await scanFlowInventory(this.flowsDir);
+    for (const warning of inventory.warnings) this.log('warn', warning);
+    for (const warning of await uploadMissingFlows(this.http, inventory, sha256s)) {
+      this.log('warn', warning);
     }
   }
 
