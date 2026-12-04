@@ -239,12 +239,24 @@ export class AgentRuntime {
     this.active = { runner, task: next };
     void runner.run().then(async () => {
       this.active = undefined;
+      await this.uploadTaskLog(runner, next);
       await this.uploadReport(runner, next);
       await this.sync(signal).catch(() => undefined);
     }, async error => {
       this.log('warn', `task ${next.id} stopped: ${error instanceof Error ? error.message : String(error)}`);
       this.active = undefined;
     });
+  }
+
+  /** Upload the runner's plain-text execution log, if it captured anything. */
+  private async uploadTaskLog(runner: TaskRunner, task: TaskRecord): Promise<void> {
+    const log = typeof runner.logText === 'function' ? runner.logText() : undefined;
+    if (!log) return;
+    try {
+      await this.http.uploadLog(task.id, log);
+    } catch (error) {
+      this.log('warn', `log upload for ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /**

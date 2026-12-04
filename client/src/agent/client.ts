@@ -187,6 +187,14 @@ export class AgentHttp {
     return await response.json() as TaskResult;
   }
 
+  /** Upload the plain-text execution log for one task. */
+  async uploadLog(taskId: string, body: string): Promise<void> {
+    await this.request(paths.agentTaskLog(taskId), {
+      method: 'PUT', body,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+
   /** Answer one `http.request` from the server's workbench mirror. */
   async proxyResponse(payload: AgentHttpResponse): Promise<void> {
     await this.request(paths.agentProxy, { method: 'POST', body: JSON.stringify(payload) });
