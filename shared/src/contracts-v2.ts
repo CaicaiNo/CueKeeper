@@ -242,6 +242,36 @@ const modifiers = T.Optional(T.Array(T.Union([
 const stepAtMs = T.Optional(T.Integer({ minimum: 0 }));
 const stepBase = { id, atMs: stepAtMs };
 
+// A v2 shell step has no desktop scope: it runs one local process between UI
+// steps. Only user-mode execution is accepted here; privileged shell stays on
+// the v1 test-item contract with its explicit sudo/root gates.
+const shellString = (minLength: number, maxLength: number) =>
+  T.String({ minLength, maxLength, pattern: '^[^\\u0000]*$' });
+const shellArgv = T.Array(shellString(0, 4096), { minItems: 1, maxItems: 65 });
+const shellCommand = shellString(1, 16_384);
+const shellCwd = shellString(1, 4096);
+const shellEnvKey = T.String({
+  pattern: '^(?!(?:HOME|USER|LOGNAME|TMPDIR|LANG|PATH|NODE_OPTIONS)$|(?:SUDO_|DYLD_|LD_|CUEKEEPER_))[A-Za-z_][A-Za-z0-9_]{0,63}$',
+});
+const shellEnv = T.Record(shellEnvKey, T.Union([
+  shellString(0, 4000),
+  object({ secretEnv: T.String({ pattern: '^CUEKEEPER_SECRET_[A-Z0-9_]{1,64}$' }) }),
+]), { additionalProperties: false, maxProperties: 32 });
+const shellTimeout = T.Optional(T.Integer({ minimum: 1, maximum: 120_000, default: 30_000 }));
+const shellExpectedExit = T.Optional(T.Integer({ minimum: 0, maximum: 255, default: 0 }));
+const shellStep = T.Union([
+  object({
+    ...stepBase, kind: T.Literal('shell'), shell: T.Optional(T.Literal(false)),
+    argv: shellArgv, cwd: T.Optional(shellCwd), env: T.Optional(shellEnv),
+    timeoutMs: shellTimeout, expectedExitCode: shellExpectedExit,
+  }),
+  object({
+    ...stepBase, kind: T.Literal('shell'), shell: T.Literal(true), command: shellCommand,
+    cwd: T.Optional(shellCwd), env: T.Optional(shellEnv),
+    timeoutMs: shellTimeout, expectedExitCode: shellExpectedExit,
+  }),
+]);
+
 const clickStep = object({
   ...stepBase, kind: T.Literal('click'), scope: windowScope, focusAfter,
   target: clickTarget, count: clickCount, button: clickButton,
@@ -402,7 +432,7 @@ const gapStep = object({ ...stepBase, kind: T.Literal('gap'), code: gapCodes });
 const step = T.Union([
   clickStep, typeStep, keyStep, scrollStep, dragStep, moveWindowStep, windowHoverStep, screenHoverStep, pasteStep,
   waitStep, assertStep, launchApp, activateApp, focusWindow, openSystemSurface,
-  surfacePress, manualCheckpoint, gapStep,
+  surfacePress, manualCheckpoint, gapStep, shellStep,
 ]);
 
 const intent = object({
@@ -454,7 +484,54 @@ const entryKind = T.Union([
   T.Literal('drag'), T.Literal('move_window'), T.Literal('hover'), T.Literal('paste'), T.Literal('wait'),
   T.Literal('assert'), T.Literal('launch_app'), T.Literal('activate_app'),
   T.Literal('focus_window'), T.Literal('open_system_surface'), T.Literal('surface_press'),
-  T.Literal('manual_checkpoint'), T.Literal('gap'),
+  T.Literal('manual_checkpoint'), T.Literal('gap'), T.Literal('shell'),
+]);
+const shellBytes = T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const shellOutput = T.Union([
+  object({
+    kind: T.Literal('text'), bytes: shellBytes, truncated: T.Boolean(),
+    text: shellString(0, 16_384),
+  }),
+  object({
+    kind: T.Union([T.Literal('binary'), T.Literal('omitted')]),
+    bytes: shellBytes, truncated: T.Boolean(),
+  }),
+]);
+const shellExecution = T.Union([
+  T.Literal('finished'), T.Literal('terminated'), T.Literal('unknown'),
+]);
+const shellResultV2 = T.Union([
+  object({
+    mode: T.Union([T.Literal('argv'), T.Literal('shell')]),
+    privilege: T.Literal('user'),
+    execution: T.Union([T.Literal('preview'), T.Literal('not-run')]),
+  }),
+  object({
+    mode: T.Union([T.Literal('argv'), T.Literal('shell')]),
+    privilege: T.Literal('user'),
+    cleanup: T.Optional(T.Union([T.Literal('complete'), T.Literal('unknown')])),
+    stdout: T.Optional(shellOutput), stderr: T.Optional(shellOutput),
+    warnings: T.Optional(T.Array(T.Literal('SHELL_OUTPUT_TRUNCATED'), { maxItems: 1 })),
+    execution: shellExecution,
+    exitCode: T.Integer({ minimum: 0, maximum: 255 }),
+  }),
+  object({
+    mode: T.Union([T.Literal('argv'), T.Literal('shell')]),
+    privilege: T.Literal('user'),
+    cleanup: T.Optional(T.Union([T.Literal('complete'), T.Literal('unknown')])),
+    stdout: T.Optional(shellOutput), stderr: T.Optional(shellOutput),
+    warnings: T.Optional(T.Array(T.Literal('SHELL_OUTPUT_TRUNCATED'), { maxItems: 1 })),
+    execution: shellExecution,
+    signal: T.String({ pattern: '^SIG[A-Z0-9]+$' }),
+  }),
+  object({
+    mode: T.Union([T.Literal('argv'), T.Literal('shell')]),
+    privilege: T.Literal('user'),
+    cleanup: T.Optional(T.Union([T.Literal('complete'), T.Literal('unknown')])),
+    stdout: T.Optional(shellOutput), stderr: T.Optional(shellOutput),
+    warnings: T.Optional(T.Array(T.Literal('SHELL_OUTPUT_TRUNCATED'), { maxItems: 1 })),
+    execution: shellExecution,
+  }),
 ]);
 const effectResult = object({
   kind: label,
@@ -567,6 +644,7 @@ const entry = object({
   focusAfter: T.Optional(T.Union([windowScope, appScope])),
   textMode: T.Optional(textMode),
   input: T.Optional(parameterName),
+  shell: T.Optional(shellResultV2),
   checkpoint: T.Optional(checkpointResult),
   stateCheck: T.Optional(stateCheckResult),
   intent: T.Optional(intentResult),
@@ -619,6 +697,7 @@ export type AppScope = Static<typeof appScope>;
 export type SurfaceScope = Static<typeof surfaceScope>;
 export type SurfaceKind = Static<typeof surfaceKind>;
 export type StepV2 = Static<typeof step>;
+export type ShellStepV2 = Static<typeof shellStep>;
 export type IntentV2 = Static<typeof intent>;
 export type ReportV2 = Static<typeof reportV2Schema>;
 export type ReportV2Entry = Static<typeof entry>;

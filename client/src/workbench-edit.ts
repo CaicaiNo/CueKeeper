@@ -32,7 +32,7 @@ function referencedApps(flow: FlowV2): Set<string> {
         (scope.surface === 'app_menu_bar' || scope.surface === 'app_context_menu')) apps.add(scope.app);
   };
   for (const step of flow.steps) {
-    if (step.kind === 'gap') continue;
+    if (step.kind === 'gap' || step.kind === 'shell') continue;
     add(step.scope);
     add((step as { focusAfter?: Scope }).focusAfter);
   }
@@ -187,7 +187,7 @@ export interface SaveRevisionResult {
 }
 
 const insertableKinds = new Set([
-  'click', 'type', 'key', 'wait', 'assert', 'launch_app', 'activate_app', 'focus_window',
+  'click', 'type', 'key', 'wait', 'assert', 'launch_app', 'activate_app', 'focus_window', 'shell',
 ]);
 const patchFields = new Set([
   'scope', 'target', 'from', 'to', 'focusAfter', 'text', 'input', 'key', 'modifiers',
@@ -250,7 +250,7 @@ function collectBinding(scope: Scope, stepId: string, field: ScopeBinding['field
 function windowBindings(flow: FlowV2): ScopeBinding[] {
   const out: ScopeBinding[] = [];
   for (const step of flow.steps) {
-    if (step.kind !== 'gap') collectBinding(step.scope, step.id, 'scope', out);
+    if (step.kind !== 'gap' && step.kind !== 'shell') collectBinding(step.scope, step.id, 'scope', out);
     if ('focusAfter' in step && step.focusAfter) collectBinding(step.focusAfter, step.id, 'focusAfter', out);
     if (step.kind === 'manual_checkpoint') collectBinding(step.resume.scope, step.id, 'resume', out);
   }
@@ -563,7 +563,7 @@ function pruneInput(draft: FlowV2, name: string | undefined) {
 }
 
 function stepScope(step: StepV2): Scope | undefined {
-  return step.kind === 'gap' ? undefined : step.scope;
+  return step.kind === 'gap' || step.kind === 'shell' ? undefined : step.scope;
 }
 
 function applyStepPatch(draft: FlowV2, index: number, patch: StepPatch) {
@@ -956,13 +956,14 @@ export class EditableFlowV2 {
     return this.commit(draft => {
       const index = stepIndex(draft, id);
       const current = draft.steps[index];
-      if (current.kind !== 'gap') {
-        throw new EditError('REPLACE_NOT_ALLOWED', 'only a capture gap can be replaced in place', {
-          stepId: id,
-        });
-      }
-      if (step.kind !== 'wait' && step.kind !== 'manual_checkpoint') {
-        throw new EditError('REPLACE_NOT_ALLOWED', `a gap becomes a wait or manual checkpoint, not ${step.kind}`, {
+      if (current.kind === 'gap') {
+        if (step.kind !== 'wait' && step.kind !== 'manual_checkpoint') {
+          throw new EditError('REPLACE_NOT_ALLOWED', `a gap becomes a wait or manual checkpoint, not ${step.kind}`, {
+            stepId: id,
+          });
+        }
+      } else if (current.kind !== 'shell' || step.kind !== 'shell') {
+        throw new EditError('REPLACE_NOT_ALLOWED', 'only a capture gap or a shell step can be replaced in place', {
           stepId: id,
         });
       }

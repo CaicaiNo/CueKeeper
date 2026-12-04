@@ -21,6 +21,8 @@ export interface StepResult {
   input?: string;
   /** The declared focusAfter scope the step handed the foreground to. */
   focusAfter?: NonNullable<ReportV2Entry['focusAfter']>;
+  /** The shell outcome for a v2 shell step. */
+  shell?: NonNullable<ReportV2Entry['shell']>;
   /** Safe checkpoint metadata: trigger, reason and resolution, never a value. */
   checkpoint?: NonNullable<ReportV2Entry['checkpoint']>;
   /** What a system state check compared; `actual` is null when unknown. */
@@ -63,7 +65,7 @@ export class ReportV2Session {
     const entry: ReportV2Entry = {
       id: step.id,
       kind: step.kind,
-      ...(step.kind === 'gap' ? {} : { scope: step.scope }),
+      ...(step.kind === 'gap' || step.kind === 'shell' ? {} : { scope: step.scope }),
       status: result.status,
       atMs,
       durationMs: this.elapsed() - atMs,
@@ -72,6 +74,7 @@ export class ReportV2Session {
       ...(result.delivery === undefined ? {} : { delivery: result.delivery }),
       ...(result.deliveredVia === undefined ? {} : { deliveredVia: result.deliveredVia }),
       ...(result.focusAfter === undefined ? {} : { focusAfter: result.focusAfter }),
+      ...(result.shell === undefined ? {} : { shell: result.shell }),
       ...(result.checkpoint === undefined ? {} : { checkpoint: result.checkpoint }),
       ...(result.stateCheck === undefined ? {} : { stateCheck: result.stateCheck }),
       ...(result.locator === undefined ? {} : { locator: result.locator }),

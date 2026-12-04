@@ -1333,7 +1333,7 @@ function renderV2() {
     el('div', { className: 'v2-copy' },
       el('strong', {}, v2StepLabel(step, appLabel)),
       el('small', { className: 'muted' },
-        `${step.kind === 'gap' ? gapReason(step.code) : v2ScopeText(step.scope)}`,
+        `${step.kind === 'gap' ? gapReason(step.code) : step.kind === 'shell' ? 'Shell 命令' : v2ScopeText(step.scope)}`,
         pointConfirmChip(step))),
     statusCell(entry, stateCheckLabel(entry?.stateCheck)),
     rowActions(step));
@@ -1736,7 +1736,7 @@ function v2StepFactsDialog(step) {
     infoList([
       ['步骤 id', step.id],
       ['动作', v2StepLabel(step, appLabel)],
-      ['作用域', step.kind === 'gap' ? '缺口' : v2ScopeText(step.scope)],
+      ['作用域', step.kind === 'gap' ? '缺口' : step.kind === 'shell' ? 'Shell 命令' : v2ScopeText(step.scope)],
     ], 'meta-grid'),
     v2PickEntry(step),
     muted('这一步目前没有可视化编辑器；可在 flow 文件里修改后重新导入。'),
@@ -2948,12 +2948,12 @@ function mergeDialog(rows) {
 /** The window a built-in insert should default to: a window of the target app. */
 function builtinScopeDefault(item) {
   const anchor = v2SelectedStep() ?? v2Steps().at(-1);
-  const anchorScope = anchor && anchor.kind !== 'gap' && anchor.scope.kind === 'window'
+  const anchorScope = anchor && anchor.kind !== 'gap' && anchor.kind !== 'shell' && anchor.scope.kind === 'window'
     ? anchor.scope : undefined;
   const matches = scope => item.app === undefined || scope.app === item.app;
   if (anchorScope && matches(anchorScope)) return anchorScope;
   const windows = v2Steps()
-    .filter(step => step.kind !== 'gap' && step.scope.kind === 'window')
+    .filter(step => step.kind !== 'gap' && step.kind !== 'shell' && step.scope.kind === 'window')
     .map(step => step.scope)
     .filter(matches);
   if (windows.length) return windows.at(-1);

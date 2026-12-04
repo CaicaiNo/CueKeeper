@@ -23,6 +23,7 @@ import { packReport } from '../dist/report.js';
 import { runFlow } from '../dist/run.js';
 
 const example = name => JSON.parse(readFileSync(new URL(`../../examples/${name}.json`, import.meta.url), 'utf8'));
+const cliPath = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const fixture = example('textedit.snapshot');
 const flow = example('textedit.flow');
 const snapshot = parseSnapshot(fixture.data, fixture.target);
@@ -774,7 +775,7 @@ test('CLI resolves three steps and packs a report with verified manifest and ord
   const report = join(dir, 'report.json');
   const zip = join(dir, 'report.zip');
   const run = (...args) => {
-    const command = spawnSync(process.execPath, ['dist/cli.js', ...args, '--json'], { encoding: 'utf8' });
+    const command = spawnSync(process.execPath, [cliPath, ...args, '--json'], { encoding: 'utf8' });
     assert.equal(command.stderr, '');
     return { code: command.status, ...JSON.parse(command.stdout) };
   };

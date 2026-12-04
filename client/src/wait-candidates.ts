@@ -151,7 +151,7 @@ function downloadWaitStep(event: LifecycleEvent, id: string): StepV2 | undefined
 function windowScopeFor(flow: FlowV2, event: LifecycleEvent, position: number): WindowScope | undefined {
   if (!event.app) return undefined;
   const scopes = flow.steps.flatMap((step, index) => {
-    if (step.kind === 'gap' || step.scope.kind !== 'window') return [];
+    if (step.kind === 'gap' || step.kind === 'shell' || step.scope.kind !== 'window') return [];
     if (step.scope.app !== event.app) return [];
     if (event.windowTitle !== undefined && step.scope.windowTitle !== event.windowTitle) return [];
     return [{ scope: step.scope, distance: Math.abs(index - position) }];
@@ -162,9 +162,11 @@ function windowScopeFor(flow: FlowV2, event: LifecycleEvent, position: number): 
 
 /** The app scope a step already uses for this app, if any. */
 function appScopeFor(flow: FlowV2, app: string): Scope {
-  const existing = flow.steps.find(step =>
-    step.kind !== 'gap' && step.scope.kind === 'app' && step.scope.app === app);
-  return existing && existing.kind !== 'gap' ? existing.scope : { kind: 'app', app };
+  for (const step of flow.steps) {
+    if (step.kind === 'gap' || step.kind === 'shell') continue;
+    if (step.scope.kind === 'app' && step.scope.app === app) return step.scope;
+  }
+  return { kind: 'app', app };
 }
 
 function waitStepFor(

@@ -1473,7 +1473,7 @@ export async function startWorkbench(options: {
               const step = flow.steps.find(entry => entry.id === event.stepId);
               checkpointWait = {
                 ...event,
-                ...(step && step.kind !== 'gap' ? { scope: step.scope as WindowScope } : {}),
+                ...(step && step.kind !== 'gap' && step.kind !== 'shell' ? { scope: step.scope as WindowScope } : {}),
                 deadline: Date.now() + event.timeoutMs,
               };
             },

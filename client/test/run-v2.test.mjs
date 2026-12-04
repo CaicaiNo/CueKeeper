@@ -354,11 +354,43 @@ function harness(t, options = {}) {
     ...(overrides.secureInputActive === undefined ? {} : { secureInputActive: overrides.secureInputActive }),
     ...(overrides.systemDialogVisible === undefined ? {} : { systemDialogVisible: overrides.systemDialogVisible }),
     ...(overrides.systemCheckDeps === undefined ? {} : { systemCheckDeps: overrides.systemCheckDeps }),
+    ...(overrides.shell === undefined ? {} : { shell: overrides.shell }),
   });
   return { dir, world, controller, run };
 }
 const callsOf = (world, name) => world.state.calls.filter(call => call[0] === name);
 const entry = (report, id) => report.entries.find(item => item.id === id);
+
+test('a v2 shell step runs between desktop steps and reports its exit', async t => {
+  const { run } = harness(t);
+  const flow = parseFlowV2({
+    version: 2, id: 'shell-v2', name: 'Shell between steps',
+    steps: [{ id: 'shell-1', kind: 'shell', shell: true, command: 'printf ok' }],
+  });
+  const report = await run(flow, {
+    shell: {
+      allowShell: true, allowSudo: false, baseDir: tmpdir(), captureOutput: true,
+    },
+  });
+  assert.equal(report.status, 'passed');
+  assert.equal(entry(report, 'shell-1').status, 'passed');
+  assert.equal(entry(report, 'shell-1').shell.exitCode, 0);
+  assert.equal(reportV2Check.Check(report), true);
+});
+
+test('a v2 shell step is blocked without the local allow-shell gate', async t => {
+  const { run } = harness(t);
+  const flow = parseFlowV2({
+    version: 2, id: 'shell-blocked', name: 'Shell blocked',
+    steps: [{ id: 'shell-1', kind: 'shell', shell: true, command: 'printf no' }],
+  });
+  const report = await run(flow, {
+    shell: { allowShell: false, allowSudo: false, baseDir: tmpdir() },
+  });
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'shell-1').code, 'SHELL_NOT_ALLOWED');
+  assert.equal(reportV2Check.Check(report), true);
+});
 
 test('two apps and three windows replay in order; focus is handed over once per window', async t => {
   const { world, run } = harness(t, {

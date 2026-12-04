@@ -34,7 +34,7 @@ export function flowApps(flow: FlowV2, options: { intents?: boolean } = {}): str
     // A file or process scope names no app: it observes the machine only.
   };
   for (const step of flow.steps) {
-    if (step.kind === 'gap') continue;
+    if (step.kind === 'gap' || step.kind === 'shell') continue;
     add(step.scope);
     add((step as { focusAfter?: Scope }).focusAfter);
     if (step.kind === 'manual_checkpoint') add(step.resume.scope);
@@ -228,6 +228,8 @@ function validateSteps(flow: FlowV2, state: ScopeState, allowGaps = false) {
       gaps.push(`${step.id}: ${step.code}`);
       continue;
     }
+    // A shell step runs before or between desktop steps and names no scope.
+    if (step.kind === 'shell') continue;
     validateScope(step.scope, where, state);
     if ('focusAfter' in step && step.focusAfter) {
       validateScope(step.focusAfter, `${where} focusAfter`, state);
@@ -249,6 +251,7 @@ function validateSteps(flow: FlowV2, state: ScopeState, allowGaps = false) {
         fail(`${where}: triggerStepId must name the immediately preceding step`);
       }
       if (trigger.kind === 'gap') fail(`${where}: a gap cannot trigger a checkpoint`);
+      if (trigger.kind === 'shell') fail(`${where}: a shell step cannot trigger a checkpoint`);
       if (step.reason === 'system_dialog' && trigger.kind !== 'click' && trigger.kind !== 'key') {
         fail(`${where}: a system dialog checkpoint requires a click or key trigger`);
       }
@@ -391,7 +394,7 @@ export function planFlowV2(flow: FlowV2): PlannedStepV2[] {
   return flow.steps.map(step => ({
     id: step.id,
     kind: step.kind,
-    ...(step.kind === 'gap' ? {} : { scope: step.scope }),
+    ...(step.kind === 'gap' || step.kind === 'shell' ? {} : { scope: step.scope }),
     ...(step.kind === 'hover' && step.scope.kind === 'screen' ? { point: step.point } : {}),
   }));
 }
@@ -437,7 +440,7 @@ export function windowFallbackLocators(step: StepV2): ElementLocator[] {
  * read this one predicate, so the two never drift apart.
  */
 export function stepSupportsWindowFallback(step: StepV2): boolean {
-  if (step.kind === 'gap' || step.scope.kind !== 'window') return false;
+  if (step.kind === 'gap' || step.kind === 'shell' || step.scope.kind !== 'window') return false;
   if (!windowFallbackKinds.has(step.kind)) return false;
   if (step.kind === 'click' && step.target.kind === 'point') return false;
   // Context-menu items are pressed through the menu surface, not a window;
@@ -509,7 +512,7 @@ export function dryRunFlowV2(flow: FlowV2): ReportV2 {
     return {
       id: step.id,
       kind: step.kind,
-      ...(step.kind === 'gap' ? {} : { scope: step.scope }),
+      ...(step.kind === 'gap' || step.kind === 'shell' ? {} : { scope: step.scope }),
       status: 'resolved',
       atMs: 0,
       durationMs: 0,

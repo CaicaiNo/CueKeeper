@@ -640,6 +640,32 @@ test('v2 intents are contiguous, non-overlapping and carried by the hash', () =>
   assert.throws(() => parseFlowV2(surfaceEffect), /cannot observe a system surface/);
 });
 
+test('a v2 shell step is scope-free and plans as one local command', () => {
+  const flow = parseFlowV2({
+    version: 2, id: 'shell-plan', name: 'Shell plan',
+    steps: [
+      { id: 'shell-1', kind: 'shell', shell: true, command: 'printf ok', timeoutMs: 5000 },
+      { id: 'wait-1', kind: 'wait', scope: { kind: 'app', app: 'com.apple.TextEdit' },
+        check: { kind: 'app_running', equals: true } },
+    ],
+  });
+  assert.deepEqual(planFlowV2(flow).map(step => [step.id, step.scope]),
+    [['shell-1', undefined], ['wait-1', { kind: 'app', app: 'com.apple.TextEdit' }]]);
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.equal(dryRunFlowV2(flow).entries[0].scope, undefined);
+});
+
+test('a v2 shell step refuses a privileged or mixed command shape', () => {
+  assert.throws(() => parseFlowV2({
+    version: 2, id: 'shell-invalid', name: 'Shell invalid',
+    steps: [{ id: 'shell-1', kind: 'shell', shell: true, command: 'x', argv: ['/bin/echo'] }],
+  }), /Invalid flow version 2/);
+  assert.throws(() => parseFlowV2({
+    version: 2, id: 'shell-root', name: 'Shell root',
+    steps: [{ id: 'shell-1', kind: 'shell', argv: ['/bin/echo'], privilege: 'root' }],
+  }), /Invalid flow version 2/);
+});
+
 test('the v2 canonical hash ignores key order and tracks scope, order and intents', () => {
   const flow = parseFlowV2(crossApp());
   const reordered = parseFlowV2(reorderKeys(crossApp()));

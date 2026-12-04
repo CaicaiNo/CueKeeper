@@ -532,6 +532,10 @@ export function v2StepLabel(step, appName = id => id) {
     case 'open_system_surface': return `打开 ${SURFACE_LABELS[step.scope.surface] ?? step.scope.surface}`;
     case 'surface_press': return `操作 ${SURFACE_LABELS[step.scope.surface] ?? step.scope.surface}`;
     case 'manual_checkpoint': return `人工检查点 · 触发 ${step.triggerStepId}`;
+    case 'shell': {
+      const command = step.shell === true ? step.command : (step.argv ?? []).join(' ');
+      return `Shell · ${command.length > 60 ? `${command.slice(0, 60)}…` : command}`;
+    }
     case 'gap': return `缺口 · ${step.code}`;
     default: return KIND_LABELS[step.kind] ?? step.kind;
   }

@@ -296,7 +296,7 @@ function windowBinding(flow: FlowV2): Map<string, string> {
     }
   };
   for (const step of flow.steps) {
-    if (step.kind !== 'gap') add(step.scope);
+    if (step.kind !== 'gap' && step.kind !== 'shell') add(step.scope);
     if ('focusAfter' in step && step.focusAfter) add(step.focusAfter);
     if (step.kind === 'manual_checkpoint') add(step.resume.scope);
   }

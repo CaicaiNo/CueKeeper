@@ -586,6 +586,15 @@ async function main() {
           runFlowV2(flow, {
             desktop, signal, baselineDir,
             allowSyntheticEscape: !indicator.active,
+            shell: {
+              allowShell: values['allow-shell'] ?? false,
+              allowSudo: values['allow-sudo'] ?? false,
+              interactive,
+              nonInteractive,
+              baseDir: dirname(resolve(positionals[0])),
+              captureOutput: values['capture-shell-output'] ?? false,
+              hostEnv: process.env,
+            },
             ...(inputs ? { inputs } : {}),
             checkpoints: checkpointEvents ? eventsCheckpointChannel() : terminalCheckpointChannel(),
             secureInputActive,
