@@ -2025,17 +2025,14 @@ class StepRunner {
                   ? await this.desktop.click(resolved.press.ref!, {})
                   : await this.desktop.clickPoint(
                     snapshot!, this.targetOf(binding), centreOf(node, snapshot!), {});
-                if (!await this.settleFinderSidebar(
-                  binding, step.scope.app, rescue, snapshot!.tree.name)) {
-                  throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
-                    `Finder never showed "${rescue.name ?? ''}" after the sidebar click; ` +
-                    'the click was not confirmed');
-                }
+                const navigated = await this.confirmFinderSidebarClick(
+                  binding, step.scope.app, rescue, snapshot!, node, delivery, snapshot!.tree.name);
+                const note = `the recorded point (${point.join(',')}) was a Finder sidebar click; ` +
+                  `used "${rescue.name}" from the next step's scope instead`;
                 return {
-                  ...(delivery === undefined ? {} : { delivery }),
+                  ...(navigated.delivery === undefined ? {} : { delivery: navigated.delivery }),
                   locator: locatorReport(rescue, resolved.strategy ?? 'exact', resolved.matchedContext),
-                  message: `the recorded point (${point.join(',')}) was a Finder sidebar click; ` +
-                    `used "${rescue.name}" from the next step's scope instead`,
+                  message: navigated.message ? `${note}; ${navigated.message}` : note,
                 };
               }
             }
@@ -2144,11 +2141,11 @@ class StepRunner {
               }
             }
             const sidebar = step.target as ElementLocator;
-            if (!await this.settleFinderSidebar(
-              binding, step.scope.app, sidebar, snapshot?.tree.name)) {
-              throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
-                `Finder never showed "${sidebar.name ?? ''}" after the sidebar click; ` +
-                'the click was not confirmed');
+            const navigated = await this.confirmFinderSidebarClick(
+              binding, step.scope.app, sidebar, snapshot!, node, delivery, snapshot?.tree.name);
+            delivery = navigated.delivery;
+            if (navigated.message) {
+              message = message ? `${message}; ${navigated.message}` : navigated.message;
             }
           }
           const outcome: StepOutcome = {
@@ -2917,6 +2914,41 @@ class StepRunner {
     }
     throw new Fault('CLICK_NOT_CONFIRMED',
       `Finder never selected "${wanted}" after the click; the file was not clicked`);
+  }
+
+  /**
+   * Proves that a Finder sidebar click navigated to its folder. Finder's
+   * sidebar row accepts AXPress and reports success without switching folders,
+   * so the press alone is not delivery: when the bound window never shows the
+   * folder, send the physical click the operator recorded and wait once more.
+   */
+  private async confirmFinderSidebarClick(
+    binding: WindowBinding,
+    app: string,
+    target: ElementLocator,
+    snapshot: Snapshot,
+    node: Node,
+    delivery: Delivery | undefined,
+    previousTitle?: string,
+  ): Promise<{ delivery?: Delivery; message?: string }> {
+    if (await this.settleFinderSidebar(binding, app, target, previousTitle)) {
+      return { delivery };
+    }
+    if (delivery !== 'delivered_verified') {
+      throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
+        `Finder never showed "${target.name ?? ''}" after the sidebar click; the click was not confirmed`);
+    }
+    const point = centreOf(node, snapshot);
+    await this.desktop.clickPoint(snapshot, this.targetOf(binding), point, {});
+    if (await this.settleFinderSidebar(binding, app, target, previousTitle)) {
+      return {
+        delivery: 'delivered_unverified',
+        message: `Finder accepted the AX press on "${target.name ?? ''}" without navigating; ` +
+          `a physical click at ${point.join(',')} opened it`,
+      };
+    }
+    throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
+      `Finder never showed "${target.name ?? ''}" after the sidebar click; the click was not confirmed`);
   }
 
   /**
