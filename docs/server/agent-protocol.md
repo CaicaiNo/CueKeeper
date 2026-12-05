@@ -26,7 +26,7 @@ token 只以 SHA-256 摘要保存在配置或 `meta/state.json`。agent token �
 
 ## 客户端接入
 
-客户端可以由工作台顶栏的「连接服务器」按钮接入，也可以直接使用 CLI：
+客户端可以由工作台顶栏的「连接服务器」按钮接入，也可以直接使用 CLI。接入是可选的：不连接服务器时，录制、编辑和本地回放都照常工作。接入后顶栏会显示「已连接服务器 <主机名>」并亮绿灯。
 
 ```sh
 # 首次接入：用 enrollment token 换取 clientId + agent token，写入 ~/.cuekeeper/agent.json（0600）

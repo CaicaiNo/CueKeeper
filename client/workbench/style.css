@@ -135,6 +135,19 @@ button:disabled { cursor: default; }
   cursor: default;
 }
 #guide-button, #template-button, #refresh-button, #import-button { flex: none; }
+.agent-status { flex: none; display: inline-flex; align-items: center; gap: 7px; }
+.agent-dot {
+  width: 8px; height: 8px; flex: none; border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--muted) 22%, transparent);
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+.agent-status[data-state="online"] .agent-dot {
+  background: #1fbf6b;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #1fbf6b 26%, transparent);
+}
+.agent-status[data-state="online"] #agent-label { color: #12824a; }
+.agent-status[data-state="offline"] #agent-label { color: var(--muted); }
 .trailing { margin-left: auto; }
 
 .muted { color: var(--muted); font-size: 11.5px; }

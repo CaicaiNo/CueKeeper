@@ -798,6 +798,7 @@ export async function startWorkbench(options: {
       return send(response, 200, {
         session: session ? sessionView(session) : undefined,
         record: recorder.status(),
+        agent: await agent.status(),
         allowLive, allowShell, allowSudo, library: await listLibrary(),
       });
     }

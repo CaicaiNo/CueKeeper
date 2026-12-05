@@ -3716,6 +3716,27 @@ const guide = createGuide({
   dialog: $('guide-dialog'), dom,
   onStart: () => { void startRecording({ recheck: true }); },
 });
+function agentServerLabel(server) {
+  if (!server) return '';
+  try {
+    return new URL(server).host || server;
+  } catch {
+    return server;
+  }
+}
+
+function renderAgentStatus(view) {
+  const button = $('agent-button');
+  if (!button) return;
+  const online = Boolean(view?.configured && view?.running);
+  button.dataset.state = online ? 'online' : 'offline';
+  button.title = online
+    ? `当前已连接服务器 ${view.server}${view.lastSyncAt ? ` · 最近同步 ${new Date(view.lastSyncAt).toLocaleString()}` : ''}`
+    : '未连接服务器。连接是可选的，不连接也可以录制、编辑和本地回放';
+  const label = $('agent-label');
+  if (label) label.textContent = online ? `已连接服务器 ${agentServerLabel(view.server)}` : '未连接服务器';
+}
+
 async function agentDialog() {
   let current;
   try {
@@ -3724,13 +3745,14 @@ async function agentDialog() {
     status(error.message, 'error');
     return;
   }
+  renderAgentStatus(current);
   const server = input({ value: current.server ?? '', placeholder: 'https://server.example.com' });
   const token = input({ type: 'password', placeholder: current.configured ? '已配置，留空保持当前 token' : 'enrollment token' });
   const name = input({ value: current.name ?? 'CueKeeper', placeholder: '这台客户端的名称' });
   const flows = input({ value: current.flowsDir ?? '', placeholder: '默认 ~/.cuekeeper/recordings' });
   const stateText = muted(current.running
-    ? `运行中 · ${current.clientId ?? ''} · ${current.server ?? ''}` : current.configured
-      ? `已配置 · ${current.clientId ?? ''} · ${current.server ?? ''}` : '尚未连接服务器');
+    ? `已连接服务器 ${current.server ?? ''} · ${current.clientId ?? ''}` : current.configured
+      ? `已配置但未连接 · ${current.server ?? ''}` : '尚未连接服务器（可选）');
   if (current.running) {
     openDialog('连接服务器', [
       stateText,
@@ -3745,6 +3767,7 @@ async function agentDialog() {
     field('Enrollment Token', token, '只在首次连接时使用；不会写入日志或状态输出'),
     field('客户端名称', name),
     field('本地工作流目录', flows),
+    muted('连接服务器是可选的；不连接也可以继续录制、编辑和本地回放。'),
     muted('连接后允许执行服务端下发的 Shell 步骤，并自动下载、校验更新（不覆盖当前 App）。'),
   ], '连接并启动', async () => {
     const request = {
@@ -3755,12 +3778,15 @@ async function agentDialog() {
       allowShell: true,
       autoUpdate: true,
     };
-    await api('agent/start', request);
+    renderAgentStatus(await api('agent/start', request));
     status('Agent 已启动', 'success');
   });
 }
 
 $('agent-button')?.addEventListener('click', () => void agentDialog());
+window.addEventListener('focus', () => {
+  void api('agent/state').then(renderAgentStatus).catch(() => undefined);
+});
 window.cuekeeperAgentDialog = () => void agentDialog();
 $('guide-button').onclick = () => guide.open();
 const refreshButton = document.getElementById('refresh-button');
@@ -3768,6 +3794,7 @@ if (refreshButton) refreshButton.onclick = () => window.location.reload();
 
 try {
   const initial = await api('state');
+  renderAgentStatus(initial.agent);
   state.library = initial.library ?? { builtin: [], custom: [] };
   state.allowLive = initial.allowLive;
   state.allowShell = initial.allowShell !== false;

@@ -19,7 +19,10 @@
       <button id="mode-batch" class="tab" type="button" role="tab" aria-selected="false">批量运行</button>
     </div>
     <span id="session-name" class="session-name"></span>
-    <button id="agent-button" class="btn btn-sm" type="button">连接服务器</button>
+    <button id="agent-button" class="btn btn-sm agent-status" type="button" data-state="offline">
+      <span id="agent-dot" class="agent-dot" aria-hidden="true"></span>
+      <span id="agent-label">未连接服务器</span>
+    </button>
     <button id="guide-button" class="btn btn-sm trailing" type="button">使用引导</button>
     <button id="template-button" class="btn btn-sm" type="button">模板</button>
     <button id="refresh-button" class="btn btn-sm btn-ghost btn-square" type="button"
