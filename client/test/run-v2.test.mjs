@@ -152,6 +152,19 @@ function fakeWorld(options = {}) {
     },
     async property(node, property) {
       if (property === 'visible') return true;
+      if (property === 'selected') {
+        // The real driver reads AXSelected live off the element a ref names,
+        // not off the snapshot's copy, so a hook that selects the item after
+        // the snapshot is visible here too.
+        if (node.ref === undefined) return undefined;
+        for (const window of state.windows) {
+          const raw = window.data?.tree === undefined
+            ? undefined
+            : dataNode(window.data.tree, node.ref);
+          if (raw !== undefined) return (raw.states ?? []).includes('selected');
+        }
+        return undefined;
+      }
       return node[property] ?? node.value ?? node.name ?? '';
     },
     async click(ref, options = {}) {
@@ -170,6 +183,27 @@ function fakeWorld(options = {}) {
       const fail = state.hooks.clickPoint?.(state, point, count);
       if (fail) throw fail;
       return delivered('click');
+    },
+    async hitTestPoint(snapshot, point) {
+      const window = byId(snapshot.windowId);
+      if (!window) return undefined;
+      const contains = (bounds) =>
+        bounds !== undefined && point[0] >= bounds.x && point[0] < bounds.x + bounds.width &&
+        point[1] >= bounds.y && point[1] < bounds.y + bounds.height;
+      // The system returns the topmost (deepest) control under the point,
+      // which is what this tree's innermost containing node stands for.
+      const visit = (node, found) => {
+        const here = contains(node.bounds) ? node : found;
+        return (node.children ?? []).reduce((inner, child) => visit(child, inner), here);
+      };
+      const hit = visit(window.data.tree, undefined);
+      if (hit === undefined) return { inside: false };
+      const name = hit.name ?? hit.value;
+      return {
+        inside: true,
+        ...(hit.role ? { role: hit.role } : {}),
+        ...(name ? { name } : {}),
+      };
     },
     async type(ref, text) {
       state.calls.push(['type', ref, text]);
@@ -2337,6 +2371,23 @@ test('a Finder file click that really selects keeps its verified delivery', asyn
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.equal(entry(report, 'click-zip').delivery, 'delivered_verified');
   assert.deepEqual(callsOf(world, 'clickPoint'), []);
+});
+
+test('a Finder file click proves its point by hit test instead of re-reading the window', async t => {
+  const { world, run } = finderFileWorld(t, {
+    // Finder ignores the AX press; its own hit test still names the file at
+    // the recorded centre, so the physical click needs no second tree read.
+    click() {},
+    clickPoint(state) {
+      dataNode(state.windows[0].data.tree, '@w99:e1').states = ['selected'];
+    },
+  });
+  const report = await run(finderFileClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(entry(report, 'click-zip').delivery, 'delivered_unverified');
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [400, 200], 1]]);
+  // One read for the step itself; the confirmation path did not add another.
+  assert.equal(callsOf(world, 'snapshotWindow').length, 1);
 });
 
 test('an unnamed element target is refused instead of clicking a look-alike', async t => {

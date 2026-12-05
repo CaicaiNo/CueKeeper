@@ -283,6 +283,28 @@ final class AXSession {
         ]
     }
 
+    /// The AX title of one window. The window inventory's title comes from
+    /// CGWindow and can lag behind a Finder folder switch (the window shows
+    /// the new folder while the CGWindow name still says the old one), so a
+    /// navigation check reads the AX title instead. One attribute read, not a
+    /// tree walk.
+    func windowTitle(windowId: String) throws -> [String: Any] {
+        guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)) else {
+            throw DriverError("BAD_REQUEST", "invalid window id \(windowId)")
+        }
+        guard let entry = windowListEntry(number: number),
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else {
+            throw DriverError("WINDOW_NOT_FOUND", "no native window \(windowId)")
+        }
+        let pid = pid_t(pidNumber.int32Value)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.5)
+        guard let window = findWindow(app: app, pid: pid, number: number, title: nil) else {
+            throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
+        }
+        return ["title": axString(window, kAXTitleAttribute as String) ?? ""]
+    }
+
     /// Whether the topmost control under a screen point belongs to the bound
     /// window. A window that is key in its app can still be covered by another
     /// window (the same app's other window, a tooltip, a panel), and a physical
@@ -484,6 +506,15 @@ final class AXSession {
             let hidden = axBool(element, kAXHiddenAttribute as String) ?? false
             let offscreen = axBool(element, "AXOffscreen") ?? false
             return ["applicable": true, "result": !hidden && !offscreen]
+        case "selected":
+            // Finder selects a file row without changing anything else in the
+            // window. Reading AXSelected off the element the click targeted is
+            // a single attribute read; re-snapshotting the whole window to see
+            // it costs most of a second per click.
+            guard let selected = axBool(element, kAXSelectedAttribute as String) else {
+                return ["applicable": false]
+            }
+            return ["applicable": true, "result": selected]
         default:
             throw DriverError("BAD_REQUEST", "unsupported property \(property)")
         }

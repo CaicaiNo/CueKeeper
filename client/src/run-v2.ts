@@ -531,6 +531,13 @@ function finderSidebarStep(step: StepV2): boolean {
 /** Finder's content views. A file item's name lives here, not in the sidebar. */
 const finderViewNames = /^(列表视图|图标视图|分栏视图|画廊视图|as list|as icons|as columns|as gallery|list view|icon view|column view|gallery view)$/i;
 
+/**
+ * How long a Finder click may take to show its selection. A working AXPress
+ * and a posted physical click both select synchronously; this only absorbs a
+ * repaint.
+ */
+const finderClickSettleMs = 120;
+
 /** Roles a Finder file item is exposed as, one per view. */
 const finderFileRoles = new Set([
   'textfield', 'statictext', 'image', 'group', 'cell', 'row',
@@ -2134,7 +2141,7 @@ class StepRunner {
             if (step.scope.app === 'com.apple.finder' && step.secure !== true &&
                 finderFileRoles.has(resolved.node.role) && finderContentChain(chain)) {
               const confirmed = await this.confirmFinderFileSelection(
-                binding, locator, resolved.node, delivery, options);
+                binding, locator, resolved.node, snapshot!, delivery, options);
               delivery = confirmed.delivery;
               if (confirmed.message) {
                 message = message ? `${message}; ${confirmed.message}` : confirmed.message;
@@ -2838,35 +2845,32 @@ class StepRunner {
   /**
    * Proves that a single click on a Finder file item selected it. Finder's
    * file-name field accepts AXPress and reports success without changing the
-   * selection, so a delivered_verified press is not evidence by itself. When
-   * the item is still unselected after a short wait, the recorded gesture is
-   * sent as a physical click at the item's current centre; if that does not
-   * select it either, the step blocks instead of passing.
+   * selection, so a delivered_verified press is not evidence by itself.
+   *
+   * The clicked element's own AXSelected attribute answers the question
+   * directly. Reading the whole window instead costs most of a second, and
+   * polling that read turned a single file click into several seconds. The
+   * tree is read only when the element cannot answer (or when the physical
+   * fallback's cheap hit test cannot prove the point), and it has the final
+   * word either way.
    */
   private async confirmFinderFileSelection(
     binding: WindowBinding,
     locator: ElementLocator,
     node: Node,
+    snapshot: Snapshot,
     delivery: Delivery | undefined,
     options: ClickOptions,
   ): Promise<{ delivery?: Delivery; message?: string }> {
     const wanted = (locator.name ?? finderItemLabel(node)).trim();
     if (!wanted) return { delivery };
-    const selected = async () => {
-      const fresh = await this.resolver.snapshot(binding);
-      return { fresh, selected: finderItemSelected(fresh, wanted) };
-    };
-    const deadline = performance.now() + 1_200;
-    for (;;) {
-      try {
-        if ((await selected()).selected) return { delivery };
-      } catch {
-        // Finder can fail a tree read while it repaints; the next read may see
-        // the selection. No input is sent here.
-      }
-      if (performance.now() >= deadline) break;
-      await sleep(120, undefined, { signal: this.signal });
+    let selected = await this.waitFinderSelected(node, finderClickSettleMs);
+    if (selected === undefined) {
+      // An older driver, or a control that does not expose AXSelected: fall
+      // back to the tree read this proof was built on.
+      selected = await this.finderSelectionNow(binding, wanted);
     }
+    if (selected) return { delivery };
     // Only a semantic press is retried physically. A click that already went
     // out as physical input is not sent twice: a second click could select a
     // different item after the first one scrolled or re-sorted the view.
@@ -2874,46 +2878,98 @@ class StepRunner {
       throw new Fault('CLICK_NOT_CONFIRMED',
         `Finder did not select "${wanted}" after the click; the file was not clicked`);
     }
-    let fresh: Snapshot;
+    // The silent press left the item where the step snapshot saw it. One hit
+    // test at that centre asks the system which control is there now; when it
+    // names the same file, the physical click can go out without re-reading
+    // the whole window. A list that scrolled or re-sorted fails the proof and
+    // is re-read instead, which keeps the stale-point guard.
+    let fresh: Snapshot | undefined;
+    let target: Node = node;
     let point: Point;
     try {
-      fresh = (await selected()).fresh;
-      const again = actionable(fresh, addressable(locator));
-      const againChain = chainTo(fresh.tree, again.node) ?? [again.node];
-      // The re-read may have replaced the item with the path bar's copy of the
-      // same name. A physical click there is not the recorded file click.
-      if (!finderFileRoles.has(again.node.role) || !finderContentChain(againChain)) {
-        throw new Fault('CLICK_NOT_CONFIRMED',
-          `Finder did not select "${wanted}" after the AX press, and the item is no longer in the window`);
+      point = centreOf(node, snapshot);
+      let inside = false;
+      let hitName = '';
+      try {
+        const hit = await this.desktop.hitTestPoint?.(snapshot, point);
+        inside = hit?.inside === true;
+        hitName = (hit?.name ?? '').trim();
+      } catch {
+        // An unreadable hit test is not proof; the window is re-read below.
       }
-      point = centreOf(again.node, fresh);
+      if (!inside || !hitName || !finderLabelMatches(hitName, wanted)) {
+        fresh = await this.resolver.snapshot(binding);
+        const again = actionable(fresh, addressable(locator));
+        const againChain = chainTo(fresh.tree, again.node) ?? [again.node];
+        // The re-read may have replaced the item with the path bar's copy of
+        // the same name. A physical click there is not the recorded file click.
+        if (!finderFileRoles.has(again.node.role) || !finderContentChain(againChain)) {
+          throw new Fault('CLICK_NOT_CONFIRMED',
+            `Finder did not select "${wanted}" after the AX press, and the item is no longer in the window`);
+        }
+        target = again.node;
+        point = centreOf(target, fresh);
+      }
     } catch (error) {
       if (error instanceof Fault && error.code === 'CLICK_NOT_CONFIRMED') throw error;
       const fault = toFault(error);
       throw new Fault('CLICK_NOT_CONFIRMED',
         `Finder did not select "${wanted}" after the AX press, and the item could not be located again (${fault.code})`);
     }
-    await this.desktop.clickPoint(fresh, this.targetOf(binding), point, options);
-    const physicalDeadline = performance.now() + 1_200;
-    for (;;) {
-      try {
-        if ((await selected()).selected) {
-          return {
-            // A physical click cannot prove its own delivery; the selection
-            // read above is what confirmed it, so the step stays unverified.
-            delivery: 'delivered_unverified',
-            message: `Finder accepted the AX press on "${wanted}" without selecting it; ` +
-              `a physical click at ${point.join(',')} selected it`,
-          };
-        }
-      } catch {
-        // Same repaint window as above.
-      }
-      if (performance.now() >= physicalDeadline) break;
-      await sleep(120, undefined, { signal: this.signal });
+    await this.desktop.clickPoint(fresh ?? snapshot, this.targetOf(binding), point, options);
+    selected = await this.waitFinderSelected(target, finderClickSettleMs);
+    if (selected !== true) {
+      // The selection may be carried by a row or cell Finder replaced during
+      // the click, not by the element the point was computed from; one full
+      // read is the final word before the step blocks.
+      selected = await this.finderSelectionNow(binding, wanted);
+    }
+    if (selected) {
+      return {
+        // A physical click cannot prove its own delivery; the selection read
+        // above is what confirmed it, so the step stays unverified.
+        delivery: 'delivered_unverified',
+        message: `Finder accepted the AX press on "${wanted}" without selecting it; ` +
+          `a physical click at ${point.join(',')} selected it`,
+      };
     }
     throw new Fault('CLICK_NOT_CONFIRMED',
       `Finder never selected "${wanted}" after the click; the file was not clicked`);
+  }
+
+  /**
+   * Polls one element's AXSelected attribute. The driver answers it in a
+   * single attribute read, so a short poll is cheap; `undefined` means the
+   * attribute could not be read and the caller must fall back to the tree.
+   */
+  private async waitFinderSelected(target: Node, ms: number): Promise<boolean | undefined> {
+    if (!target.ref) return undefined;
+    const deadline = performance.now() + ms;
+    for (;;) {
+      let value: boolean | undefined;
+      try {
+        const read = await this.desktop.property(target, 'selected');
+        value = typeof read === 'boolean' ? read : undefined;
+      } catch {
+        // A ref from before Finder repainted the tree can be stale; the tree
+        // read in the caller settles it.
+        value = undefined;
+      }
+      if (value === true) return true;
+      if (performance.now() >= deadline) return value;
+      await sleep(20, undefined, { signal: this.signal });
+    }
+  }
+
+  /** One full tree read: the authoritative "is this file selected" answer. */
+  private async finderSelectionNow(binding: WindowBinding, wanted: string): Promise<boolean> {
+    try {
+      const fresh = await this.resolver.snapshot(binding);
+      return finderItemSelected(fresh, wanted);
+    } catch {
+      // Finder can fail a tree read while it repaints; no input is sent here.
+      return false;
+    }
   }
 
   /**
@@ -2975,21 +3031,43 @@ class StepRunner {
     if ((previousTitle ?? '').trim() === wanted) return true;
     const deadline = performance.now() + 2_500;
     for (;;) {
-      try {
-        const snapshot = await this.resolver.snapshot(binding);
-        const observed = (snapshot.tree.name ?? '').trim();
-        if (observed) binding.observedTitle = observed;
+      const observed = await this.finderWindowTitle(binding, app);
+      if (observed !== undefined) {
+        binding.observedTitle = observed;
         if (observed === wanted) {
           // The title changes before a large folder finishes populating.
           await sleep(250, undefined, { signal: this.signal });
           return true;
         }
-      } catch {
-        // A tree read during Finder's navigation can fail; the next read may
-        // already see the destination. No input is sent here.
       }
       if (performance.now() >= deadline) return false;
       await sleep(120, undefined, { signal: this.signal });
+    }
+  }
+
+  /**
+   * The bound window's current title. The driver's AX title read answers it
+   * with one attribute read in milliseconds; a full tree read (most of a
+   * second) is only the fallback. The window inventory's title is not used:
+   * Finder's CGWindow name can keep saying the old folder long after the
+   * accessibility title shows the new one.
+   */
+  private async finderWindowTitle(binding: WindowBinding, app: string): Promise<string | undefined> {
+    if (app === 'com.apple.finder' && this.desktop.windowTitle !== undefined) {
+      try {
+        const title = (await this.desktop.windowTitle(binding.windowId))?.trim();
+        if (title !== undefined) return title;
+      } catch {
+        // Fall through to the tree read below.
+      }
+    }
+    try {
+      const snapshot = await this.resolver.snapshot(binding);
+      return (snapshot.tree.name ?? '').trim() || undefined;
+    } catch {
+      // A tree read during Finder's navigation can fail; the next read may
+      // already see the destination. No input is sent here.
+      return undefined;
     }
   }
 

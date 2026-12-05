@@ -136,12 +136,18 @@ export interface HitTestPoint {
 
 export interface Desktop {
   snapshot(target: Target, timeoutMs?: number, windowId?: string, exactWindow?: boolean): Promise<Snapshot>;
-  property(node: Node, property: 'text' | 'value' | 'visible', timeoutMs?: number): Promise<string | boolean | undefined>;
+  property(node: Node, property: 'text' | 'value' | 'visible' | 'selected', timeoutMs?: number): Promise<string | boolean | undefined>;
   ensure(action: Ensure, timeoutMs: number, windowId?: string): Promise<string | undefined>;
   click(ref: string, options?: ClickOptions): Promise<Delivery | undefined>;
   clickPoint(snapshot: Snapshot, target: Target, point: Point, options?: ClickOptions): Promise<Delivery | undefined>;
   /** Which control would receive a physical click at this point. */
   hitTestPoint?(snapshot: Snapshot, point: Point): Promise<HitTestPoint | undefined>;
+  /**
+   * The window's accessibility title, when the driver can read it without a
+   * tree walk. The window inventory's CGWindow title can lag behind a folder
+   * switch, so navigation checks prefer this.
+   */
+  windowTitle?(windowId: string): Promise<string | undefined>;
   /** Semantic scroll of an element. */
   scroll(ref: string, options: ScrollOptions): Promise<Delivery | undefined>;
   /** Physical wheel at a screen point; requires headed mode. */
@@ -615,8 +621,8 @@ async function withJsonFixtureDriver<T>(
       },
       async property(node, property, timeoutMs) {
         if (!node.ref) return snapshotProperty(node, property);
-        if (property === 'visible') {
-          const value = object(await call('is', [node.ref, '--property', 'visible'], undefined, timeoutMs));
+        if (property === 'visible' || property === 'selected') {
+          const value = object(await call('is', [node.ref, '--property', property], undefined, timeoutMs));
           return value.applicable === true && typeof value.result === 'boolean' ? value.result : undefined;
         }
         const value = object(await call('get', [node.ref, '--property', property], undefined, timeoutMs)).value;
@@ -939,11 +945,12 @@ async function withJsonFixtureDriver<T>(
   }
 }
 
-export function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible') {
+export function snapshotProperty(node: Node, property: 'text' | 'value' | 'visible' | 'selected') {
   if (property === 'visible') {
     if (node.states.includes('hidden') || node.states.includes('offscreen')) return false;
     return node.states.includes('visible') ? true : undefined;
   }
+  if (property === 'selected') return node.states.includes('selected');
   if (property === 'value') return node.value;
   if (node.text !== undefined) return node.text;
   return ['textfield', 'combobox', 'listbox', 'datefield', 'timefield'].includes(node.role) ?

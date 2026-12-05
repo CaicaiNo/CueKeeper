@@ -60,10 +60,10 @@ class SwiftDesktop implements Desktop {
     return this.client.snapshotWindow(id, target.window, timeoutMs);
   }
 
-  async property(node: Node, property: 'text' | 'value' | 'visible', timeoutMs = 3000): Promise<string | boolean | undefined> {
+  async property(node: Node, property: 'text' | 'value' | 'visible' | 'selected', timeoutMs = 3000): Promise<string | boolean | undefined> {
     if (!node.ref) return snapshotProperty(node, property);
     const data = object(await this.client.request('get', { ref: node.ref, property }, timeoutMs));
-    if (property === 'visible') {
+    if (property === 'visible' || property === 'selected') {
       return data.applicable === true && typeof data.result === 'boolean' ? data.result : undefined;
     }
     return typeof data.value === 'string' ? data.value : undefined;
@@ -113,6 +113,11 @@ class SwiftDesktop implements Desktop {
       ...(typeof hitWindow?.title === 'string' && hitWindow.title
         ? { windowTitle: hitWindow.title } : {}),
     };
+  }
+
+  async windowTitle(windowId: string): Promise<string | undefined> {
+    const value = object(await this.client.request('window-title', { windowId }));
+    return typeof value.title === 'string' && value.title ? value.title : undefined;
   }
 
   async clickPoint(snapshot: Snapshot, target: Target, point: Point, options: ClickOptions = {}): Promise<Delivery | undefined> {
@@ -333,9 +338,32 @@ class SwiftDesktop implements Desktop {
 
   private async requirePoint(snapshot: Snapshot, target: Target, point: Point): Promise<void> {
     await this.client.request('focus-window', { windowId: snapshot.windowId });
-    const observed = await this.client.snapshotWindow(snapshot.windowId, target.window);
-    if (observed.windowId !== snapshot.windowId || !observed.tree.bounds ||
-        !contains(observed.tree.bounds, point)) {
+    // The window's own bounds are enough to prove the coordinate. A full tree
+    // read costs most of a second, and this gate runs before every physical
+    // click; the inventory answers the same question in a few milliseconds.
+    let current: WindowInfo | undefined;
+    try {
+      current = (await this.client.listWindows(target.app))
+        .find(window => window.id === snapshot.windowId);
+    } catch {
+      current = undefined;
+    }
+    if (current === undefined) {
+      try {
+        current = (await this.client.listAllWindows())
+          .find(window => window.id === snapshot.windowId);
+      } catch {
+        current = undefined;
+      }
+    }
+    if (current === undefined) {
+      throw new Fault('WINDOW_NOT_FOUND', 'The bound window is no longer open; nothing was clicked');
+    }
+    // Older drivers may not report window bounds in the inventory. The step's
+    // own snapshot still proves the coordinate then; the driver clips input to
+    // a real window either way.
+    const bounds = current.bounds ?? snapshot.tree.bounds;
+    if (!bounds || !contains(bounds, point)) {
       throw new Fault('UNSAFE_POINT', 'The coordinate is outside the selected window');
     }
   }

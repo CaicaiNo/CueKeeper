@@ -321,6 +321,11 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
             throw DriverError("BAD_REQUEST", "get needs ref and property")
         }
         return try ax.get(ref: ref, property: property)
+    case "window-title":
+        guard let windowId = string(args["windowId"]), !windowId.isEmpty else {
+            throw DriverError("BAD_REQUEST", "window-title needs windowId")
+        }
+        return try ax.windowTitle(windowId: windowId)
     case "is":
         guard let ref = string(args["ref"]), let property = string(args["property"]) else {
             throw DriverError("BAD_REQUEST", "is needs ref and property")
