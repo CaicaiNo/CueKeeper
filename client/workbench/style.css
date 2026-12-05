@@ -42,10 +42,12 @@
   --color-error: oklch(72% 0.17 32);
   --color-error-content: oklch(23% 0.04 30);
 
-  /* 卡片 24px，按钮/标签/输入一律 pill */
-  --radius-box: 1.5rem;
-  --radius-field: 999px;
-  --radius-selector: 999px;
+  /* 圆角上限：任何矩形面不超过 12px。卡片/对话框用上限值，输入框、按钮、
+     选择器再小一档。圆形指示点与短药丸徽标仍用 999px，那不是“大圆角”。 */
+  --radius-max: 0.75rem;      /* 12px */
+  --radius-box: var(--radius-max);
+  --radius-field: 0.5rem;     /* 8px */
+  --radius-selector: 0.25rem; /* 4px */
 
   --size-selector: 0.25rem;
   --size-field: 0.25rem;
@@ -496,10 +498,10 @@ dialog .modal-box.modal-wide {
   background: var(--color-base-100); border: 1px solid var(--line);
   font-size: 12.5px; overflow-wrap: anywhere;
 }
-.parameter-list { padding: 12px; border-radius: 16px; background: var(--color-base-100); border: 1px solid var(--line); }
+.parameter-list { padding: 12px; border-radius: var(--radius-max); background: var(--color-base-100); border: 1px solid var(--line); }
 .parameter-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(86px, .55fr); gap: 7px; align-items: center; }
 .parameter-row .check-row { white-space: nowrap; }
-.plan { max-height: 320px; overflow: auto; padding: 8px; border-radius: 16px; background: var(--color-base-100); }
+.plan { max-height: 320px; overflow: auto; padding: 8px; border-radius: var(--radius-max); background: var(--color-base-100); }
 .plan-step { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--color-base-200); }
 .plan-step .muted { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; width: 100%; }
@@ -619,7 +621,7 @@ body.v2-mode .draft { display: none; }
 .template-list { display: grid; gap: 8px; }
 .template-row {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
-  border: 1px solid var(--line-soft); border-radius: 14px; background: var(--color-base-200);
+  border: 1px solid var(--line-soft); border-radius: var(--radius-max); background: var(--color-base-200);
 }
 .template-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .template-copy strong { font-size: 13px; font-weight: 600; }
@@ -627,7 +629,7 @@ body.v2-mode .draft { display: none; }
 .template-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .template-field {
   display: grid; gap: 4px; padding: 10px 12px;
-  border: 1px solid var(--line-soft); border-radius: 14px; background: var(--color-base-200);
+  border: 1px solid var(--line-soft); border-radius: var(--radius-max); background: var(--color-base-200);
 }
 .template-field .check-row { align-items: center; }
 .template-field .field { margin: 0; }
@@ -654,7 +656,7 @@ body.v2-mode .draft { display: none; }
 .v2-diff-list { margin: 2px 0 0; padding-left: 18px; font-size: 11px; color: var(--muted); }
 .v2-errors { margin: 0; padding-left: 18px; color: var(--color-error); font-size: 11px; }
 .v2-checkpoint {
-  display: grid; gap: 6px; margin: 8px 16px; padding: 12px 14px; border-radius: 16px;
+  display: grid; gap: 6px; margin: 8px 16px; padding: 12px 14px; border-radius: var(--radius-max);
   border: 1px solid color-mix(in oklab, var(--color-warning) 45%, transparent);
   background: color-mix(in oklab, var(--color-warning) 10%, var(--color-base-200));
 }
@@ -666,12 +668,12 @@ body.v2-mode .draft { display: none; }
 .drop-overlay {
   position: fixed; inset: 18px; z-index: 80; display: grid; place-items: center;
   border: 2px dashed color-mix(in oklab, var(--color-primary) 65%, transparent);
-  border-radius: 20px; background: color-mix(in oklab, var(--color-base-100) 72%, transparent);
+  border-radius: var(--radius-max); background: color-mix(in oklab, var(--color-base-100) 72%, transparent);
   pointer-events: none;
 }
 .drop-card {
   display: flex; flex-direction: column; gap: 5px; align-items: center;
-  padding: 20px 28px; border-radius: 16px; background: var(--color-base-200);
+  padding: 20px 28px; border-radius: var(--radius-max); background: var(--color-base-200);
   box-shadow: var(--shadow-1);
 }
 .drop-card strong { font-size: 15px; }
@@ -708,7 +710,7 @@ body.batch-view .record-bar { display: none; }
 .queue-list { display: grid; gap: 5px; margin-top: 10px; }
 .queue-item {
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
-  min-height: 46px; padding: 6px 10px; border-radius: 14px; background: var(--color-base-300);
+  min-height: 46px; padding: 6px 10px; border-radius: var(--radius-max); background: var(--color-base-300);
   border: 1px solid transparent;
 }
 .queue-item.active { border-color: var(--color-primary); background: color-mix(in oklab, var(--color-base-300) 82%, var(--color-primary) 10%); }
@@ -755,7 +757,7 @@ body.batch-view .record-bar { display: none; }
 .batch-columns span:nth-child(n+5) { text-align: right; }
 .batch-columns span:nth-child(7) { text-align: left; }
 .batch-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 14px 24px; display: flex; flex-direction: column; gap: 6px; }
-.batch-row { background: var(--color-base-300); border-radius: 14px; padding: 4px 10px; }
+.batch-row { background: var(--color-base-300); border-radius: var(--radius-max); padding: 4px 10px; }
 .batch-row.active { outline: 2px solid var(--color-primary); outline-offset: -2px; }
 .batch-row-line { min-height: 44px; }
 .batch-row-line input[type="checkbox"] { opacity: .55; }
