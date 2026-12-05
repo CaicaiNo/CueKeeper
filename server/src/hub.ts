@@ -120,10 +120,20 @@ export class Hub {
         this.onAgentDisconnect(clientId);
       }
     });
-    const set = this.agents.get(clientId) ?? new Set<SseConnection>();
+    // One agent per client: a restarted agent replaces the old stream instead
+    // of both receiving and executing the same task twice. The new connection
+    // is added before closing the old one, so the set never empties and the
+    // client is not marked offline during the handover.
+    const previous = this.agents.get(clientId);
+    const set = previous ?? new Set<SseConnection>();
     set.add(connection);
     this.agents.set(clientId, set);
     this.onAgentConnect(clientId);
+    if (previous) {
+      for (const old of [...previous]) {
+        if (old !== connection) old.close();
+      }
+    }
     return connection;
   }
 

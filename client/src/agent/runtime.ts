@@ -391,7 +391,7 @@ export class AgentRuntime {
   private localOnlyPath(path: string): boolean {
     const pathname = path.split('?')[0];
     if (pathname === '/mcp' || pathname === '/api/import' || pathname === '/api/report/export') return true;
-    return ['/api/guide/', '/api/sudo/', '/api/batch/reveal',
+    return ['/api/agent/', '/api/guide/', '/api/sudo/', '/api/batch/reveal',
       '/api/batch/alias', '/api/batch/copy', '/api/batch/delete']
       .some(prefix => pathname === prefix || pathname.startsWith(prefix));
   }

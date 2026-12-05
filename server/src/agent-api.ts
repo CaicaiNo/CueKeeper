@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   AgentEvent, AgentHello, AgentSettings, AgentSyncRequest, AgentSyncResponse, Arch, ClientRecord,
@@ -7,13 +8,14 @@ import type {
 import { idPattern, limits, paths, protocolVersion, sha256Pattern } from '../../shared/src/protocol.js';
 import type { ServerConfig } from './server-config.js';
 import { hashToken } from './server-config.js';
+import { writeFileAtomic } from './server-store.js';
 import type { ServerStore, StoredClientRecord } from './server-store.js';
 import type { Hub } from './hub.js';
 import type { TaskService } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
 import type { ResultService } from './result-service.js';
-import { errors, isRecord, readBody, readJson, sendJson } from './http.js';
+import { attachmentDisposition, errors, isRecord, readBody, readJson, sendJson } from './http.js';
 
 const eventTypes = new Set([
   'task.started', 'task.progress', 'step.started', 'step.output', 'flow.step',
@@ -167,7 +169,7 @@ export class AgentApi {
   private tasksFor(client: StoredClientRecord) {
     return this.store.tasksForClient(client.id)
       .filter(task => task.state !== 'passed' && task.state !== 'failed' && task.state !== 'blocked' &&
-        task.state !== 'cancelled' && task.state !== 'interrupted')
+        task.state !== 'cancelled' && task.state !== 'interrupted' && task.state !== 'skipped')
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   }
 
@@ -175,7 +177,9 @@ export class AgentApi {
     const value = await readJson(request, limits.maxFlowBytes);
     if (!isRecord(value)) throw errors.badRequest('Sync body must be an object');
     this.updateClient(client, value as AgentSyncRequest);
-    const missingFlows = await this.flows.sync(client, value.flows ?? []);
+    // Flow documents are uploaded only when the admin selects them; a sync
+    // just refreshes the inventory (and prunes stale library entries).
+    await this.flows.sync(client, value.flows ?? []);
     for (const task of this.tasksFor(client)) {
       if (task.state === 'queued') await this.tasks.dispatchNext(client.id);
     }
@@ -186,7 +190,7 @@ export class AgentApi {
       serverTime: new Date().toISOString(),
       client: this.tasks.clientView(client),
       tasks: this.tasksFor(client),
-      missingFlows,
+      missingFlows: [],
       settings: this.settings(),
       update: this.updateFor(client.version, client),
     };
@@ -274,7 +278,9 @@ export class AgentApi {
       }
       return event as unknown as AgentEvent;
     });
-    const result = await this.tasks.applyEvents(client, events);
+    // Event batches can arrive concurrently (a retry overlapping a progress
+    // flush). Serialize them so the per-task lastAgentSeq check is atomic.
+    const result = await this.store.locked(() => this.tasks.applyEvents(client, events));
     this.hub.broadcastAdmin({ type: 'client.updated', at: new Date().toISOString(), clientId: client.id });
     return { protocol: protocolVersion, ...result, serverTime: new Date().toISOString() };
   }
@@ -287,6 +293,21 @@ export class AgentApi {
       type: 'flow.updated', at: new Date().toISOString(), clientId: client.id, flowSha256: sha256,
     });
     return record;
+  }
+
+  async uploadLog(request: IncomingMessage, client: StoredClientRecord, taskId: string) {
+    if (!idPattern.test(taskId)) throw errors.badRequest('Invalid task id');
+    const task = this.store.taskFor(taskId);
+    if (!task) throw errors.notFound('Unknown task');
+    if (task.clientId !== client.id) throw errors.forbidden('The task belongs to another client');
+    const body = await readBody(request, limits.maxTaskLogBytes);
+    await mkdir(this.store.taskResultDir(taskId), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(this.store.taskLogPath(taskId), body);
+    this.hub.broadcastAdmin({
+      type: 'task.updated', at: new Date().toISOString(), taskId: task.id, clientId: client.id,
+      task, hasLog: true,
+    });
+    return { bytes: body.length };
   }
 
   async uploadReport(request: IncomingMessage, client: StoredClientRecord, taskId: string) {
@@ -302,7 +323,7 @@ export class AgentApi {
     response.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(raw)),
-      'Content-Disposition': `attachment; filename="${flow.name.replace(/[^A-Za-z0-9._-]/g, '_')}.flow.json"`,
+      'Content-Disposition': attachmentDisposition(`${flow.name}.flow.json`),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });

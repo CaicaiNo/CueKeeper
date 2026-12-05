@@ -172,7 +172,7 @@ test('enrollment, sync, flow upload and update manifest', async t => {
     },
   });
   assert.equal(synced.status, 200);
-  assert.deepEqual(synced.body.missingFlows, [flowSha]);
+  assert.deepEqual(synced.body.missingFlows, []);
   assert.equal(synced.body.client.id, enrolled.body.clientId);
 
   const uploaded = await uploadFlow(server, token);
@@ -355,7 +355,11 @@ test('dispatches one workflow file and collects its report', async t => {
     headers: { Authorization: 'Bearer admin-token' },
   });
   assert.equal(viewer.status, 200);
-  assert.match(await viewer.text(), /Workflow only/);
+  const viewerHtml = await viewer.text();
+  assert.match(viewerHtml, /Workflow only/);
+  assert.match(viewerHtml, /class="timeline"/);
+  assert.match(viewerHtml, /click-body/);
+  assert.match(viewerHtml, /chip ok/);
 
   const enrolled = await call(server, '/api/v1/agent/enroll', {
     token: 'enroll-token', method: 'POST', body: { name: 'Other', os: 'macos', arch: 'arm64' },
@@ -453,4 +457,374 @@ test('enforces admin/agent auth and hides token digests', async t => {
     body: Buffer.from('{"id":"wrong"}'),
   });
   assert.equal(badFlow.status, 409);
+});
+
+test('sets a client alias and keeps the enrollment name', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const patched = await call(server, '/api/v1/admin/clients/agent-1', {
+    token: 'admin-token', method: 'PATCH', body: { alias: '  机房 A  ' },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.client.alias, '机房 A');
+  assert.equal(patched.body.client.name, 'Agent one');
+  await syncAgent(server, 'agent-token', []);
+  const detail = await call(server, '/api/v1/admin/clients/agent-1', { token: 'admin-token' });
+  assert.equal(detail.body.client.alias, '机房 A');
+  const cleared = await call(server, '/api/v1/admin/clients/agent-1', {
+    token: 'admin-token', method: 'PATCH', body: { alias: '' },
+  });
+  assert.equal(cleared.body.client.alias, undefined);
+});
+
+test('a workflow download keeps its non-ASCII display name', async t => {
+  const { server } = await serverFor(t);
+  const bytes = readFileSync(join(root, 'examples', 'cross-app.flow.json'));
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  await syncAgent(server, 'agent-token', [{
+    id: 'cross-app-smoke', name: '跨 App 输入并检查窗口', sha256: sha, bytes: bytes.length,
+    updatedAt: new Date().toISOString(),
+  }]);
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${sha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: bytes,
+  });
+  assert.equal(upload.status, 200);
+  const download = await fetch(`${server.url}/api/v1/admin/flows/${sha}?download=1`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(download.status, 200);
+  const disposition = download.headers.get('content-disposition') ?? '';
+  const encoded = /filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1];
+  assert.equal(decodeURIComponent(encoded), '跨 App 输入并检查窗口.flow.json');
+  const fallback = /filename="([^"]+)"/.exec(disposition)?.[1] ?? '';
+  assert.match(fallback, /^[\x20-\x7E]+$/);
+  assert.match(fallback, /\.flow\.json$/);
+});
+
+async function answerWorkbench(server, frame, value, status = 200) {
+  await call(server, '/api/v1/agent/proxy', {
+    token: 'agent-token', method: 'POST',
+    body: {
+      requestId: frame.data.request.requestId,
+      status,
+      headers: { 'content-type': 'application/json' },
+      bodyBase64: Buffer.from(JSON.stringify(value)).toString('base64'),
+    },
+  });
+}
+
+test('reads the client workbench through curated APIs', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', { token: 'admin-token' });
+  const replies = {
+    '/api/state': { session: { id: 'ses_1', version: 2, name: '跨 App', v2: { flow: { steps: [] } } }, allowLive: true },
+    '/api/batch/state': { items: [{ path: '/tmp/a.flow.json', file: 'a.flow.json', name: 'A' }] },
+    '/api/run/status': { running: false, entries: [] },
+  };
+  for (let index = 0; index < 3; index += 1) {
+    const frame = await agent.next('http.request');
+    const path = frame.data.request.path;
+    assert.ok(path in replies, path);
+    assert.equal(frame.data.request.method, 'POST');
+    await answerWorkbench(server, frame, replies[path]);
+  }
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.state.session.id, 'ses_1');
+  assert.equal(result.body.batch.items[0].path, '/tmp/a.flow.json');
+  assert.equal(result.body.run.running, false);
+
+  const enrolled = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST',
+    body: { name: 'Offline client', hostname: 'off.local', os: 'macos', arch: 'arm64', version: '0.1.0', capabilities: ['replay'] },
+  });
+  const offline = await call(server, `/api/v1/admin/clients/${enrolled.body.clientId}/workbench`, { token: 'admin-token' });
+  assert.equal(offline.status, 409);
+});
+
+test('dispatches only known workbench actions', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const unknown = await call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST', body: { action: 'sudo' },
+  });
+  assert.equal(unknown.status, 400);
+
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST', body: { action: 'run', mode: 'dry-run' },
+  });
+  const stateFrame = await agent.next('http.request');
+  assert.equal(stateFrame.data.request.path, '/api/state');
+  await answerWorkbench(server, stateFrame, { session: { id: 'ses_1' } });
+  const runFrame = await agent.next('http.request');
+  assert.equal(runFrame.data.request.path, '/api/run');
+  const body = JSON.parse(Buffer.from(runFrame.data.request.bodyBase64, 'base64').toString());
+  assert.deepEqual(body, { session: 'ses_1', mode: 'dry-run' });
+  await answerWorkbench(server, runFrame, { status: 'passed', entries: [] });
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.report.status, 'passed');
+});
+
+test('applies one edit operation to the client workbench', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const pending = call(server, '/api/v1/admin/clients/agent-1/workbench', {
+    token: 'admin-token', method: 'POST',
+    body: { action: 'edit', op: { kind: 'delete', id: 's1' } },
+  });
+  const stateFrame = await agent.next('http.request');
+  assert.equal(stateFrame.data.request.path, '/api/state');
+  await answerWorkbench(server, stateFrame, { session: { id: 'ses_1' } });
+  const editFrame = await agent.next('http.request');
+  assert.equal(editFrame.data.request.path, '/api/v2/edit');
+  const body = JSON.parse(Buffer.from(editFrame.data.request.bodyBase64, 'base64').toString());
+  assert.deepEqual(body, { session: 'ses_1', op: { kind: 'delete', id: 's1' } });
+  await answerWorkbench(server, editFrame, { ok: true });
+  const result = await pending;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result.ok, true);
+});
+
+test('a flow with capture gaps cannot be dispatched', async t => {
+  const { server } = await serverFor(t);
+  const document = JSON.parse(readFileSync(join(root, 'examples', 'cross-app.flow.json'), 'utf8'));
+  document.id = 'gap-demo';
+  document.name = 'Gap demo';
+  document.steps = [{ id: 's1', kind: 'gap', code: 'STALE_CAPTURE' }];
+  delete document.appPaths;
+  delete document.inputs;
+  const bytes = Buffer.from(JSON.stringify(document));
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${sha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: bytes,
+  });
+  assert.equal(upload.status, 200);
+
+  const flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  const record = flows.body.flows.find(flow => flow.sha256 === sha);
+  assert.equal(record.gapCount, 1);
+  assert.deepEqual(record.gapSteps, ['s1']);
+
+  const dispatch = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'gap task', clientIds: ['agent-1'], flowSha256: sha },
+  });
+  assert.equal(dispatch.status, 409);
+  assert.equal(dispatch.body.error.code, 'FLOW_HAS_GAPS');
+  assert.match(dispatch.body.error.message, /s1/);
+});
+
+test('deletes finished tasks but refuses an active one', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  const create = body => call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST', body,
+  });
+  const wait = { id: 'w', kind: 'wait', durationMs: 1000 };
+  const first = (await create({ name: 'first', clientIds: ['agent-1'], steps: [wait], queueOnly: true })).body.tasks[0].id;
+  const second = (await create({ name: 'second', clientIds: ['agent-1'], steps: [wait], queueOnly: true })).body.tasks[0].id;
+  for (const id of [first, second]) {
+    await call(server, `/api/v1/admin/tasks/${id}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+  }
+  const removed = await call(server, `/api/v1/admin/tasks/${first}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  let list = await call(server, '/api/v1/admin/tasks?limit=100', { token: 'admin-token' });
+  assert.equal(list.body.tasks.some(task => task.id === first), false);
+  assert.equal(list.body.tasks.some(task => task.id === second), true);
+
+  const bulk = await call(server, '/api/v1/admin/clients/agent-1/tasks?finished=1', {
+    token: 'admin-token', method: 'DELETE',
+  });
+  assert.equal(bulk.status, 200);
+  assert.equal(bulk.body.deleted, 1);
+  list = await call(server, '/api/v1/admin/tasks?limit=100', { token: 'admin-token' });
+  assert.equal(list.body.tasks.some(task => task.id === second), false);
+
+  const active = (await create({ name: 'active', clientIds: ['agent-1'], steps: [wait] })).body.tasks[0].id;
+  const refused = await call(server, `/api/v1/admin/tasks/${active}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, 'TASK_RUNNING');
+  await call(server, `/api/v1/admin/tasks/${active}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+});
+
+test('prunes server flows that no client or task references', async t => {
+  const { server } = await serverFor(t);
+  const upload = async () => {
+    const response = await fetch(`${server.url}/api/v1/agent/flows/${flowSha}`, {
+      method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: flowBytes,
+    });
+    assert.equal(response.status, 200);
+  };
+  const flowList = async () => (await call(server, '/api/v1/admin/flows', { token: 'admin-token' })).body.flows;
+
+  await upload();
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), true);
+  await syncAgent(server, 'agent-token', []);
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), false);
+  const gone = await call(server, `/api/v1/admin/flows/${flowSha}`, { token: 'admin-token' });
+  assert.equal(gone.status, 404);
+
+  await upload();
+  const task = (await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'keeps flow', clientIds: ['agent-1'], flowSha256: flowSha, queueOnly: true },
+  })).body.tasks[0];
+  await syncAgent(server, 'agent-token', []);
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), true);
+
+  await call(server, `/api/v1/admin/tasks/${task.id}/cancel`, { token: 'admin-token', method: 'POST', body: {} });
+  await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token', method: 'DELETE' });
+  assert.equal((await flowList()).some(flow => flow.sha256 === flowSha), false);
+});
+
+test('asks the client to upload only the selected workflows', async t => {
+  const { server } = await serverFor(t);
+  const agent = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => agent.close());
+  await syncAgent(server, 'agent-token', [{
+    id: flow.id, name: flow.name, sha256: flowSha, bytes: flowBytes.length, updatedAt: new Date().toISOString(),
+  }]);
+  let flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  assert.equal(flows.body.flows.some(record => record.sha256 === flowSha), false);
+
+  const request = await call(server, '/api/v1/admin/clients/agent-1/flows/upload', {
+    token: 'admin-token', method: 'POST', body: { sha256s: [flowSha] },
+  });
+  assert.equal(request.status, 200);
+  assert.equal(request.body.requested, 1);
+  const event = await agent.next('flow.upload');
+  assert.deepEqual(event.data.sha256s, [flowSha]);
+  assert.match(event.data.sha256s[0], /^[0-9a-f]{64}$/);
+
+  const upload = await fetch(`${server.url}/api/v1/agent/flows/${flowSha}`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: flowBytes,
+  });
+  assert.equal(upload.status, 200);
+  flows = await call(server, '/api/v1/admin/flows', { token: 'admin-token' });
+  assert.equal(flows.body.flows.some(record => record.sha256 === flowSha), true);
+
+  const unknown = await call(server, '/api/v1/admin/clients/agent-1/flows/upload', {
+    token: 'admin-token', method: 'POST', body: { sha256s: ['f'.repeat(64)] },
+  });
+  assert.equal(unknown.status, 400);
+
+  const enrolled = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST', body: { name: 'Offline', os: 'macos', arch: 'arm64' },
+  });
+  const offline = await call(server, `/api/v1/admin/clients/${enrolled.body.clientId}/flows/upload`, {
+    token: 'admin-token', method: 'POST', body: { sha256s: [flowSha] },
+  });
+  assert.equal(offline.status, 409);
+});
+
+test('stores a task execution log and shows it in the report viewer', async t => {
+  const { server } = await serverFor(t);
+  const task = (await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'log task', clientIds: ['agent-1'], steps: [{ id: 'w', kind: 'wait', durationMs: 10 }], queueOnly: true },
+  })).body.tasks[0];
+  const put = await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/log`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'text/plain; charset=utf-8' },
+    body: 'shell stdout line\nshell stderr line',
+  });
+  assert.equal(put.status, 200);
+  const log = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/log`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(log.status, 200);
+  assert.equal(await log.text(), 'shell stdout line\nshell stderr line');
+  assert.match(log.headers.get('content-disposition') ?? '', /\.log/);
+  const detail = await call(server, `/api/v1/admin/tasks/${task.id}`, { token: 'admin-token' });
+  assert.equal(detail.body.hasLog, true);
+
+  await fetch(`${server.url}/api/v1/agent/tasks/${task.id}/report`, {
+    method: 'PUT', headers: { Authorization: 'Bearer agent-token', 'Content-Type': 'application/json' }, body: reportBytes,
+  });
+  const viewer = await fetch(`${server.url}/api/v1/admin/tasks/${task.id}/viewer`, {
+    headers: { Authorization: 'Bearer admin-token' },
+  });
+  assert.equal(viewer.status, 200);
+  const html = await viewer.text();
+  assert.match(html, /脚本执行日志/);
+  assert.match(html, /shell stdout line/);
+  assert.match(html, /data:text\/plain/);
+});
+
+test('publishes ordered cases as isolated client runs and only stops after failures', async t => {
+  const { server } = await serverFor(t);
+  const sse = await Sse.open(server, '/api/v1/agent/stream', 'agent-token');
+  t.after(() => sse.close());
+  const clientId = (await sse.next('hello')).data.client.id;
+  await uploadFlow(server, 'agent-token');
+
+  const created = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Regression', clientIds: [clientId], queueOnly: true, failurePolicy: 'stop',
+      cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.tasks.length, 2);
+  const [first, second] = created.body.tasks;
+  assert.equal(first.publication.id, second.publication.id);
+  assert.deepEqual([first.publication.index, second.publication.index], [0, 1]);
+  assert.notEqual(first.id, second.id);
+
+  // Each client keeps its own queue and artifacts; the server still groups them
+  // under one publication for the console list.
+  const grouped = await call(server, '/api/v1/admin/tasks?limit=1&grouped=1', { token: 'admin-token' });
+  assert.equal(grouped.body.total, 1);
+  assert.equal(grouped.body.tasks.length, 2);
+
+  // A failed case marks later cases as skipped without pretending they ran.
+  // A failed first case in stop mode marks later cases skipped instead of
+  // leaving them queued or pretending they ran.
+  const stopped = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Stop on failure', clientIds: [clientId], queueOnly: true, failurePolicy: 'stop',
+      cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  const [caseOne, caseTwo] = stopped.body.tasks;
+  await call(server, '/api/v1/agent/events', {
+    token: 'agent-token', method: 'POST',
+    body: { events: [
+      { seq: 1, type: 'task.started', taskId: caseOne.id, revision: 1, at: new Date().toISOString() },
+      { seq: 2, type: 'step.started', taskId: caseOne.id, revision: 1, at: new Date().toISOString(), stepId: 'case-1', index: 0 },
+      { seq: 3, type: 'task.finished', taskId: caseOne.id, revision: 1, at: new Date().toISOString(), state: 'failed' },
+    ] },
+  });
+  const skipped = await call(server, `/api/v1/admin/tasks/${caseTwo.id}`, { token: 'admin-token' });
+  assert.equal(skipped.body.task.state, 'skipped');
+
+  const immutable = await call(server, `/api/v1/admin/tasks/${caseOne.id}`, {
+    token: 'admin-token', method: 'PATCH', body: { revision: caseOne.revision, name: 'changed' },
+  });
+  assert.equal(immutable.status, 409);
+  assert.equal(immutable.body.error.code, 'PUBLISHED_CASE');
+});
+
+test('groups one publication by device', async t => {
+  const { server } = await serverFor(t);
+  await uploadFlow(server, 'agent-token');
+  const other = await call(server, '/api/v1/agent/enroll', {
+    token: 'enroll-token', method: 'POST',
+    body: { name: 'Other', os: 'macos', arch: 'arm64' },
+  });
+  const created = await call(server, '/api/v1/admin/tasks', {
+    token: 'admin-token', method: 'POST',
+    body: { name: 'Two devices', clientIds: ['agent-1', other.body.clientId], queueOnly: true,
+      failurePolicy: 'continue', cases: [{ flowSha256: flowSha }, { flowSha256: flowSha }] },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.tasks.length, 4);
+  const grouped = await call(server, '/api/v1/admin/tasks?limit=10&grouped=1', { token: 'admin-token' });
+  assert.equal(grouped.body.total, 2);
+  assert.equal(grouped.body.tasks.length, 4);
 });
