@@ -34,6 +34,13 @@ for await (const line of lines) {
     case 'focus':
     case 'set-value':
     case 'focus-window': reply({ delivery: 'delivered_verified', focused: { id: 'w-1', title: 'Test' } }); break;
+    case 'hit-test':
+      if (request.args.x === 260) fail('WINDOW_NOT_FOUND', 'window has no accessibility element');
+      else reply({
+        inside: !(request.args.x === 250 && request.args.y === 250),
+        role: 'button', name: 'OK', hitWindow: { title: 'Test', number: 1 },
+      });
+      break;
     case 'point-click':
     case 'point-move':
     case 'point-wheel':

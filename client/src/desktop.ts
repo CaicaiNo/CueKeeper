@@ -123,12 +123,25 @@ export type ClipboardRead =
   | { type: 'text'; text: string }
   | { type: 'image' | 'file_urls' | 'empty' };
 
+/** The topmost control under a screen point, when the driver can read it. */
+export interface HitTestPoint {
+  /** The control belongs to the window the step is bound to. */
+  inside: boolean;
+  role?: string;
+  name?: string;
+  bounds?: { x: number; y: number; width: number; height: number };
+  /** The window that actually owns the control under the point. */
+  windowTitle?: string;
+}
+
 export interface Desktop {
   snapshot(target: Target, timeoutMs?: number, windowId?: string, exactWindow?: boolean): Promise<Snapshot>;
   property(node: Node, property: 'text' | 'value' | 'visible', timeoutMs?: number): Promise<string | boolean | undefined>;
   ensure(action: Ensure, timeoutMs: number, windowId?: string): Promise<string | undefined>;
   click(ref: string, options?: ClickOptions): Promise<Delivery | undefined>;
   clickPoint(snapshot: Snapshot, target: Target, point: Point, options?: ClickOptions): Promise<Delivery | undefined>;
+  /** Which control would receive a physical click at this point. */
+  hitTestPoint?(snapshot: Snapshot, point: Point): Promise<HitTestPoint | undefined>;
   /** Semantic scroll of an element. */
   scroll(ref: string, options: ScrollOptions): Promise<Delivery | undefined>;
   /** Physical wheel at a screen point; requires headed mode. */

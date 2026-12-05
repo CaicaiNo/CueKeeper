@@ -283,6 +283,78 @@ final class AXSession {
         ]
     }
 
+    /// Whether the topmost control under a screen point belongs to the bound
+    /// window. A window that is key in its app can still be covered by another
+    /// window (the same app's other window, a tooltip, a panel), and a physical
+    /// click at the point would go to that other window. The element's parent
+    /// chain is compared with the bound AX window, so a hit in a sibling or a
+    /// child window is refused instead of clicked.
+    func hitTest(windowId: String, x: Double, y: Double) throws -> [String: Any] {
+        guard windowId.hasPrefix("w-"), let number = Int(windowId.dropFirst(2)) else {
+            throw DriverError("BAD_REQUEST", "invalid window id \(windowId)")
+        }
+        guard let entry = windowListEntry(number: number),
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else {
+            throw DriverError("WINDOW_NOT_FOUND", "no native window \(windowId)")
+        }
+        let pid = pid_t(pidNumber.int32Value)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.5)
+        guard let window = findWindow(app: app, pid: pid, number: number, title: nil) else {
+            throw DriverError("WINDOW_NOT_FOUND", "window \(windowId) has no accessibility element")
+        }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1.5)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(x), Float(y), &hit) == .success,
+              let hit else {
+            return ["inside": false, "role": "", "name": ""]
+        }
+        var hitPid: pid_t = 0
+        _ = AXUIElementGetPid(hit, &hitPid)
+        var inside = false
+        var current: AXUIElement? = hit
+        for _ in 0..<80 {
+            guard let node = current else { break }
+            if CFEqual(node, window) {
+                inside = true
+                break
+            }
+            guard let parent = axAttribute(node, kAXParentAttribute as String),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = (parent as! AXUIElement)
+        }
+        let role = normalizedRole(axString(hit, kAXRoleAttribute as String) ?? "")
+        let name = axString(hit, kAXTitleAttribute as String)
+            ?? axString(hit, kAXValueAttribute as String)
+            ?? axString(hit, kAXDescriptionAttribute as String)
+            ?? ""
+        var result: [String: Any] = [
+            "inside": inside,
+            "pid": Int(hitPid),
+            "role": role,
+            "name": name,
+        ]
+        if let position = axPoint(hit, kAXPositionAttribute as String),
+           let size = axSize(hit, kAXSizeAttribute as String) {
+            result["bounds"] = [
+                "x": Double(position.x), "y": Double(position.y),
+                "width": Double(size.width), "height": Double(size.height),
+            ]
+        }
+        if let hitWindow = axAttribute(hit, kAXWindowAttribute as String),
+           CFGetTypeID(hitWindow) == AXUIElementGetTypeID() {
+            let element = hitWindow as! AXUIElement
+            result["hitWindow"] = [
+                "title": axString(element, kAXTitleAttribute as String) ?? "",
+                "number": windowNumber(for: element, pid: hitPid) ?? 0,
+            ]
+        }
+        return result
+    }
+
     private func findWindow(app: AXUIElement, pid: pid_t, number: Int, title: String?) -> AXUIElement? {
         var windows = axElements(app, kAXWindowsAttribute as String)
         if windows.isEmpty, let focused = axAttribute(app, kAXFocusedWindowAttribute as String),

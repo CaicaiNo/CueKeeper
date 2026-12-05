@@ -44,4 +44,14 @@ test('the Swift adapter proves a coordinate inside its window before clicking', 
     desktop.clickPoint(snapshot, { app: 'com.test', window: 'Test' }, [500, 500]),
     error => error.code === 'UNSAFE_POINT',
   );
+  await assert.rejects(
+    desktop.clickPoint(snapshot, { app: 'com.test', window: 'Test' }, [250, 250]),
+    error => error.code === 'TARGET_OBSCURED' && /button OK/.test(error.message),
+  );
+  // A window whose AX surface cannot answer the obstruction read (a secure
+  // system sheet) still accepts the coordinate-proven click.
+  assert.equal(
+    await desktop.clickPoint(snapshot, { app: 'com.test', window: 'Test' }, [260, 260]),
+    'delivered_unverified',
+  );
 });

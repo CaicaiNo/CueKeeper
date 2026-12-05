@@ -213,12 +213,15 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
     // The frontmost app's own window wins even when the window is on another
     // Space (visible=false) and another app's window is the first visible
     // record. The global topmost window is only the last resort for an app
-    // with no window at all (a menu-bar-only process).
+    // with no window at all (a menu-bar-only process). A key window on another
+    // Space cannot receive a physical click, so it must not be reported as the
+    // foreground: an invisible key window would make a bound window look
+    // frontmost while the click lands in whatever window is actually shown.
     let frontWindows = frontPid.map { pid in records.filter { $0.pid == pid } } ?? []
     let frontVisible = frontWindows.filter { $0.visible }
     let frontFocus = (frontVisible.first ?? frontWindows.first).map { Int($0.number) }
     let focusNumber: Int? = axFocused.flatMap { number in
-        records.contains { Int($0.number) == number } ? number : nil
+        records.contains { Int($0.number) == number && $0.visible } ? number : nil
     } ?? frontFocus ?? records.first(where: { $0.visible }).map { Int($0.number) }
     return records.map { record in
         WindowRecord(
@@ -371,6 +374,12 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
             throw DriverError("BAD_REQUEST", "scroll needs ref and direction")
         }
         return try ax.scroll(ref: ref, direction: direction, amount: integer(args["amount"]) ?? 1)
+    case "hit-test":
+        guard let windowId = string(args["windowId"]), !windowId.isEmpty,
+              let x = double(args["x"]), let y = double(args["y"]) else {
+            throw DriverError("BAD_REQUEST", "hit-test needs windowId, x and y")
+        }
+        return try ax.hitTest(windowId: windowId, x: x, y: y)
     case "point-click":
         guard let x = double(args["x"]), let y = double(args["y"]) else {
             throw DriverError("BAD_REQUEST", "point-click needs x and y")

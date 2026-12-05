@@ -1526,13 +1526,16 @@ test('a Finder sidebar click waits for the folder switch before the next click',
     readBundleId: { [finderPath]: finderApp },
     hooks: {
       click(state, ref) {
-        if (ref !== '@w21:e1') return undefined;
+        if (ref !== '@w21:e1' && ref !== '@w21:e2') return undefined;
+        const next = ref === '@w21:e1' ? '图片' : '下载';
         // Finder reports the click before the folder switch repaints.
         setTimeout(() => {
           const current = state.windows.find(entry => entry.id === 'w-21');
-          current.title = '图片';
-          current.data.window.title = '图片';
-          current.data.tree = tree('图片', [['下载', '@w21:e2', 500]]);
+          current.title = next;
+          current.data.window.title = next;
+          current.data.tree = next === '图片'
+            ? tree('图片', [['下载', '@w21:e2', 500]])
+            : tree('下载', [['图片', '@w21:e1', 300]]);
         }, 400);
         return undefined;
       },
@@ -1559,6 +1562,54 @@ test('a Finder sidebar click waits for the folder switch before the next click',
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1'], ['click', '@w21:e2']]);
   assert.equal(callsOf(world, 'snapshotWindow').length >= 2, true);
+});
+
+test('a Finder sidebar click that never switches folders blocks instead of passing', async t => {
+  const tree = title => ({
+    role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+    children: [{
+      role: 'outline', name: '边栏', bounds: { x: 100, y: 100, width: 240, height: 500 },
+      states: [], children: [{
+        role: 'row', name: '', bounds: { x: 101, y: 300, width: 238, height: 32 },
+        states: [], children: [{
+          role: 'cell', name: '', bounds: { x: 111, y: 300, width: 218, height: 32 },
+          states: [], children: [{
+            role: 'statictext', name: '图片', ref_id: '@w21:e1',
+            bounds: { x: 146, y: 307, width: 120, height: 18 }, states: [], children: [],
+          }],
+        }],
+      }],
+    }],
+  });
+  const window = {
+    id: 'w-21', app: finderApp, pid: 700, title: 'exports',
+    data: {
+      complete: true, window: { id: 'w-21', title: 'exports' },
+      tree: tree('exports'),
+    },
+  };
+  const { world, run } = harness(t, {
+    headed: true,
+    windows: [window],
+    apps: { [finderApp]: [{ pid: 700, startedAt: '700.1', bundleId: finderApp, bundlePath: finderPath }] },
+    focused: 'w-21',
+    readBundleId: { [finderPath]: finderApp },
+  });
+  const flow = parseFlowV2({
+    version: 2, id: 'sidebar-lost', name: 'Sidebar lost',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'click-pictures', kind: 'click', scope: finderScope,
+      target: {
+        kind: 'element', role: 'statictext', name: '图片',
+        path: ['window', 'splitgroup', 'scrollarea', 'outline', 'row', 'cell', 'statictext'],
+      },
+    }],
+  });
+  const report = await run(flow);
+  assert.equal(report.status, 'blocked', JSON.stringify(report.entries));
+  assert.equal(entry(report, 'click-pictures').code, 'SIDEBAR_NAVIGATION_UNCONFIRMED');
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
 });
 
 test('a Finder sidebar click uses the focused window when the title is shared', async t => {
@@ -1589,6 +1640,18 @@ test('a Finder sidebar click uses the focused window when the title is shared', 
     apps: { [finderApp]: [{ pid: 700, startedAt: '700.1', bundleId: finderApp, bundlePath: finderPath }] },
     focused: 'w-22',
     readBundleId: { [finderPath]: finderApp },
+    hooks: {
+      click(state, ref) {
+        if (ref !== '@w22:e1') return undefined;
+        setTimeout(() => {
+          const current = state.windows.find(entry => entry.id === 'w-22');
+          current.title = '图片';
+          current.data.window.title = '图片';
+          current.data.tree.name = '图片';
+        }, 200);
+        return undefined;
+      },
+    },
   });
   const flow = parseFlowV2({
     version: 2, id: 'sidebar-shared-title', name: 'Sidebar shared title',
@@ -2153,6 +2216,128 @@ function fileClickFlow(target) {
     }],
   });
 }
+
+/**
+ * A Finder column view with one file. The file's name sits in the textfield's
+ * value, and the path bar carries the same name as a statictext: the exact
+ * shape that made a recorded group target click the path bar instead of the
+ * file, or press the name field without selecting anything.
+ */
+function finderFileWindow(selected = false) {
+  const fieldStates = selected ? ['selected'] : [];
+  return {
+    id: 'w-99', app: finderApp, pid: 700, title: '下载',
+    data: {
+      complete: true,
+      window: { id: 'w-99', title: '下载' },
+      tree: {
+        role: 'window', name: '下载', bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [{
+          role: 'splitgroup', bounds: { x: 100, y: 100, width: 800, height: 600 },
+          children: [{
+            role: 'splitgroup', bounds: { x: 100, y: 100, width: 800, height: 600 },
+            children: [{
+              role: 'browser', name: '分栏视图', bounds: { x: 100, y: 100, width: 800, height: 500 },
+              children: [{
+                role: 'scrollarea', bounds: { x: 300, y: 120, width: 600, height: 480 },
+                children: [{
+                  role: 'list', bounds: { x: 300, y: 120, width: 600, height: 480 },
+                  children: [{
+                    role: 'group', bounds: { x: 300, y: 190, width: 300, height: 24 },
+                    children: [{
+                      role: 'textfield', value: 'magpie-darwin-arm64.zip', ref_id: '@w99:e1',
+                      available_actions: ['Press'], states: fieldStates,
+                      bounds: { x: 300, y: 190, width: 200, height: 20 },
+                    }],
+                  }],
+                }],
+              }],
+            }, {
+              role: 'list', name: '路径', bounds: { x: 300, y: 560, width: 600, height: 28 },
+              children: [{
+                role: 'statictext', name: 'magpie-darwin-arm64.zip', value: 'magpie-darwin-arm64.zip',
+                ref_id: '@w99:e2', states: [],
+                bounds: { x: 500, y: 560, width: 200, height: 28 },
+              }],
+            }],
+          }],
+        }],
+      },
+    },
+  };
+}
+
+function finderFileClickFlow() {
+  return parseFlowV2({
+    version: 2, id: 'finder-file-select', name: 'Finder file select',
+    appPaths: { [finderApp]: finderPath },
+    steps: [{
+      id: 'click-zip', kind: 'click',
+      scope: { kind: 'window', app: finderApp, windowKey: 'finder', windowTitle: '下载' },
+      target: { kind: 'element', role: 'group', name: 'magpie-darwin-arm64.zip' },
+    }],
+  });
+}
+
+function finderFileWorld(t, hooks) {
+  return finderWorld(t, { windows: [finderFileWindow()], focused: 'w-99', headed: true, hooks });
+}
+
+/** The raw window-tree node a hook mutates, found by its ref. */
+function dataNode(node, ref) {
+  if (node.ref_id === ref) return node;
+  for (const child of node.children ?? []) {
+    const found = dataNode(child, ref);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+test('a Finder file click that AXPress silently ignores falls back to a physical click', async t => {
+  const { world, run } = finderFileWorld(t, {
+    // Finder accepts the AX press on the name field and reports success, but
+    // nothing is selected: exactly the false pass the operator reported.
+    click() {},
+    clickPoint(state) {
+      dataNode(state.windows[0].data.tree, '@w99:e1').states = ['selected'];
+    },
+  });
+  const report = await run(finderFileClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  const step = entry(report, 'click-zip');
+  assert.equal(step.delivery, 'delivered_unverified');
+  assert.match(step.message, /without selecting it; a physical click/);
+  // The recorded group resolved to the content item, never the path bar.
+  assert.equal(step.locator.role, 'textfield');
+  assert.equal(step.locator.name, 'magpie-darwin-arm64.zip');
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w99:e1']]);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [400, 200], 1]]);
+});
+
+test('a Finder file click that never selects blocks instead of passing', async t => {
+  const { world, run } = finderFileWorld(t, {
+    click() {},
+    clickPoint() {},
+  });
+  const report = await run(finderFileClickFlow());
+  assert.equal(report.status, 'blocked', JSON.stringify(report.entries));
+  assert.equal(entry(report, 'click-zip').code, 'CLICK_NOT_CONFIRMED');
+  assert.match(entry(report, 'click-zip').message, /never selected "magpie-darwin-arm64\.zip"/);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w99:e1']]);
+  assert.deepEqual(callsOf(world, 'clickPoint'), [['clickPoint', [400, 200], 1]]);
+});
+
+test('a Finder file click that really selects keeps its verified delivery', async t => {
+  const { world, run } = finderFileWorld(t, {
+    click(state) {
+      dataNode(state.windows[0].data.tree, '@w99:e1').states = ['selected'];
+    },
+  });
+  const report = await run(finderFileClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.equal(entry(report, 'click-zip').delivery, 'delivered_verified');
+  assert.deepEqual(callsOf(world, 'clickPoint'), []);
+});
 
 test('an unnamed element target is refused instead of clicking a look-alike', async t => {
   const { world, run } = finderItemsWorld(t, [{

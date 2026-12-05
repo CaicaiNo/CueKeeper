@@ -8,7 +8,7 @@ import type { Delivery, Ensure, Target } from '@cuekeeper/shared/contracts';
 import {
   hoverPath, snapshotProperty,
   type ClickOptions, type ClipboardRead, type Desktop, type DisplayInfo, type DragEndpoint,
-  type DragOptions, type HoverBounds, type HoverOptions, type RunningApp, type ScrollOptions,
+  type DragOptions, type HitTestPoint, type HoverBounds, type HoverOptions, type RunningApp, type ScrollOptions,
   type SnapshotScope, type WheelOptions, type WindowInfo,
 } from './desktop.js';
 
@@ -101,8 +101,43 @@ class SwiftDesktop implements Desktop {
     }));
   }
 
+  async hitTestPoint(snapshot: Snapshot, point: Point): Promise<HitTestPoint | undefined> {
+    const value = object(await this.client.request('hit-test', {
+      windowId: snapshot.windowId, x: point[0], y: point[1],
+    }));
+    const hitWindow = value.hitWindow === undefined ? undefined : object(value.hitWindow);
+    return {
+      inside: value.inside === true,
+      ...(typeof value.role === 'string' && value.role ? { role: value.role } : {}),
+      ...(typeof value.name === 'string' && value.name ? { name: value.name } : {}),
+      ...(typeof hitWindow?.title === 'string' && hitWindow.title
+        ? { windowTitle: hitWindow.title } : {}),
+    };
+  }
+
   async clickPoint(snapshot: Snapshot, target: Target, point: Point, options: ClickOptions = {}): Promise<Delivery | undefined> {
     await this.requirePoint(snapshot, target, point);
+    // A key window can still be covered by another window, a tooltip or a
+    // panel: the physical click would go to whatever is on top while the step
+    // claimed the bound control. Ask the system which control is under the
+    // point and refuse the click before it is sent.
+    // A secure system sheet can refuse an AX read of its own window. The
+    // coordinate proof above is still the gate there; only a readable window
+    // can answer the obstruction question, so an unreadable one is skipped
+    // instead of turning every secure click into a block.
+    let hit: HitTestPoint | undefined;
+    try {
+      hit = await this.hitTestPoint(snapshot, point);
+    } catch {
+      hit = undefined;
+    }
+    if (hit !== undefined && !hit.inside) {
+      const control = [hit.role, hit.name].filter(Boolean).join(' ');
+      const where = hit.windowTitle ? ` in window "${hit.windowTitle}"` : ' in another window';
+      throw new Fault('TARGET_OBSCURED',
+        `The topmost control at ${point[0]},${point[1]} is ${control || 'not in the bound window'}${where}; ` +
+        `the bound window "${snapshot.tree.name ?? snapshot.windowId}" is covered, so the click was not sent`);
+    }
     return deliveryOf(await this.client.request('point-click', {
       x: point[0], y: point[1],
       count: options.count ?? 1,

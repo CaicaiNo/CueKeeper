@@ -100,7 +100,8 @@ const blockingCodes = new Set([
   'IDENTITY_DEPENDENCY', 'RUN_BUSY', 'RUN_LEASE_FAILED', 'INPUT_MISSING',
   'SURFACE_UNSUPPORTED', 'MANUAL_CHECKPOINT_REQUIRED', 'MANUAL_CHECKPOINT_CANCELLED',
   'MANUAL_CHECKPOINT_TIMEOUT', 'SECURE_INPUT', 'SECURE_INPUT_CANCELLED', 'SYSTEM_DIALOG_VISIBLE', 'WAIT_UNSUPPORTED',
-  'UNSAFE_POINT', 'UNSAFE_TARGET', 'POINT_TARGET_UNPROVEN', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
+  'UNSAFE_POINT', 'UNSAFE_TARGET', 'POINT_TARGET_UNPROVEN', 'TARGET_OBSCURED',
+  'SIDEBAR_NAVIGATION_UNCONFIRMED', 'CLICK_NOT_CONFIRMED', 'DELIVERY_UNCERTAIN', 'LAUNCH_TIMEOUT',
   'COMMAND_TIMEOUT', 'TIMEOUT', 'DESKTOP_DEPENDENCY', 'UNSUPPORTED_PLATFORM',
   'DOWNLOAD_PATH_INVALID', 'DOWNLOAD_NOT_FOUND', 'DOWNLOAD_INCOMPLETE',
   'DOWNLOAD_AMBIGUOUS', 'PROCESS_MISMATCH',
@@ -525,6 +526,91 @@ function finderSidebarStep(step: StepV2): boolean {
   if (step.kind !== 'click' || step.scope.app !== 'com.apple.finder' ||
       step.target.kind !== 'element') return false;
   return /^window\/splitgroup\/scrollarea\/outline\//.test((step.target.path ?? []).join('/'));
+}
+
+/** Finder's content views. A file item's name lives here, not in the sidebar. */
+const finderViewNames = /^(列表视图|图标视图|分栏视图|画廊视图|as list|as icons|as columns|as gallery|list view|icon view|column view|gallery view)$/i;
+
+/** Roles a Finder file item is exposed as, one per view. */
+const finderFileRoles = new Set([
+  'textfield', 'statictext', 'image', 'group', 'cell', 'row',
+  'treeitem', 'listitem', 'outlinerow', 'outlineitem',
+]);
+
+/**
+ * Whether a Finder node lives in a content view. The sidebar, the path bar and
+ * the toolbar are not content: a click there is navigation or a command, and
+ * a file's selection state says nothing about it.
+ */
+function finderContentChain(chain: Node[]): boolean {
+  return chain.some(node => node.role === 'browser') ||
+    chain.some(node => (node.role === 'list' || node.role === 'outline') &&
+      finderViewNames.test((node.name ?? '').trim()));
+}
+
+/** The label a Finder item carries: its name, or the name in a field's value. */
+function finderItemLabel(node: Node): string {
+  return (node.name ?? node.value ?? node.text ?? '').trim();
+}
+
+/** Finder appends the file size to an icon's label ("name、45 MB"). */
+function finderLabelMatches(label: string, wanted: string): boolean {
+  if (label === wanted) return true;
+  return ['、', ',', ' —', ' -'].some(separator => label.startsWith(`${wanted}${separator}`));
+}
+
+/**
+ * The content item a recorded Finder file name addresses. The click helper can
+ * name a file item as a group while the window tree spells the same file as a
+ * textfield value (column/list view) or an image with a size suffix (icon
+ * view). Resolving to the content item keeps the click off the path bar's copy
+ * of the name and off a look-alike elsewhere in the window.
+ */
+function finderContentLocator(snapshot: Snapshot, name: string): ElementLocator | undefined {
+  const wanted = name.trim();
+  if (!wanted) return undefined;
+  const exact: Node[] = [];
+  const prefixed: Node[] = [];
+  const visit = (node: Node, chain: Node[]) => {
+    const here = [...chain, node];
+    if (finderFileRoles.has(node.role) && finderContentChain(here)) {
+      const label = finderItemLabel(node);
+      if (label === wanted) exact.push(node);
+      else if (finderLabelMatches(label, wanted)) prefixed.push(node);
+    }
+    for (const child of node.children) visit(child, here);
+  };
+  visit(snapshot.tree, []);
+  const candidates = exact.length ? exact : prefixed;
+  // A file name can appear on the item and in a preview pane. The item roles
+  // are the controls a click can address; a label copy is the last resort.
+  const rank = (node: Node) =>
+    node.role === 'textfield' || node.role === 'cell' || node.role === 'row' || node.role === 'image'
+      ? 0 : node.role === 'group' ? 1 : 2;
+  const best = Math.min(...candidates.map(rank));
+  const top = candidates.filter(node => rank(node) === best);
+  if (top.length !== 1) return undefined;
+  const label = finderItemLabel(top[0]);
+  if (!label) return undefined;
+  return { kind: 'element', role: top[0].role, name: label };
+}
+
+/** Whether the named file item, or the row that holds it, is selected. */
+function finderItemSelected(snapshot: Snapshot, wanted: string): boolean {
+  const visit = (node: Node, chain: Node[]): boolean => {
+    const here = [...chain, node];
+    if (node.states.includes('selected') && finderContentChain(here)) {
+      const label = finderItemLabel(node);
+      if (label && finderLabelMatches(label, wanted)) return true;
+      const named = flatten(node).some(entry => {
+        const child = finderItemLabel(entry.node);
+        return child !== '' && finderLabelMatches(child, wanted);
+      });
+      if (named) return true;
+    }
+    return node.children.some(child => visit(child, here));
+  };
+  return visit(snapshot.tree, []);
 }
 
 /** What must hold still for two reads to prove the same control. */
@@ -1605,11 +1691,21 @@ class StepRunner {
   ): { locator: ElementLocator; resolved: Actionable } {
     const target = step.target as ElementLocator;
     const previous = this.lastClickTarget;
-    const locator = step.button === 'right' && target.identifier === undefined
+    let locator = step.button === 'right' && target.identifier === undefined
       ? (previous && locatorInNode(snapshot, target, previous)
         ? previous
         : rightClickTarget(snapshot, step.button, target))
       : target;
+    // The click helper names a file icon as a group, but the window tree may
+    // only carry that name on the path bar (column view) or on the icon image
+    // with a size suffix (icon view). Resolve the recorded group to the file
+    // item itself, so the click cannot land on the path bar's copy.
+    if (step.scope.app === 'com.apple.finder' && step.button !== 'right' &&
+        step.secure !== true && locator.role === 'group' && locator.name &&
+        !finderSidebarStep(step)) {
+      const content = finderContentLocator(snapshot, locator.name);
+      if (content) locator = content;
+    }
     return {
       locator,
       resolved: actionable(snapshot, addressable(locator), {
@@ -1929,8 +2025,12 @@ class StepRunner {
                   ? await this.desktop.click(resolved.press.ref!, {})
                   : await this.desktop.clickPoint(
                     snapshot!, this.targetOf(binding), centreOf(node, snapshot!), {});
-                await this.settleFinderSidebar(
-                  binding, step.scope.app, rescue, snapshot!.tree.name);
+                if (!await this.settleFinderSidebar(
+                  binding, step.scope.app, rescue, snapshot!.tree.name)) {
+                  throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
+                    `Finder never showed "${rescue.name ?? ''}" after the sidebar click; ` +
+                    'the click was not confirmed');
+                }
                 return {
                   ...(delivery === undefined ? {} : { delivery }),
                   locator: locatorReport(rescue, resolved.strategy ?? 'exact', resolved.matchedContext),
@@ -2028,8 +2128,28 @@ class StepRunner {
             if (namePoint) this.lastRowNamePoint = namePoint;
           }
           if (step.button !== 'right' && (step.count ?? 1) === 1) {
-            await this.settleFinderSidebar(
-              binding, step.scope.app, step.target as ElementLocator, snapshot?.tree.name);
+            // A single click on a Finder file item must leave it selected.
+            // Finder accepts AXPress on a file's name field and reports success
+            // while doing nothing, so the press alone is not delivery: read the
+            // window back and, when the item is still unselected, send the
+            // physical click the operator recorded.
+            const chain = chainTo(snapshot!.tree, resolved.node) ?? [resolved.node];
+            if (step.scope.app === 'com.apple.finder' && step.secure !== true &&
+                finderFileRoles.has(resolved.node.role) && finderContentChain(chain)) {
+              const confirmed = await this.confirmFinderFileSelection(
+                binding, locator, resolved.node, delivery, options);
+              delivery = confirmed.delivery;
+              if (confirmed.message) {
+                message = message ? `${message}; ${confirmed.message}` : confirmed.message;
+              }
+            }
+            const sidebar = step.target as ElementLocator;
+            if (!await this.settleFinderSidebar(
+              binding, step.scope.app, sidebar, snapshot?.tree.name)) {
+              throw new Fault('SIDEBAR_NAVIGATION_UNCONFIRMED',
+                `Finder never showed "${sidebar.name ?? ''}" after the sidebar click; ` +
+                'the click was not confirmed');
+            }
           }
           const outcome: StepOutcome = {
             ...(delivery === undefined ? {} : { delivery }),
@@ -2719,6 +2839,87 @@ class StepRunner {
   }
 
   /**
+   * Proves that a single click on a Finder file item selected it. Finder's
+   * file-name field accepts AXPress and reports success without changing the
+   * selection, so a delivered_verified press is not evidence by itself. When
+   * the item is still unselected after a short wait, the recorded gesture is
+   * sent as a physical click at the item's current centre; if that does not
+   * select it either, the step blocks instead of passing.
+   */
+  private async confirmFinderFileSelection(
+    binding: WindowBinding,
+    locator: ElementLocator,
+    node: Node,
+    delivery: Delivery | undefined,
+    options: ClickOptions,
+  ): Promise<{ delivery?: Delivery; message?: string }> {
+    const wanted = (locator.name ?? finderItemLabel(node)).trim();
+    if (!wanted) return { delivery };
+    const selected = async () => {
+      const fresh = await this.resolver.snapshot(binding);
+      return { fresh, selected: finderItemSelected(fresh, wanted) };
+    };
+    const deadline = performance.now() + 1_200;
+    for (;;) {
+      try {
+        if ((await selected()).selected) return { delivery };
+      } catch {
+        // Finder can fail a tree read while it repaints; the next read may see
+        // the selection. No input is sent here.
+      }
+      if (performance.now() >= deadline) break;
+      await sleep(120, undefined, { signal: this.signal });
+    }
+    // Only a semantic press is retried physically. A click that already went
+    // out as physical input is not sent twice: a second click could select a
+    // different item after the first one scrolled or re-sorted the view.
+    if (delivery !== 'delivered_verified') {
+      throw new Fault('CLICK_NOT_CONFIRMED',
+        `Finder did not select "${wanted}" after the click; the file was not clicked`);
+    }
+    let fresh: Snapshot;
+    let point: Point;
+    try {
+      fresh = (await selected()).fresh;
+      const again = actionable(fresh, addressable(locator));
+      const againChain = chainTo(fresh.tree, again.node) ?? [again.node];
+      // The re-read may have replaced the item with the path bar's copy of the
+      // same name. A physical click there is not the recorded file click.
+      if (!finderFileRoles.has(again.node.role) || !finderContentChain(againChain)) {
+        throw new Fault('CLICK_NOT_CONFIRMED',
+          `Finder did not select "${wanted}" after the AX press, and the item is no longer in the window`);
+      }
+      point = centreOf(again.node, fresh);
+    } catch (error) {
+      if (error instanceof Fault && error.code === 'CLICK_NOT_CONFIRMED') throw error;
+      const fault = toFault(error);
+      throw new Fault('CLICK_NOT_CONFIRMED',
+        `Finder did not select "${wanted}" after the AX press, and the item could not be located again (${fault.code})`);
+    }
+    await this.desktop.clickPoint(fresh, this.targetOf(binding), point, options);
+    const physicalDeadline = performance.now() + 1_200;
+    for (;;) {
+      try {
+        if ((await selected()).selected) {
+          return {
+            // A physical click cannot prove its own delivery; the selection
+            // read above is what confirmed it, so the step stays unverified.
+            delivery: 'delivered_unverified',
+            message: `Finder accepted the AX press on "${wanted}" without selecting it; ` +
+              `a physical click at ${point.join(',')} selected it`,
+          };
+        }
+      } catch {
+        // Same repaint window as above.
+      }
+      if (performance.now() >= physicalDeadline) break;
+      await sleep(120, undefined, { signal: this.signal });
+    }
+    throw new Fault('CLICK_NOT_CONFIRMED',
+      `Finder never selected "${wanted}" after the click; the file was not clicked`);
+  }
+
+  /**
    * Finder applies a sidebar click asynchronously: the AXPress/physical click
    * returns before the folder switch and its tree repaint finish. The next
    * recorded click often targets another sidebar row immediately, and Finder
@@ -2732,14 +2933,14 @@ class StepRunner {
     app: string,
     target: ElementLocator,
     previousTitle?: string,
-  ): Promise<void> {
-    if (app !== 'com.apple.finder' || target.kind !== 'element') return;
+  ): Promise<boolean> {
+    if (app !== 'com.apple.finder' || target.kind !== 'element') return true;
     const path = target.path ?? [];
-    if (!/^window\/splitgroup\/scrollarea\/outline\//.test(path.join('/'))) return;
+    if (!/^window\/splitgroup\/scrollarea\/outline\//.test(path.join('/'))) return true;
     const wanted = (target.name ?? '').trim();
-    if (!wanted) return;
+    if (!wanted) return true;
     // Clicking the folder that is already open does not start a navigation.
-    if ((previousTitle ?? '').trim() === wanted) return;
+    if ((previousTitle ?? '').trim() === wanted) return true;
     const deadline = performance.now() + 2_500;
     for (;;) {
       try {
@@ -2749,13 +2950,13 @@ class StepRunner {
         if (observed === wanted) {
           // The title changes before a large folder finishes populating.
           await sleep(250, undefined, { signal: this.signal });
-          return;
+          return true;
         }
       } catch {
         // A tree read during Finder's navigation can fail; the next read may
         // already see the destination. No input is sent here.
       }
-      if (performance.now() >= deadline) return;
+      if (performance.now() >= deadline) return false;
       await sleep(120, undefined, { signal: this.signal });
     }
   }
