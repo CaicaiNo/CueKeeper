@@ -435,6 +435,14 @@ struct RecordingPointerTests {
                                                    targetMatches: true, isFocused: true, axOwnerMatches: false)
         precondition(conflictingAX.fields(forClick: true)["gapCode"] as? String == "CAPTURE_SCOPE_UNVERIFIED")
 
+        // A scroll has no click-through risk: the pointer's window matching
+        // the focused window is its proof. AX can be momentarily unreadable
+        // while Finder repaints a folder switch, and that unreadable answer
+        // must not turn every scroll sample of the gesture into a gap.
+        precondition(pointEvidence.fields(forClick: false)["decision"] as? String == "record")
+        precondition(pointEvidence.fields(forClick: false)["gapCode"] == nil)
+        precondition(conflictingAX.fields(forClick: false)["gapCode"] as? String == "CAPTURE_SCOPE_UNVERIFIED")
+
         let secure = GlobalPointerEvidence(owner: pointOwner, focusGeneration: 3,
                                             secureEvidence: ["system_secure_input"], targetMatches: true,
                                             isFocused: true, axOwnerMatches: nil)

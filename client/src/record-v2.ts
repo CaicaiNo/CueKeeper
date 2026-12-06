@@ -2285,14 +2285,28 @@ export class GlobalRecording {
     return label;
   }
 
+  /**
+   * One lost scroll gesture leaves one gap. An inertial gesture delivers a
+   * dozen samples; they all describe the same unscoped gesture, so a gap that
+   * follows the previous one inside the burst window is the same loss.
+   */
+  private pushScrollGap(event: Extract<CaptureEvent, { kind: 'scroll' }>) {
+    const last = this.steps[this.steps.length - 1];
+    if (last?.kind === 'gap' && last.code === 'CAPTURE_SCOPE_UNVERIFIED' &&
+        last.atMs !== undefined && event.t - last.atMs <= scrollGapMs) return;
+    this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
+  }
+
   private async onScroll(event: Extract<CaptureEvent, { kind: 'scroll' }>) {
     const binding = this.bindingFor(event);
     if (!binding) {
-      this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
+      this.pushScrollGap(event);
       return;
     }
     if (event.decision === 'gap') {
-      this.pushGap(event.gapCode ?? 'CAPTURE_SCOPE_UNVERIFIED');
+      const code = event.gapCode ?? 'CAPTURE_SCOPE_UNVERIFIED';
+      if (code === 'CAPTURE_SCOPE_UNVERIFIED') this.pushScrollGap(event);
+      else this.pushGap(code);
       return;
     }
     if (!this.claim(event, binding, { replace: true })) return;
@@ -2330,10 +2344,7 @@ export class GlobalRecording {
       // One inertial gesture can deliver a dozen scroll samples before any of
       // them names content. They all describe the same lost gesture, so one
       // gap represents the run instead of one blocking step per sample.
-      const last = this.steps[this.steps.length - 1];
-      if (last?.kind === 'gap' && last.code === 'CAPTURE_SCOPE_UNVERIFIED' &&
-          last.atMs !== undefined && event.t - last.atMs <= scrollGapMs) return;
-      this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
+      this.pushScrollGap(event);
       return;
     }
     if (hit.node.secure) {

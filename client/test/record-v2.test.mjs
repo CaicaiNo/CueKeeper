@@ -963,6 +963,23 @@ test('unowned scrolls and keys still block', async () => {
   assert.equal(keyFlow.steps.filter(step => step.kind === 'activate_app').length, 1);
 });
 
+test('one lost scroll gesture leaves one gap, not one per sample', async () => {
+  const data = afterPause();
+  const [finderFocus, finderClick, recovered, sameWindowClick] = data.events;
+  const sample = t => ({
+    kind: 'scroll', t, seen: NOW, point: [990, 112], deltaX: 0, deltaY: -3,
+    focusGeneration: 2, secure: false, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: recovered.owner,
+  });
+  // Finder retitles its window mid-gesture and the helper's evidence comes
+  // back as a gap; three inertial samples in 33 ms are one lost scroll.
+  const flow = (await replayEvents(data, [
+    finderFocus, finderClick, sample(611), sample(620), sample(633), sameWindowClick,
+  ])).finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'gap', 'activate_app', 'click']);
+  assert.equal(flow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
+});
+
 test('a recovered click only clears the gap for an addressable non-secure element', async () => {
   const source = afterPause();
   const [finderFocus, finderClick, recovered] = source.events;
