@@ -248,7 +248,12 @@ struct GlobalPointerEvidence {
             // scope. Treating the menu surface as an unfocused window made every
             // context-menu choice a capture gap.
             fields["decision"] = "record"
-        } else if targetMatches && isFocused && (axOwnerMatches == true || (forClick && axOwnerMatches == nil)) {
+        } else if targetMatches && isFocused && (axOwnerMatches == true || axOwnerMatches == nil) {
+            // An unreadable AX answer (nil) is not a contradiction: a window
+            // can be briefly unreadable while it repaints, e.g. Finder
+            // switching folders. The pointer's own window already matches the
+            // focused one, which is the proof a scroll uses; requiring AX here
+            // turned every scroll sample of that gesture into a blocking gap.
             fields["decision"] = "record"
         } else if targetMatches && !isFocused && axOwnerMatches == true && forClick &&
                     owner["pressable"] as? Bool == false &&
