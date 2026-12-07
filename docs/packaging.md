@@ -4,7 +4,7 @@ M2 的分发目标是：没装 Node、npm 的测试同学拿到一个目录包�
 
 ## 范围与边界
 
-- 只做 **未签名 / ad-hoc** 的 macOS 目录包。本机没有 Developer ID 签名身份，Gatekeeper 首次打开方式写在安装说明里。
+- macOS App 默认 ad-hoc 签名，也支持用 `--identity` 指定固定证书；内部/受控机器用自签名身份可以让辅助功能授权跨覆盖安装保留。对外分发仍需要 Developer ID + 公证。
 - 不做自动更新服务；升级是覆盖安装。
 - 不依赖外部桌面代理：桌面驱动编进 `lib/dist/cuekeeper-capture`，用 `--driver` 模式启动。
 - 不改业务逻辑与 schema；打包只改变产物的物理布局和入口。
@@ -104,8 +104,8 @@ cuekeeper doctor
 
 - 授权入口：辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
 - `doctor` 只打印这个入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted`），不会弹框。
-- 重新编译录制器或覆盖安装后，ad-hoc cdhash 变化会被系统当成陌生程序，需要重新授权。分发时保持路径稳定，升级前提醒测试同学准备重新授权。
-- 正式签名与公证需要 Developer ID 证书，另开单处理；本单只保证未签名包可用。
+- 重新编译录制器或覆盖安装后，ad-hoc cdhash 变化会被系统当成陌生程序，需要重新授权。用固定证书签名后 requirement 保持稳定，覆盖安装不再需要重新授权；分发时仍应保持 App 路径稳定。
+- 正式签名与公证需要 Developer ID 证书，另开单处理；内部/受控机器可用下文的自签名身份，本单不保证公开分发。
 
 ## `cuekeeper doctor`
 
@@ -164,21 +164,21 @@ npm run app:package
 - App 启动 Node 前会把内置 Node 运行时加入 PATH；统一的 `cuekeeper-capture` 就在包内，不依赖 LaunchServices 的 PATH。
 - 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能授权；不需要在 Finder 里找二进制。
 
-构建要求：Rust 1.77+（`cargo` 在 PATH 或在 `~/.cargo/bin`）、macOS、Node 22+。参数与目录包类似：`--skip-build`、`--skip-recorder`、`--skip-rust`、`--no-sign`、`--no-zip`、`--out`、`--version`。
+构建要求：Rust 1.77+（`cargo` 在 PATH 或在 `~/.cargo/bin`）、macOS、Node 22+。参数与目录包类似：`--identity`、`--skip-build`、`--skip-recorder`、`--skip-rust`、`--no-sign`、`--no-zip`、`--out`、`--version`。
 
 图标按 Apple 的 1024 pt macOS 模板绘制：824 pt 圆角方、100 pt 透明边、185.4 pt 圆角，PNG 四周透明，不会出现白底。需要改图标时运行 `npm run app:icon`，它会调用 `desktop/icons/make-icon.swift` 并重新生成 `icon.png`/`icon.icns`。
 
-首次打开：ad-hoc 签名未公证；若 Gatekeeper 拦截，右键 → 打开。安装建议把 App 放到 `~/Applications` 或 `/Applications` 后再授权，移动 App 会被 macOS 视为新位置。
+首次打开：默认 ad-hoc 签名未公证；若 Gatekeeper 拦截，右键 → 打开。安装建议把 App 放到 `~/Applications` 或 `/Applications` 后再授权，移动 App 会被 macOS 视为新位置。
 
-签名边界：ad-hoc 签名的授权跟 cdhash 走，重新构建 App 本体后可能需要重新授权；重新编译录制器不需要，因为 TCC 授权在 App 上。正式分发需要 Developer ID + 公证。
+签名边界：默认 ad-hoc 签名的授权跟 cdhash 走，重新构建 App 本体后可能需要重新授权。内部/受控机器可以配置一张固定的自签名证书（`--identity`、`CUEKEEPER_SIGN_IDENTITY` 或 `~/.cuekeeper/signing.json`），签名后 designated requirement 只包含 bundle identifier 和证书根哈希，覆盖安装不再丢失辅助功能授权，做法见下文「本地签名身份」。正式分发仍需要 Developer ID + 公证。
 
 已知限制：首次启动固定使用 17899；如果命令行工作台已占用该端口，App 会拒绝启动并在加载页显示日志路径。App 暂未实现自动更新。
 
 ## 已知限制
 
-- 未签名、未公证：Gatekeeper 需要用户手动放行一次；企业分发、自动更新不在本单。
+- 默认未签名、未公证：Gatekeeper 需要用户手动放行一次；企业分发、自动更新不在本单。
 - 产物体积由内置 Node 运行时决定（约 70 MB 解包前、压缩后约 30 MB）。
-- 重新编译录制器会导致重新授权；若后续加 Developer ID，应改为稳定签名身份。
+- ad-hoc 签名重新构建后需要重新授权；配置固定自签名身份后不需要。若后续改用 Developer ID，也应沿用稳定签名身份。
 - 需要真机验收的项（干净 macOS 用户走 doctor → 录制 → 工作台 → 回放 → 报告、Gatekeeper 首次打开、覆盖安装后的权限行为）登记在 HAOC-76，不在夜间离线任务里执行。
 - Windows 分发未开始。
 
@@ -241,11 +241,30 @@ release/
 
 ### 签名与分发
 
-当前只做 ad-hoc 签名，没有 Developer ID 和公证：
+默认仍然只做 ad-hoc 签名，没有 Developer ID 和公证：
 
 - 首次打开可能需要右键 App →「打开」，或在「系统设置 → 隐私与安全性」选择「仍要打开」。
 - 重新构建 App 本体后，ad-hoc 签名（cdhash）变化，macOS 会要求重新授权；授权对象是 `CueKeeper.app`。
+- 可以用 `--identity` / `CUEKEEPER_SIGN_IDENTITY` / `~/.cuekeeper/signing.json` 换用固定证书；内部/受控机器用自签名身份即可让覆盖安装保留授权。
 - 正式分发需要 Developer ID 签名、公证和稳定 bundle identity；届时 App 更新可以沿用授权。
+
+### 本地签名身份（内部构建）
+
+ad-hoc 签名的 designated requirement 带 cdhash，每次打包都会变。固定自签名证书的 requirement 只包含 identifier 和证书根哈希，因此覆盖安装后辅助功能授权仍然有效。做法：
+
+1. 只在一台机器上生成一次证书（`extendedKeyUsage=codeSigning`，CN 固定），私钥和证书保存在 `~/.cuekeeper/signing/`，权限 600；
+2. 导入独立的 `cuekeeper-signing.keychain-db`，并加入用户钥匙串搜索列表；
+3. 写入 `~/.cuekeeper/signing.json`：
+
+```json
+{ "identity": "CueKeeper Local Signing" }
+```
+
+4. 正常执行 `npm run app:package`，打包输出会显示 `sign CueKeeper Local Signing`；
+5. 用 `codesign -d -r-` 确认 requirement 是 `identifier ... and certificate root = H"..."`，不包含 cdhash；
+6. 验收：安装并授权 → 重新打包 → 覆盖安装 → 直接录制，确认不再要求授权。
+
+注意：证书和私钥是同一身份，换机器只导入同一份，**不要重新生成**；重新生成会让所有机器的授权失效。自签名只适合内部/受控机器，公开分发仍要走 Developer ID。
 
 App 使用固定端口 17899，便于工作台 `localStorage` 保持稳定。若端口被命令行工作台占用，App 会在启动页显示日志路径并退出，不会静默换端口。
 
