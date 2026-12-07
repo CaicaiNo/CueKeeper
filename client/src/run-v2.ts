@@ -1091,6 +1091,8 @@ class StepRunner {
   private lastClickTarget?: ElementLocator;
   /** Where that click landed, so a rename field can be found in place. */
   private lastClickPoint?: Point;
+  /** Where a right click landed, so its context menu is found at replay time. */
+  private lastRightClickPoint?: Point;
   /** True after a Rename menu item opened Finder's inline editor. */
   private inlineRename = false;
   /** A point in the clicked row's name column, for focusing the inline editor. */
@@ -1909,16 +1911,26 @@ class StepRunner {
     const readMenu = async () => {
       for (let attempt = 0; attempt < 20; attempt += 1) {
         try {
-          return await this.desktop.snapshotSurface('menu');
+          return await this.desktop.snapshotSurface('menu', {
+            app: step.scope.app,
+            ...(this.lastRightClickPoint === undefined ? {} : { point: this.lastRightClickPoint }),
+          });
         } catch {
           await sleep(100);
         }
       }
       return undefined;
     };
-    const findItem = (menu: Snapshot) => flatten(menu.tree).filter(({ node }) =>
-      node.role === 'menuitem' && !node.states.includes('disabled') &&
-      (node.name === target.name || node.value === target.name));
+    // A closed submenu still contributes items, but they carry no bounds. When
+    // the same label exists in the open menu and a submenu, the visible one is
+    // the control the operator actually pressed.
+    const findItem = (menu: Snapshot) => {
+      const matches = flatten(menu.tree).filter(({ node }) =>
+        node.role === 'menuitem' && !node.states.includes('disabled') &&
+        (node.name === target.name || node.value === target.name));
+      const visible = matches.filter(({ node }) => node.bounds !== undefined);
+      return visible.length > 0 ? visible : matches;
+    };
 
     let menu = await readMenu();
     if (!menu) throw new Fault('ELEMENT_NOT_FOUND', 'The context menu did not open');
@@ -1933,10 +1945,11 @@ class StepRunner {
       delivery = await this.desktop.clickSemantic(items[0].node.ref!);
     } catch {
       // The menu can close between the snapshot and the press. Reopen it at the
-      // recorded click point and try once more before falling back to a
+      // recorded right-click point and try once more before falling back to a
       // physical click on the item's centre.
-      if (this.lastClickPoint) {
-        await this.desktop.clickScreen(this.lastClickPoint, { button: 'right' }).catch(() => undefined);
+      const anchor = this.lastRightClickPoint ?? this.lastClickPoint;
+      if (anchor) {
+        await this.desktop.clickScreen(anchor, { button: 'right' }).catch(() => undefined);
         await sleep(500);
         const reopened = await readMenu();
         if (reopened) {
@@ -2068,6 +2081,7 @@ class StepRunner {
               ...(step.count === undefined ? {} : { count: step.count as 1 | 2 | 3 }),
               ...(step.button === undefined ? {} : { button: step.button }),
             });
+            if (step.button === 'right') this.lastRightClickPoint = point;
             return {
               ...(delivery === undefined ? {} : { delivery }),
               ...(proof === undefined ? {} : {
@@ -2130,6 +2144,12 @@ class StepRunner {
             }
             const namePoint = rowNamePoint(node);
             if (namePoint) this.lastRowNamePoint = namePoint;
+          } else if (node.bounds) {
+            // A semantic right click may open the menu at the control even
+            // though it does not move the pointer; the control is the anchor.
+            this.lastRightClickPoint = [
+              node.bounds.x + node.bounds.width / 2, node.bounds.y + node.bounds.height / 2,
+            ];
           }
           if (step.button !== 'right' && (step.count ?? 1) === 1) {
             // A single click on a Finder file item must leave it selected.

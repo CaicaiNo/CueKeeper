@@ -211,8 +211,12 @@ export interface Desktop {
       scope?: SnapshotScope;
     },
   ): Promise<Snapshot>;
-  /** Menu/menubar surfaces, which have no window of their own. */
-  snapshotSurface(surface: 'menu' | 'menubar', timeoutMs?: number): Promise<Snapshot>;
+  /**
+   * Menu/menubar surfaces, which have no window of their own. `point` is the
+   * anchor the menu opened at; without it the driver uses the pointer.
+   */
+  snapshotSurface(surface: 'menu' | 'menubar',
+    options?: { app?: string; point?: Point; timeoutMs?: number }): Promise<Snapshot>;
   /** A physical click at a screen point, with no window binding of its own. */
   clickScreen(point: Point, options?: { button?: 'left' | 'right' }): Promise<Delivery | undefined>;
   /** Type into the keyboard focus, for controls that AX does not expose. */
@@ -748,7 +752,8 @@ async function withJsonFixtureDriver<T>(
           '--xy', point.join(','), ...(button === 'right' ? ['--button', 'right'] : []),
         ]);
       },
-      async snapshotSurface(surface, timeoutMs = 3000) {
+      async snapshotSurface(surface, options = {}) {
+        const timeoutMs = options.timeoutMs ?? 3000;
         const data = await call('snapshot', [
           '--surface', surface, '--include-bounds', '--max-depth', '20', '--timeout-ms', String(timeoutMs),
         ], undefined, timeoutMs + 3000);

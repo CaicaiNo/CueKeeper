@@ -23,11 +23,14 @@ const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 
 test('the insert menu only offers steps without element or assertion payloads', () => {
   assert.deepEqual([...V2_INSERT_KINDS.keys()],
-    ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window']);
+    ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window', 'key']);
   assert.equal(V2_INSERT_KINDS.has('click'), false);
   assert.equal(V2_INSERT_KINDS.has('type'), false);
   assert.equal(V2_INSERT_KINDS.has('assert'), false);
-  assert.equal(V2_INSERT_KINDS.has('key'), false);
+  assert.equal(V2_INSERT_KINDS.has('key'), true);
+  const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'textedit', windowTitle: 'notes.txt' };
+  assert.deepEqual(stepTemplate('key', { id: 'k1', scope, key: 's', modifiers: ['meta'] }),
+    { id: 'k1', kind: 'key', scope, key: 's', modifiers: ['meta'] });
 });
 
 async function fixture(t) {

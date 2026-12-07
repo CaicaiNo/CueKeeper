@@ -305,6 +305,106 @@ final class AXSession {
         return ["title": axString(window, kAXTitleAttribute as String) ?? ""]
     }
 
+    /// The open context menu or the app's menu bar. A menu is not a window: it
+    /// never appears in AXWindows, so it is found from its layer-101 window or
+    /// from the element under the anchor point, then walked up to its AXMenu
+    /// parent. Refs are registered in the same table a window snapshot uses, so
+    /// the menu item can be pressed by ref afterwards.
+    func surface(_ surface: String, app: String?, x: Double?, y: Double?) throws -> [String: Any] {
+        guard surface == "menu" || surface == "menubar" else {
+            throw DriverError("BAD_REQUEST", "unknown surface \(surface)")
+        }
+        let pid: pid_t
+        if let app, !app.isEmpty {
+            guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: app).first else {
+                throw DriverError("APP_NOT_FOUND", "no running application has bundle id \(app)")
+            }
+            pid = running.processIdentifier
+        } else if let front = NSWorkspace.shared.frontmostApplication {
+            pid = front.processIdentifier
+        } else {
+            throw DriverError("WINDOW_NOT_FOUND", "no frontmost application")
+        }
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 1.5)
+        _ = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+
+        let root: AXUIElement?
+        if surface == "menubar" {
+            root = axElement(appElement, kAXMenuBarAttribute as String)
+        } else {
+            var anchor = CGEvent(source: nil)?.location
+            if let x, let y { anchor = CGPoint(x: x, y: y) }
+            root = openMenu(pid: pid, app: appElement, anchor: anchor)
+        }
+        guard let root else {
+            throw DriverError("ELEMENT_NOT_FOUND", "the \(surface) is not open")
+        }
+        refs.removeAll()
+        nextRef = 0
+        snapshotNumber = 0
+        let deadline = Date().addingTimeInterval(2.0)
+        var count = 0
+        let tree = try node(root, assignRef: false, depth: 0, deadline: deadline, count: &count)
+        return [
+            "complete": true,
+            "ref_count": nextRef,
+            "tree": tree,
+        ]
+    }
+
+    private func axElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = axAttribute(element, name) else { return nil }
+        return unsafeBitCast(value, to: AXUIElement.self)
+    }
+
+    private func menuAncestor(_ element: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = element
+        var depth = 0
+        while let e = current, depth < 20 {
+            if axString(e, kAXRoleAttribute as String) == "AXMenu" { return e }
+            current = axElement(e, kAXParentAttribute as String)
+            depth += 1
+        }
+        return nil
+    }
+
+    /// A menu opens at the pointer (or at the control a semantic right click
+    /// pressed). Probe the anchor and, for a menu that shifted to fit the
+    /// screen, the bounds of every layer-101 window this app owns.
+    private func openMenu(pid: pid_t, app: AXUIElement, anchor: CGPoint?) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        var probes: [CGPoint] = []
+        if let anchor {
+            probes.append(anchor)
+            probes.append(CGPoint(x: anchor.x + 8, y: anchor.y + 8))
+            probes.append(CGPoint(x: anchor.x - 8, y: anchor.y - 8))
+        }
+        if let cursor = CGEvent(source: nil)?.location { probes.append(cursor) }
+        if let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] {
+            for entry in list {
+                guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                      (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == 101,
+                      let box = entry[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: box) else { continue }
+                probes.append(CGPoint(x: rect.minX + 8, y: rect.minY + 8))
+                probes.append(CGPoint(x: rect.midX, y: rect.midY))
+            }
+        }
+        for point in probes {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+                  let hit else { continue }
+            if let menu = menuAncestor(hit) { return menu }
+        }
+        // Some apps keep the open menu in the focused element chain.
+        if let focused = axElement(app, kAXFocusedUIElementAttribute as String),
+           let menu = menuAncestor(focused) {
+            return menu
+        }
+        return nil
+    }
+
     /// Whether the topmost control under a screen point belongs to the bound
     /// window. A window that is key in its app can still be covered by another
     /// window (the same app's other window, a tooltip, a panel), and a physical

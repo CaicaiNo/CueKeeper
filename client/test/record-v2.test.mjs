@@ -12,7 +12,7 @@ import { parseCaptureEvent } from '../dist/capture-protocol.js';
 import { flowV2Check } from '@cuekeeper/shared/contracts-v2';
 import { parseFlowV2 } from '@cuekeeper/shared/flow-v2';
 import { Fault, parseSnapshot, resolve } from '@cuekeeper/shared/locator';
-import { GlobalRecording } from '../dist/record-v2.js';
+import { GlobalRecording, withColdStartSteps } from '../dist/record-v2.js';
 import { loadSession } from '../dist/workbench-session.js';
 import { ABC_SOURCE, imeStub, SOGOU_SOURCE } from './support/ime-stub.mjs';
 
@@ -6595,4 +6595,28 @@ test('two named controls under one point keep the click at its screen point', as
   assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_AMBIGUOUS_CANDIDATES'));
   assert.ok(recording.captureWarnings.some(warning => warning.code === 'UNTARGETED_ELEMENT_CLICK'));
   assert.equal(recording.captureWarnings.some(warning => warning.code === 'CLICK_NAMED_BY_CONTAINER_LABEL'), false);
+});
+
+test('a recording launches apps that were not running when it started', () => {
+  const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'textedit', windowTitle: 'notes.txt' };
+  const flow = {
+    version: 2, id: 'global-cold', name: 'cold start',
+    steps: [
+      { id: 's1', kind: 'activate_app', scope: { kind: 'app', app: 'com.apple.finder' }, atMs: 0 },
+      { id: 's2', kind: 'activate_app', scope: { kind: 'app', app: 'com.apple.TextEdit' }, atMs: 900 },
+      { id: 's3', kind: 'click', scope, target: { kind: 'element', role: 'textfield', name: 'body' }, atMs: 950 },
+    ],
+  };
+  const next = withColdStartSteps(flow, new Set(['com.apple.finder']));
+  assert.deepEqual(next.steps.map(step => step.kind), ['activate_app', 'launch_app', 'activate_app', 'click']);
+  assert.deepEqual(next.steps[1].scope, { kind: 'app', app: 'com.apple.TextEdit' });
+  assert.equal(next.steps[1].atMs, 900);
+  // An app that was already running, and an app that already has a launch
+  // step, never gets a duplicate.
+  assert.strictEqual(withColdStartSteps(flow, new Set(['com.apple.finder', 'com.apple.TextEdit'])), flow);
+  const explicit = {
+    ...flow,
+    steps: [{ id: 's0', kind: 'launch_app', scope: { kind: 'app', app: 'com.apple.TextEdit' } }, ...flow.steps],
+  };
+  assert.strictEqual(withColdStartSteps(explicit, new Set(['com.apple.finder'])), explicit);
 });

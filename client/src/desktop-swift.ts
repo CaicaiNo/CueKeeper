@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SwiftDriverClient } from './driver-client.js';
-import { Fault, contains, flatten, object } from '@cuekeeper/shared/locator';
+import { Fault, contains, flatten, object, parseSurface } from '@cuekeeper/shared/locator';
 import type { Node, Point, Snapshot } from '@cuekeeper/shared/locator';
 import type { Delivery, Ensure, Target } from '@cuekeeper/shared/contracts';
 import {
@@ -279,8 +279,17 @@ class SwiftDesktop implements Desktop {
     return this.client.snapshotWindow(windowId, title, timeoutMs, options.scope);
   }
 
-  async snapshotSurface(_surface: 'menu' | 'menubar', _timeoutMs?: number): Promise<Snapshot> {
-    return unsupported('menu/menubar surfaces');
+  async snapshotSurface(
+    surface: 'menu' | 'menubar',
+    options: { app?: string; point?: Point; timeoutMs?: number } = {},
+  ): Promise<Snapshot> {
+    const timeoutMs = options.timeoutMs ?? 3000;
+    const data = object(await this.client.request('snapshot-surface', {
+      surface,
+      ...(options.app ? { app: options.app } : {}),
+      ...(options.point ? { x: options.point[0], y: options.point[1] } : {}),
+    }, timeoutMs + 3000));
+    return parseSurface(data);
   }
 
   async clickScreen(point: Point, options: { button?: 'left' | 'right' } = {}): Promise<Delivery | undefined> {

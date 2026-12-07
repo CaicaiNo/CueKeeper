@@ -2157,6 +2157,15 @@ const v2Keys = ['return', 'tab', 'space', 'escape', 'delete', 'backspace', 'up',
   'home', 'end', 'pageup', 'pagedown', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'];
 const v2Modifiers = ['ctrl', 'alt', 'shift', 'meta'];
 
+/** The one accepted spelling of a shortcut key, shared by insert and edit. */
+function shortcutKeyName(value) {
+  const name = value.trim().toLowerCase();
+  if (!/^(?:[a-z0-9]|space|return|tab|escape|delete|backspace|forwarddelete|up|down|left|right|home|end|pageup|pagedown|f[1-9]|f1[0-2])$/.test(name)) {
+    throw new Error('按键名不受支持。');
+  }
+  return name;
+}
+
 function v2KeyDialog(step) {
   const key = input({ value: step.key, maxLength: 20 });
   const boxes = v2Modifiers.map(name => ({
@@ -2169,10 +2178,7 @@ function v2KeyDialog(step) {
       el('label', { className: 'check-row' }, node, name))),
     muted(`常用键：${v2Keys.join(' ')}；单字符键写小写字母或数字。`),
   ], '应用', () => {
-    const name = key.value.trim().toLowerCase();
-    if (!/^(?:[a-z0-9]|space|return|tab|escape|delete|backspace|forwarddelete|up|down|left|right|home|end|pageup|pagedown|f[1-9]|f1[0-2])$/.test(name)) {
-      throw new Error('按键名不受支持。');
-    }
+    const name = shortcutKeyName(key.value);
     return v2Edit({
       kind: 'update', id: step.id,
       patch: { key: name, modifiers: boxes.filter(box => box.node.checked).map(box => box.name) },
@@ -2560,12 +2566,22 @@ function v2InsertDialog() {
   const commandBox = field('Shell 命令', command);
   const timeout = el('input', { type: 'number', className: 'input input-sm', min: '1000', max: '1800000', step: '1000', value: '15000' });
   const timeoutBox = field('等待超时（毫秒）', timeout);
+  const shortcut = input({ value: 'tab', maxLength: 20 });
+  const shortcutBox = field('按键', shortcut);
+  const shortcutModifiers = v2Modifiers.map(name => ({
+    name,
+    node: el('input', { type: 'checkbox', className: 'checkbox checkbox-sm' }),
+  }));
+  const shortcutModifierBox = el('div', { className: 'parameter-list' },
+    ...shortcutModifiers.map(({ name, node }) => el('label', { className: 'check-row' }, node, name)));
   const sync = () => {
     const shell = kind.value === 'shell';
     const appScope = kind.value === 'launch_app' || kind.value === 'activate_app';
     showControlGroup(appBox, !shell);
     showControlGroup(titleBox, !shell && !appScope);
     showControlGroup(keyBox, !shell && !appScope);
+    showControlGroup(shortcutBox, kind.value === 'key');
+    showControlGroup(shortcutModifierBox, kind.value === 'key');
     showControlGroup(commandBox, shell);
     showControlGroup(timeoutBox, kind.value === 'wait');
   };
@@ -2580,13 +2596,26 @@ function v2InsertDialog() {
     return { kind: 'window', app: app.value.trim(), windowTitle: title.value.trim(), windowKey: key.value.trim() };
   };
   openDialog('插入步骤', [
-    field('类型', kind), appBox, titleBox, keyBox, commandBox, timeoutBox,
+    field('类型', kind), appBox, titleBox, keyBox, shortcutBox, shortcutModifierBox, commandBox, timeoutBox,
     muted(anchor ? `插入到 ${anchor.id} 之后。` : '插入到流程末尾。'),
   ], '插入', async () => {
     const index = anchor ? v2Steps().findIndex(entry => entry.id === anchor.id) + 1 : v2Steps().length;
     const timeoutMs = Number(timeout.value);
     if (kind.value === 'wait' && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 1800000)) {
       throw new Error('超时需为 1000–1800000 毫秒。');
+    }
+    if (kind.value === 'key') {
+      const name = shortcutKeyName(shortcut.value);
+      // Esc stops the live run before the step can be recorded as passed.
+      if (name === 'escape') throw new Error('Esc 是停止回放的热键，不能作为插入步骤。');
+      return v2Edit({
+        kind: 'insert', index,
+        step: stepTemplate('key', {
+          id: id('key'), scope: scopeValue(), key: name,
+          modifiers: shortcutModifiers.filter(box => box.node.checked).map(box => box.name),
+          atMs: anchor?.atMs,
+        }),
+      });
     }
     if (kind.value === 'shell') {
       if (!command.value.trim()) throw new Error('填写 Shell 命令。');

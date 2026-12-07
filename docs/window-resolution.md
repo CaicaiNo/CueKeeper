@@ -67,7 +67,7 @@ App 运行/实例
 | Sheet / 对话框 / 浮动面板 | 只收 layer 0 | 驱动收 layer 0–3；sheet 在父窗口树里，目标证明直接找 |
 | 窗口 Tab 组 | 读当前选中 Tab 的树 | 后续：按 Tab 标题选 AXTab；当前不猜 |
 | 安全输入框 / 授权 sheet | 折叠成 `manual_checkpoint` | Swift 自动授权：找 secure 字段、Touch ID 的「使用密码」、AX set-value、点「同意/好」、验证关闭 |
-| 菜单 / popover | `snapshotSurface`（Swift 尚未实现） | 旧路径菜单停止；后续补 `snapshot-surface` + `surface-press` |
+| 菜单 / popover | 右键菜单已由驱动的 `snapshot-surface` 从 layer-101 菜单窗口读取，菜单项按 ref 语义按下；菜单栏可读但 `open_system_surface` 尚未开放 | 子菜单项在展开前没有 bounds，重名时优先按有 bounds 的可见项；菜单栏/Spotlight 仍等 surface 步骤 |
 | 元素目标树读不到 | `TARGET_NOT_READY` / `INCOMPLETE_TREE` | 重读、窗口重扫；不把元素目标降级成盲坐标。后续：录制时给元素目标存一个 `point` 提示，才能像点一样物理兜底 |
 | 记录点不在窗口内 / 窗口移动 | `UNSAFE_POINT` | 不点；坐标型悬停可降级为屏幕点。元素目标用最新 bounds 中心 |
 | App 重启 / 新实例 | `WINDOW_CHANGED` / `APP_AMBIGUOUS` | 当前停；后续：同一 App 新实例只允许在标题/目标唯一证明后重绑一次 |
@@ -102,7 +102,9 @@ App 运行/实例
 ## 5. 后续
 
 - [ ] Tab 组按标题选 Tab；
-- [ ] `snapshot-surface` / `surface-press` 菜单；
+- [x] 右键菜单面 `snapshot-surface`（Finder 已真机验证，其他 App 待采样）；
+- [ ] 菜单栏 / Dock / Spotlight 的 `surface_press`；
+- [ ] 子菜单展开后按 ref 按下（当前按名称匹配，未展开的子菜单项没有 bounds）；
 - [ ] 元素目标录制时附带 `point` 提示，树读不到时可物理兜底；
 - [ ] App 新实例的一次重绑；
 - [ ] 截图断言（ScreenCaptureKit）。

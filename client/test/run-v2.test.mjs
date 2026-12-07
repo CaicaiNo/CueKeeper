@@ -218,8 +218,8 @@ function fakeWorld(options = {}) {
       state.calls.push(['clickSemantic', ref]);
       return delivered('click');
     },
-    async snapshotSurface(surface) {
-      state.calls.push(['snapshotSurface', surface]);
+    async snapshotSurface(surface, surfaceOptions) {
+      state.calls.push(['snapshotSurface', surface, surfaceOptions]);
       if (!state.menu) throw new Fault('NO_SURFACE', 'no menu is open');
       return parseSurface(state.menu);
     },
@@ -3697,6 +3697,10 @@ test('a recorded rename replays through the menu and focuses the inline editor',
   assert.deepEqual(callsOf(world.world, 'click'),
     [['click', '@w1:e3'], ['click', '@w1:e3']]);
   assert.deepEqual(callsOf(world.world, 'clickSemantic'), [['clickSemantic', '@menu:e1']]);
+  // The menu surface is read for the app that owns it, anchored at the control
+  // the right click pressed, so the driver can find the layer-101 window.
+  assert.deepEqual(callsOf(world.world, 'snapshotSurface'),
+    [['snapshotSurface', 'menu', { app: textedit, point: [460, 170] }]]);
   // The rename editor is focused at the name column, not at a neighbouring row.
   assert.deepEqual(callsOf(world.world, 'clickScreen'), [['clickScreen', [174, 170], 'left']]);
   assert.deepEqual(callsOf(world.world, 'typeFocused'),

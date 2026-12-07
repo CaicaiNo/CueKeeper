@@ -423,7 +423,13 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
             throw DriverError("BAD_REQUEST", "type-focused needs text")
         }
         return try Input.type(text)
-    case "snapshot-surface", "clipboard-get", "clipboard-set", "screenshot":
+    case "snapshot-surface":
+        guard let surface = string(args["surface"]) else {
+            throw DriverError("BAD_REQUEST", "snapshot-surface needs surface")
+        }
+        return try ax.surface(surface, app: string(args["app"]),
+                              x: double(args["x"]), y: double(args["y"]))
+    case "clipboard-get", "clipboard-set", "screenshot":
         throw DriverError("UNSUPPORTED", "\(command) is not implemented in this driver slice")
     default:
         throw DriverError("UNKNOWN_COMMAND", "unknown driver command \(command)")

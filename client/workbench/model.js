@@ -546,7 +546,7 @@ export const V2_TARGET_KINDS = new Set(['click', 'type', 'scroll', 'drag', 'hove
 /** The steps the P2 insert operation accepts. */
 export const V2_INSERT_KINDS = new Map([
   ['wait', '等待'], ['shell', 'Shell'], ['launch_app', '启动应用'],
-  ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'],
+  ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'], ['key', '快捷键'],
 ]);
 /** The steps a duplicate can insert again. */
 export const V2_COPYABLE_KINDS = new Set([

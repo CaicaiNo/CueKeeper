@@ -3927,6 +3927,49 @@ function sessionPausedMs(value: unknown) {
 }
 
 /**
+ * An app the operator opened during the recording was not running when it
+ * started, so replay has to launch it before its first step. Steps are keyed
+ * by their own scope; gaps and shell steps carry no app.
+ */
+export function withColdStartSteps(flow: FlowV2, runningAtStart: ReadonlySet<string>): FlowV2 {
+  if (runningAtStart.size === 0) return flow;
+  const usedIds = new Set(flow.steps.map(step => step.id));
+  const launched = new Set(flow.steps.flatMap(step => step.kind === 'launch_app' ? [step.scope.app] : []));
+  const seen = new Set<string>();
+  const steps: StepV2[] = [];
+  let inserted = 0;
+  for (const step of flow.steps) {
+    const app = stepAppId(step);
+    if (app !== undefined && !seen.has(app)) {
+      seen.add(app);
+      if (!runningAtStart.has(app) && !launched.has(app)) {
+        launched.add(app);
+        let id = `launch-${inserted + 1}`;
+        while (usedIds.has(id)) id = `${id}-1`;
+        usedIds.add(id);
+        inserted += 1;
+        steps.push({
+          id,
+          kind: 'launch_app',
+          scope: { kind: 'app', app },
+          ...(step.atMs === undefined ? {} : { atMs: step.atMs }),
+        });
+      }
+    }
+    steps.push(step);
+  }
+  return inserted === 0 ? flow : { ...flow, steps };
+}
+
+function stepAppId(step: StepV2): string | undefined {
+  if (step.kind === 'gap' || step.kind === 'shell') return undefined;
+  const scope = step.scope;
+  if (scope.kind === 'app' || scope.kind === 'window') return scope.app;
+  if (scope.kind === 'surface') return 'app' in scope ? scope.app : undefined;
+  return undefined;
+}
+
+/**
  * Runs a live global session: spawn the helper, validate each event, attribute
  * it against the named window, and finish a v2 flow. Everything that needs the
  * desktop happens here, never in the offline engine.
@@ -3942,6 +3985,16 @@ export async function recordGlobal(
   if (options.sound) args.push('--sound');
   if (options.physicalOnly) args.push('--physical-only');
   if (exclude.length) args.push('--exclude', exclude.join(','));
+  // Which apps were already running when the countdown finished. An app the
+  // operator launched during the recording needs a launch step, or replaying
+  // the flow on a clean desktop would stop at its first activate_app.
+  let runningAtStart: Set<string> | undefined;
+  try {
+    runningAtStart = new Set((await desktop.listApps())
+      .flatMap(app => app.bundleId === undefined ? [] : [app.bundleId]));
+  } catch {
+    // Without the inventory no launch step is invented; recording continues.
+  }
   const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'ignore'] });
   const completion = new Promise<number | null>(resolveClose => {
     child.once('error', () => { /* close also fires after a failed spawn. */ });
@@ -4130,6 +4183,7 @@ export async function recordGlobal(
   // A v2 recording pins the installed path of every app it touched, so a replay
   // uses the path identity instead of the v1 bundle-id fallback. An ambiguous
   // installation is left out and the identity fails closed if it is used.
+  if (runningAtStart) flow = withColdStartSteps(flow, runningAtStart);
   const pinned = await appPathsFor(flowApps(flow, { intents: false })).catch(() => ({}));
   if (Object.keys(pinned).length) {
     flow.appPaths = { ...(flow.appPaths ?? {}), ...pinned };
