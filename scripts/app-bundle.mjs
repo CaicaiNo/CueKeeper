@@ -98,8 +98,12 @@ export function assembleApp({ releaseDir, binary, outDir, version, iconPath, app
   return appDir;
 }
 
-/** Ad-hoc sign nested executables, then the bundle. */
-export function signApp(appDir) {
+/**
+ * Sign nested executables, then the bundle. `identity` defaults to ad-hoc
+ * ("-"); a stable identity keeps the TCC designated requirement stable across
+ * rebuilds, so Accessibility grants survive an app upgrade.
+ */
+export function signApp(appDir, identity = '-') {
   if (process.platform !== 'darwin') return;
   const nested = [
     'Contents/MacOS/CueKeeper',
@@ -108,12 +112,15 @@ export function signApp(appDir) {
     'Contents/Resources/cuekeeper/lib/dist/cuekeeper-identity',
     'Contents/Resources/cuekeeper/lib/dist/cuekeeper-ime',
   ];
+  // A timestamp server is only used with a Developer ID identity. A local
+  // self-signed certificate signs offline, which also keeps local builds fast.
+  const sign = path => run('codesign', ['--force', '--sign', identity, '--timestamp=none', path]);
   for (const relative of nested) {
     const path = join(appDir, relative);
     if (!existsSync(path)) continue;
-    run('codesign', ['--force', '--sign', '-', '--timestamp=none', path]);
+    sign(path);
   }
-  run('codesign', ['--force', '--sign', '-', '--timestamp=none', appDir]);
+  sign(appDir);
   run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appDir]);
 }
 

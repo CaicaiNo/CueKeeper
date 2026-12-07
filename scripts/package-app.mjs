@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Build CueKeeper.app: the Rust shell, the self-contained Node release, the
-// prebuilt recorder, an ad-hoc signature and a zip.
+// prebuilt recorder, a signature and a zip. The signing identity comes from
+// --identity, CUEKEEPER_SIGN_IDENTITY, ~/.cuekeeper/signing.json, or ad-hoc.
 //
 //   node scripts/package-app.mjs [--out <dir>] [--version <x.y.z>]
+//                                [--identity <name>]
 //                                [--skip-build] [--skip-recorder] [--skip-rust]
 //                                [--no-sign] [--no-zip] [--json]
 import { spawnSync } from 'node:child_process';
@@ -20,9 +22,26 @@ function fail(message) {
   process.exit(1);
 }
 
+/**
+ * Pick the code-signing identity. An explicit flag or environment variable
+ * wins; a machine-local config keeps `npm run app:package` stable for the
+ * person who installed a self-signed certificate. Without any of them the
+ * build stays ad-hoc, which is the safe default for a clean checkout.
+ */
+function signingIdentity(explicit) {
+  if (explicit) return explicit;
+  const env = process.env.CUEKEEPER_SIGN_IDENTITY?.trim();
+  if (env) return env;
+  try {
+    const config = JSON.parse(readFileSync(join(homedir(), '.cuekeeper', 'signing.json'), 'utf8'));
+    if (typeof config.identity === 'string' && config.identity.trim()) return config.identity.trim();
+  } catch { /* no local signing config */ }
+  return '-';
+}
+
 function parse(argv) {
   const options = {
-    out: join(repoRoot, 'release'), version: undefined,
+    out: join(repoRoot, 'release'), version: undefined, identity: undefined,
     skipBuild: false, skipRecorder: false, skipRust: false,
     sign: true, zip: true, json: false,
   };
@@ -37,6 +56,7 @@ function parse(argv) {
       case '--': break;
       case '--out': options.out = resolve(value()); break;
       case '--version': options.version = value(); break;
+      case '--identity': options.identity = value(); break;
       case '--skip-build': options.skipBuild = true; break;
       case '--skip-recorder': options.skipRecorder = true; break;
       case '--skip-rust': options.skipRust = true; break;
@@ -45,7 +65,8 @@ function parse(argv) {
       case '--json': options.json = true; break;
       case '--help':
         console.log('Usage: node scripts/package-app.mjs [--out <dir>] [--version <x.y.z>]\n' +
-          '  [--skip-build] [--skip-recorder] [--skip-rust] [--no-sign] [--no-zip] [--json]');
+          '  [--identity <codesign identity>] [--skip-build] [--skip-recorder] [--skip-rust]\n' +
+          '  [--no-sign] [--no-zip] [--json]');
         process.exit(0);
       default: fail(`unknown option ${arg}`);
     }
@@ -72,13 +93,16 @@ function findCargo() {
   fail('cargo is not installed; install Rust or rerun with --skip-rust');
 }
 
-function releaseNotes({ version, arch, archive, sha256 }) {
+function releaseNotes({ version, arch, archive, sha256, identity }) {
+  const signature = identity === undefined || identity === '-'
+    ? 'ad-hoc（未公证）'
+    : `${identity}（自签名，未公证）`;
   return `# ${APP_NAME} ${version}（macOS ${arch}）
 
 - 产物：\`${APP_NAME}.app\`${archive ? `、\`${archive}\`` : ''}
 - 版本：${version}
 - 构建时间：${new Date().toISOString()}
-${sha256 ? `- SHA-256：\`${sha256}\`\n` : ''}- 签名：ad-hoc（未公证）。首次打开若被 Gatekeeper 拦截，右键选择「打开」。
+${sha256 ? `- SHA-256：\`${sha256}\`\n` : ''}- 签名：${signature}。首次打开若被 Gatekeeper 拦截，右键选择「打开」。
 
 ## 安装
 
@@ -89,7 +113,7 @@ ${sha256 ? `- SHA-256：\`${sha256}\`\n` : ''}- 签名：ad-hoc（未公证）�
 ## 说明
 
 - 授权对象是 App，不是内部的 \`cuekeeper-capture\`；录制器作为子进程继承授权。
-- 重新构建 App 本体后，ad-hoc 签名变化，macOS 可能要求重新授权。
+- 使用固定代码签名身份构建时，覆盖安装不会丢失辅助功能授权；ad-hoc 签名每次构建都会变化，升级后需要重新授权。
 - 工作台日志：\`~/Library/Logs/com.cuekeeper.app/workbench.log\`
 - 行为库和录制仍保存在 \`~/.cuekeeper\`，与命令行版本共用。
 `;
@@ -154,7 +178,8 @@ function main() {
     version,
     iconPath,
   });
-  if (options.sign) signApp(appDir);
+  const identity = signingIdentity(options.identity);
+  if (options.sign) signApp(appDir, identity);
 
   let archive;
   let sha256;
@@ -165,7 +190,7 @@ function main() {
     writeFileSync(`${archive}.sha256`, `${sha256}  ${basename(archive)}\n`);
   }
   const notes = join(out, `${APP_NAME}-${version}-RELEASE.md`);
-  writeFileSync(notes, releaseNotes({ version, arch: process.arch, archive, sha256 }));
+  writeFileSync(notes, releaseNotes({ version, arch: process.arch, archive, sha256, identity }));
 
   rmSync(stage, { recursive: true, force: true });
 
@@ -178,6 +203,7 @@ function main() {
       version,
       arch: process.arch,
       signed: options.sign,
+      signing: options.sign ? identity : undefined,
     },
   };
   if (options.json) console.log(JSON.stringify(summary));
@@ -186,6 +212,9 @@ function main() {
     console.log(`  app    ${appDir}`);
     if (archive) console.log(`  zip    ${archive}\n  sha256 ${sha256}`);
     console.log(`  notes  ${notes}`);
+    if (options.sign) {
+      console.log(`  sign   ${identity === '-' ? 'ad-hoc' : identity}`);
+    }
   }
 }
 
