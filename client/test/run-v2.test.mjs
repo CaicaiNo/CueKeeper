@@ -393,6 +393,7 @@ function harness(t, options = {}) {
     ...(overrides.shell === undefined ? {} : { shell: overrides.shell }),
     ...(overrides.baselineDir === undefined ? {} : { baselineDir: overrides.baselineDir }),
     ...(overrides.evidenceDir === undefined ? {} : { evidenceDir: overrides.evidenceDir }),
+    ...(overrides.ime === undefined ? {} : { ime: overrides.ime }),
   });
   return { dir, world, controller, run };
 }
@@ -5614,6 +5615,30 @@ test('the recording UI taking the foreground does not interrupt a click', async 
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.deepEqual(clicks, ['@w21:e9', '@w21:e9']);
   assert.equal(world.state.focused, 'w-21', 'the step window is brought back in front');
+});
+
+test('ASCII typing and character keys pass through the input-source guard', async t => {
+  const { run } = harness(t);
+  const prepared = [];
+  const ime = {
+    async prepare(kind, text, modifiers) { prepared.push([kind, text, modifiers]); },
+    async restore() { return { warnings: [], summary: {} }; },
+  };
+  const flow = parseFlowV2({
+    version: 2, id: 'ime-guard', name: 'IME guard',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [
+      {
+        id: 'type-notes', kind: 'type', scope: notesScope,
+        target: { kind: 'element', role: 'textfield', name: 'notes' },
+        text: 'hello',
+      },
+      { id: 'key-a', kind: 'key', scope: notesScope, key: 'a' },
+    ],
+  });
+  const report = await run(flow, { ime });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries));
+  assert.deepEqual(prepared, [['type', 'hello', undefined], ['key', 'a', []]]);
 });
 
 test('a failed screenshot assertion keeps its numbers and writes both PNGs', async t => {

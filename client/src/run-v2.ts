@@ -20,6 +20,7 @@ import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, SnapshotScope, W
 import { flowApps, parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from '@cuekeeper/shared/flow-v2';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
+import type { InputSourceManager } from './ime.js';
 import {
   Fault, contains, elementNames, flatten, hitTest, resolve, resolveWithEvidence, toLocator,
 } from '@cuekeeper/shared/locator';
@@ -68,6 +69,11 @@ export interface FlowV2RunOptions {
    * `assets/<stepId>/...` exactly like the v1 report.
    */
   evidenceDir?: string;
+  /**
+   * Input-source guard. It switches to an ASCII source before ASCII typing and
+   * restores the operator's source afterwards; non-ASCII text is left alone.
+   */
+  ime?: InputSourceManager;
   /** Install/download/process evidence seam; production reads the local disk. */
   installState?: InstallState;
   installDeps?: InstallStateDeps;
@@ -1085,6 +1091,7 @@ class StepRunner {
     appPaths: Readonly<Record<string, string>>;
     baselineDir?: string;
     evidenceDir?: string;
+    ime?: InputSourceManager;
     checkpoints?: CheckpointChannel;
     autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
     secureInputActive?: () => Promise<boolean>;
@@ -2200,6 +2207,8 @@ class StepRunner {
         return this.typeStep(step);
       case 'key':
         return this.windowStep(step.scope, async (_binding, snapshot) => {
+          // A character key obeys the same input source as typed text.
+          await this.ctx.ime?.prepare('key', step.key, step.modifiers ?? []);
           const combo = [...(step.modifiers ?? []), step.key].join('+');
           try {
             const delivery = await this.desktop.press(combo, snapshot!);
@@ -3754,6 +3763,10 @@ class StepRunner {
       ...(input === undefined ? {} : { input }),
     };
     return this.windowStep(step.scope, async (_binding, snapshot) => {
+      // ASCII text needs an ASCII input source: a Chinese IME would compose
+      // the key codes into candidates instead of sending the characters. The
+      // guard leaves non-ASCII text alone.
+      await this.ctx.ime?.prepare('type', text);
       const plan = this.typeDispatch(snapshot!, step);
       switch (plan.via) {
         case 'refused':
@@ -4286,6 +4299,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     appPaths: flow.appPaths ?? {},
     ...(options.baselineDir === undefined ? {} : { baselineDir: options.baselineDir }),
     ...(options.evidenceDir === undefined ? {} : { evidenceDir: options.evidenceDir }),
+    ...(options.ime === undefined ? {} : { ime: options.ime }),
     ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
     ...(options.autoCheckpoint === undefined ? {} : { autoCheckpoint: options.autoCheckpoint }),
     ...(options.secureInputActive === undefined ? {} : { secureInputActive: options.secureInputActive }),

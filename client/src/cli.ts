@@ -575,6 +575,22 @@ async function main() {
         ? await readInputs(values.inputs)
         : values['no-stored-inputs'] ? undefined : await storedInputs(flow, positionals[0]);
       const baselineDir = resolve(dirname(resolve(positionals[0])), 'baselines');
+      // The same guard the v1 path uses: only --input-source-switch opts in, and
+      // only a live replay can act on it. ASCII typing switches to an ASCII
+      // source first and the operator's source is restored in the finally.
+      let ime: InputSourceManager | undefined;
+      if (values['input-source-switch']) {
+        const backend = nativeImeBackend();
+        if (await backend.available()) {
+          const imeTarget = values['input-source'] ?? process.env.CUEKEEPER_IME_TARGET;
+          ime = new InputSourceManager({
+            backend,
+            ...(imeTarget ? { targetId: imeTarget } : {}),
+          });
+        } else if (!machine) {
+          console.error('输入法保护不可用：找不到 cuekeeper-ime，本次运行不会检测或切换输入法。');
+        }
+      }
       const indicator = startReplayIndicator({
         enabled: values['no-indicator'] !== true,
         onCancel: () => cancellation.abort(new Error('Cancelled from the replay overlay')),
@@ -585,6 +601,7 @@ async function main() {
         report = await withDesktop({ headed: values.headed ?? false, signal }, desktop =>
           runFlowV2(flow, {
             desktop, signal, baselineDir,
+            ...(ime ? { ime } : {}),
             ...(values.report ? { evidenceDir: `${resolve(values.report)}.assets` } : {}),
             allowSyntheticEscape: !indicator.active,
             shell: {
@@ -665,6 +682,14 @@ async function main() {
           }));
       } finally {
         indicator.stop();
+        if (ime) {
+          // Best effort: a restore problem is printed, never allowed to change
+          // the replay result or hide the report.
+          const restored = await ime.restore();
+          for (const warning of restored.warnings) {
+            process.stderr.write(`${warning.title}\n${warning.message}\n${warning.action}\n`);
+          }
+        }
       }
       if (values.report) await writeNew(values.report, JSON.stringify(report, null, 2) + '\n');
       const details = report.entries.map(entry =>

@@ -1,23 +1,26 @@
-# 输入法守卫：默认关闭，按需开启
+# 输入法守卫：CLI 按需开启，工作台实时回放默认开启
 
-中文输入法激活时，物理按键会被改写：Sogou 可能把 `cue` 提交成 `cu’e`（把 `'` 当音节分隔符），或者根本不提交文本。回放的 `type` 走 Unicode 注入，不受输入法影响；只有物理按键与录制侧才需要处理输入法。全局录制自己切换并在结束后恢复（见[录制](#录制自动切到-abc结束恢复)），回放要自动切换则需显式开启。
+中文输入法激活时，物理按键会被改写：Sogou 可能把 `cue` 提交成 `cu’e`（把 `'` 当音节分隔符），或者根本不提交文本。回放的 `type` 现在把 ASCII 字符按真实键码发送（浏览器 WebContent 只接受键码），因此同样会被中文输入法拦截；非 ASCII 文本走 Unicode 注入。全局录制自己切换并在结束后恢复（见[录制](#录制自动切到-abc结束恢复)）；工作台的 v2 实时回放默认开启守卫，CLI 需显式加 `--input-source-switch`。
 
-因此**回放默认完全不管理输入法**：不读输入源、不切换、不写 `ime.json`、不拿锁、不恢复，也不产生 `ime` 报告字段或任何 IME 警告。需要自动切换时用 `--input-source-switch` 显式开启。
+**CLI 默认运行完全不管理输入法**：不读输入源、不切换、不写 `ime.json`、不拿锁、不恢复，也不产生 `ime` 报告字段或任何 IME 警告。工作台实时回放不走这个默认值：它总是把 `--input-source-switch` 传给 CLI，因为页面里的输入目标大多是浏览器。
 
 ## 默认行为（`cuekeeper run`、批量 run、工作台实时回放）
 
 | 路径 | 默认行为 |
 | --- | --- |
-| 读取 TIS 输入源 | 不做任何读取（连 `version` 都不调用） |
-| `type`（ASCII 或非 ASCII） | 直接用 Unicode 注入把 flow 里的 `text` 原样写入目标控件 |
-| `key`（字母/数字字符） | 按记录执行 `press`，不读、不切、不阻塞 |
-| `ime.json` / 输入法锁 | 不创建、不获取 |
-| 运行结束 | 不恢复输入法（因为没有切换过） |
-| 报告 | 没有 `ime` 字段，没有 IME 警告，退出码只由测试结果决定 |
+| CLI `cuekeeper run` | 默认不读、不切、不恢复；加 `--input-source-switch` 才开启 |
+| 工作台 v2 实时回放 | 总是开启守卫：ASCII `type` / 字符 `key` 前切到 ASCII 输入源，结束后恢复 |
+| 读取 TIS 输入源 | 未开启时不读取（连 `version` 都不调用） |
+| `type`（ASCII） | 未开启时按真实键码注入，中文输入法会改写；开启后先切到 ASCII 源 |
+| `type`（非 ASCII） | 用 Unicode 注入把 flow 里的 `text` 原样写入目标控件，不依赖输入源 |
+| `key`（字母/数字字符） | 开启时确保 ASCII 源后再 `press`；未开启时直接 `press`，可能被改写 |
+| `ime.json` / 输入法锁 | 未开启不创建、不获取 |
+| 运行结束 | 开启过切换时在 `finally` 恢复原输入源；未切换过不动 |
+| 报告 | v2 报告没有 `ime` 字段；恢复警告打印到标准错误，不改变测试结果 |
 
-一句话：默认回放不依赖 `cuekeeper-ime`，没有它也能完整运行。
+一句话：CLI 默认回放不依赖 `cuekeeper-ime`，没有它也能完整运行；工作台实时回放依赖它来保证浏览器里的 ASCII 输入。
 
-**取舍**：默认模式不再承诺「物理按键不被输入法改写」。如果 flow 里的字符 `key` 需要在中文输入法下原样生效，请开启守卫，或自己先切到 ABC/U.S.。
+**取舍**：不开守卫时不再承诺「物理按键与 ASCII 文本不被输入法改写」。如果 flow 里的字符 `key` 或 `type` 需要在中文输入法下原样生效，请开启守卫，或自己先切到 ABC/U.S.。
 
 ### 兼容与冲突
 
@@ -25,7 +28,7 @@
 - 同时给 `--input-source-switch` 和 `--no-input-source-switch` 会被拒绝（退出码 2）。
 - `--input-source` / `CUEKEEPER_IME_TARGET` / `--strict-ime` 只在 `--input-source-switch` 开启时生效；只给 `--input-source` 时标准错误会提示该参数未生效。
 - 批量执行（`--data`）尚未接入守卫，`--input-source-switch` 会被明确拒绝（退出码 2），避免承诺一个不会执行的保护。
-- 工作台实时回放默认不创建 IME manager，也不提供开关。
+- 工作台实时回放总是开启守卫（在 CLI 参数里带 `--input-source-switch`），页面上不提供单独开关。
 
 ## 开启守卫：`--input-source-switch`
 
@@ -131,12 +134,12 @@ CLI 在标准错误输出「标题 + 下一步」；`--json` 的报告里包含�
 
 - `native/input-source.swift`：Carbon TIS 辅助程序（`list` / `current` / `select --id`）。只读与选择，不注入按键、不弹权限框；由 `npm run build:recorder` 与发布包一起构建到 `dist/cuekeeper-ime`。
 - `src/ime.ts`：`ImeBackend` 接口 + `InputSourceManager`（回放守卫与录制时的 `startRecording` / `restore(true)` 共用同一把锁、同一份 `ime.json`），测试注入 fake，不碰真实 TIS。
-- `src/cli.ts`：只有 `--input-source-switch` 才构造回放的 `InputSourceManager`；`record --global` 在建流前 `startRecording()`、在 `finally` 里恢复，工作台通过 CLI 子进程走同一条路径；`src/record.ts` 做单窗口录制侧检测。
+- `src/cli.ts`：v1 与 v2 都只有 `--input-source-switch` 才构造回放的 `InputSourceManager`，并在 `finally` 里恢复；v2 在 `StepRunner` 的 ASCII `type` 与字符 `key` 之前调用 `prepare`。工作台 v2 实时回放总在 CLI 参数里带 `--input-source-switch`；`record --global` 在建流前 `startRecording()`、在 `finally` 里恢复，工作台通过 CLI 子进程走同一条路径；`src/record.ts` 做单窗口录制侧检测。
 
 ## 已知限制
 
 - 批量执行 `--data` 尚未接入守卫（逐行切换会互相干扰），需要单独设计，目前拒绝 `--input-source-switch`。
-- 工作台实时回放没有开启守卫的入口（默认关闭，无设置面板）。
+- 工作台实时回放已开启守卫；批量执行与 CLI 默认运行仍需要各自的时间窗与设计。
 - Windows 输入法未实现，只保留 `ImeBackend` 接口。
 - 不尝试把 `cu’e` 猜回 `cue`：只做检测、提示、切换与阻塞。
 - 不修改系统输入法配置；切换与恢复都通过 TIS，用户随时可接管。

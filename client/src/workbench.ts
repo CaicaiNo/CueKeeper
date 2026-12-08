@@ -1543,7 +1543,8 @@ export async function startWorkbench(options: {
           const inputs = (flow.inputs ?? []).length
             ? inputValues(flow.inputs as string[], { ...stored, ...requested })
             : undefined;
-          const args = ['run', live.path, '--foreground', '--headed', '--json', '--progress'];
+          const args = ['run', live.path, '--foreground', '--headed', '--json', '--progress',
+            '--input-source-switch'];
           if (allowShell) args.push('--allow-shell');
           if (allowSudo) args.push('--allow-sudo');
           if (autoCheckpoints && secureCheckpoints.length) args.push('--auto-checkpoints');
