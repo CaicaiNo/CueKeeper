@@ -2440,7 +2440,27 @@ function v2AssertFields(initial, options = {}) {
   for (const value of Array.isArray(initial?.args) ? initial.args : []) addArgRow(String(value));
   const argsBox = field('参数（可选，按顺序连续匹配）', el('div', { className: 'stack-list' }, argsRows,
     button('添加参数', () => addArgRow(), { style: 'small', icon: 'plus' })));
-  const elementBox = el('div', { className: 'stack-list' }, ...picker.controls);
+  // An element assertion reads the live window the same way a target editor
+  // does: one read-only snapshot, no click or focus. The edit dialog hands in
+  // the step's scope; the insert dialog hands in the window it is about to
+  // write, because the step does not exist yet.
+  const pickControl = typeof options.windowScope === 'function'
+    ? button('从窗口拾取', () => {
+      let windowScope;
+      try {
+        windowScope = options.windowScope();
+      } catch (error) {
+        status(error.message, 'error');
+        return;
+      }
+      if (!windowScope || windowScope.kind !== 'window') {
+        status('元素断言需要窗口作用域：先填 App 标识、窗口标题与 windowKey。', 'error');
+        return;
+      }
+      void v2PickDialog({ scope: windowScope }, target => picker.set(target));
+    }, { style: 'small', icon: 'crosshair' })
+    : undefined;
+  const elementBox = el('div', { className: 'stack-list' }, pickControl, ...picker.controls);
   const valueBox = field('预期内容', equals);
   const boolBox = field('预期结果', toggle);
   const propertyBox = field('属性', property);
@@ -2734,15 +2754,15 @@ function v2InsertDialog() {
   }));
   const shortcutModifierBox = el('div', { className: 'parameter-list' },
     ...shortcutModifiers.map(({ name, node }) => el('label', { className: 'check-row' }, node, name)));
-  // An inserted assertion reuses the same field set as the editor. Element
-  // assertions need a live pick against an existing step, so an insert offers
-  // only the window and system kinds; the window scope comes from this dialog.
+  // An inserted assertion reuses the same field set as the editor. An element
+  // assertion picks its control from the window it is about to write with
+  // 「从窗口拾取」, so the window fields stay visible for that mode too.
   // Declared before the field set builds: its first sync would otherwise reach
   // this dialog's callbacks while the bindings below do not exist yet.
   let assertReady = false;
   let syncing = false;
   const assertFields = v2AssertFields(undefined, {
-    modes: ['window', 'file', 'process'],
+    modes: ['element', 'window', 'file', 'process'],
     windowScope: () => scopeValue(),
     captureWindow: windowScope =>
       api('v2/capture-window', { session: state.session.id, scope: windowScope }),
@@ -2756,7 +2776,8 @@ function v2InsertDialog() {
     const shell = kind.value === 'shell';
     const asserting = kind.value === 'assert';
     const appScope = kind.value === 'launch_app' || kind.value === 'activate_app';
-    const windowFields = !shell && !appScope && (!asserting || assertFields.mode() === 'window');
+    const windowFields = !shell && !appScope && (!asserting || assertFields.mode() === 'window' ||
+      assertFields.mode() === 'element');
     showControlGroup(appBox, windowFields);
     showControlGroup(titleBox, windowFields);
     showControlGroup(keyBox, windowFields);
@@ -2938,9 +2959,11 @@ async function v2StartLive(inputs, target) {
 const pickDialogOptions = { dialog: pickDialog, titleId: 'v2-pick-dialog-title' };
 
 /**
- * Reads the live window snapshot behind one step's scope and applies a pick.
- * The picker runs in its own dialog, so the editor behind it keeps every field
- * the operator already filled in; a closed picker or a newer editor retires a
+ * Reads the live window snapshot behind one target and applies a pick. The
+ * target is a step (`{ id, scope }`); an element assertion that is still being
+ * inserted has no step id yet and passes its window scope alone. The picker
+ * runs in its own dialog, so the editor behind it keeps every field the
+ * operator already filled in; a closed picker or a newer editor retires a
  * snapshot that arrives late.
  */
 async function v2PickDialog(step, onPicked, { commit = true } = {}) {
@@ -2966,7 +2989,9 @@ async function v2PickDialog(step, onPicked, { commit = true } = {}) {
   const live = () => editor === editDialogEpoch && picker === pickDialogEpoch && pickDialog.open;
   let picked;
   try {
-    picked = await api('v2/pick', { session: state.session.id, stepId: step.id });
+    picked = await api('v2/pick', step.id
+      ? { session: state.session.id, stepId: step.id }
+      : { session: state.session.id, scope: step.scope });
   } catch (error) {
     if (!live()) return;
     show('从当前窗口拾取', [
@@ -2987,16 +3012,18 @@ async function v2PickDialog(step, onPicked, { commit = true } = {}) {
     detail,
     muted(!commit
       ? '确认后会替换编辑框里的目标；回到编辑框点「应用」才保存。'
-      : v2Step(step.id)?.target?.kind === 'point'
-        ? '当前目标是坐标；确认后会替换成元素定位器（point → element）。'
-        : '确认后会替换这一步的目标定位器。'),
+      : !step.id
+        ? '确认后会填入断言的目标控件；回到「插入步骤」点「插入」才保存。'
+        : v2Step(step.id)?.target?.kind === 'point'
+          ? '当前目标是坐标；确认后会替换成元素定位器（point → element）。'
+          : '确认后会替换这一步的目标定位器。'),
     muted('只读快照：不会点击、聚焦或输入。'),
   ], '使用此控件', async () => {
     const candidate = candidates[Number(chooser.value)];
     // `commit: false` hands the pick back to an editor that submits it with its
     // own fields (the hover dialog); every other editor writes it right away,
     // and its form mirrors the pick so applying it cannot restore the old target.
-    if (commit) {
+    if (commit && step.id) {
       // A pick is a wholesale replacement. If the picked control has no stable
       // identifier, clear any identifier the old target carried instead of
       // silently merging it back in.

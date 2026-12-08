@@ -26,8 +26,8 @@ test('the insert menu offers steps the dialog can build without a live pick', ()
     ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window', 'key', 'assert']);
   assert.equal(V2_INSERT_KINDS.has('click'), false);
   assert.equal(V2_INSERT_KINDS.has('type'), false);
-  // An inserted assertion covers window and system checks; element assertions
-  // still need a pick against an existing step.
+  // An inserted assertion covers element, window and system checks; an element
+  // target is picked from the window the dialog is about to write.
   assert.equal(V2_INSERT_KINDS.has('assert'), true);
   assert.equal(V2_INSERT_KINDS.has('key'), true);
   const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'textedit', windowTitle: 'notes.txt' };
@@ -701,6 +701,35 @@ test('the v2 editor picks a target from the scoped window snapshot', async t => 
   assert.match(appScope.error, /window scope/);
   const unknown = await post('v2/pick', { session: session.id, stepId: 'missing-step' }, 404);
   assert.match(unknown.error, /No step missing-step/);
+});
+
+test('an element assertion being inserted picks from the window it will write', async t => {
+  const { root, directory } = await fixture(t);
+  const desktop = fakeDesktop();
+  const { post } = await server(t, {
+    root, pickWindow: (scope, signal) => pickWindowCandidates(desktop, scope),
+  });
+  const session = await post('import', { directory });
+
+  // The insert dialog has no step yet, so it sends the window scope directly.
+  const scope = {
+    kind: 'window', app: 'com.apple.Safari',
+    windowTitle: 'Cuekeeper 测试页', windowKey: 'browser',
+  };
+  const picked = await post('v2/pick', { session: session.id, scope });
+  assert.equal(picked.stepId, undefined, 'a pick before insertion has no step id');
+  assert.deepEqual(picked.scope, scope);
+  assert.equal(picked.windowId, 'w-7');
+  assert.deepEqual(picked.candidates.map(candidate => candidate.role), ['textfield', 'button']);
+  assert.equal(desktop.calls[0][1], 'com.apple.Safari');
+
+  // Anything that is not a window scope is refused before any read.
+  const notWindow = await post('v2/pick', {
+    session: session.id, scope: { kind: 'app', app: 'com.apple.Safari' },
+  }, 400);
+  assert.match(notWindow.error, /window scope/);
+  const noTarget = await post('v2/pick', { session: session.id }, 400);
+  assert.match(noTarget.error, /step being edited/);
 });
 
 test('an edit keeps a picked target\'s stable accessibility identifier', async t => {

@@ -82,8 +82,15 @@ test('the insert dialog captures a window and saves the dragged region', async t
   kind.value = 'assert';
   kind.onchange?.();
 
-  // A window assertion offers 区域截图; the property select is the one that
-  // carries it, wherever the element picker sits in the dialog.
+  // A window assertion offers 区域截图; an inserted assertion starts on the
+  // element target, so switch the target kind to window first.
+  const targetKind = modal.querySelectorAll('select')
+    .find(node => [...node.options].some(option => option.value === 'window'));
+  targetKind.value = 'window';
+  targetKind.onchange?.();
+
+  // The property select is the one that carries 区域截图, wherever the element
+  // picker sits in the dialog.
   const property = modal.querySelectorAll('select')
     .find(node => [...node.options].some(option => option.value === 'screenshot'));
   assert.ok(property, 'a window assertion offers 区域截图');

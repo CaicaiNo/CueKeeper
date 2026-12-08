@@ -94,6 +94,26 @@ function readRegion(input: unknown) {
   return { x, y, width, height };
 }
 
+/**
+ * The window scope an explicit `scope` field names. A step that does not exist
+ * yet (an element assertion being inserted) has no step id to look up, so both
+ * the capture and pick routes accept the same three fields directly.
+ */
+function requestedWindowScope(input: unknown, action: string): WindowScope {
+  const value = input as
+    | { kind?: unknown; app?: unknown; windowTitle?: unknown; windowKey?: unknown }
+    | undefined;
+  if (value?.kind !== 'window' || typeof value.app !== 'string' || !value.app ||
+      typeof value.windowTitle !== 'string' || !value.windowTitle ||
+      typeof value.windowKey !== 'string' || !value.windowKey) {
+    throw new Error(`${action} needs a window scope with an app, title and key`);
+  }
+  return {
+    kind: 'window', app: value.app,
+    windowTitle: value.windowTitle, windowKey: value.windowKey,
+  };
+}
+
 async function saveBaseline(directory: string, source: string, region: ReturnType<typeof readRegion>) {
   const path = isAbsolute(source) ? source : join(directory, source);
   const info = await lstat(path);
@@ -1228,18 +1248,30 @@ export async function startWorkbench(options: {
     if (isFlowV2(activeFlow)) {
       if (!editable) return send(response, 409, { error: 'Reload the current session' });
       // A pick reads the live window the step's scope names, so the page can
-      // replace a stale or coordinate target with the element under it.
+      // replace a stale or coordinate target with the element under it. A step
+      // that does not exist yet (the insert dialog's element assertion) sends
+      // the window scope it is about to insert with instead of a step id.
       if (path === '/api/v2/pick') {
         if (running) return send(response, 409, { error: 'A test is running' });
-        if (typeof data.stepId !== 'string' || !data.stepId) throw new Error('Pick needs the step being edited');
-        const step = editable.flow.steps.find(entry => entry.id === data.stepId);
-        if (!step) {
-          return send(response, 404, { error: `No step ${data.stepId} in this flow`, code: 'UNKNOWN_STEP' });
+        let scope: unknown;
+        let stepId: string | undefined;
+        if (data.scope !== undefined) {
+          scope = requestedWindowScope(data.scope, 'Pick');
+        } else {
+          if (typeof data.stepId !== 'string' || !data.stepId) {
+            throw new Error('Pick needs the step being edited, or a window scope with an app, title and key');
+          }
+          const step = editable.flow.steps.find(entry => entry.id === data.stepId);
+          if (!step) {
+            return send(response, 404, { error: `No step ${data.stepId} in this flow`, code: 'UNKNOWN_STEP' });
+          }
+          stepId = step.id;
+          scope = (step as { scope?: unknown }).scope;
         }
-        const scope = (step as { scope?: unknown }).scope;
         try {
           return send(response, 200, {
-            stepId: step.id, scope, ...await pickWindow(scope as WindowScope, options.signal),
+            ...(stepId === undefined ? {} : { stepId }), scope,
+            ...await pickWindow(scope as WindowScope, options.signal),
           });
         } catch (error) {
           // The page shows the reason, so keep both the stable code and words.
@@ -1254,15 +1286,7 @@ export async function startWorkbench(options: {
       // written until the operator confirms the region.
       if (path === '/api/v2/capture-window') {
         if (running) return send(response, 409, { error: 'A test is running' });
-        const requested = data.scope as { kind?: unknown; app?: unknown; windowTitle?: unknown; windowKey?: unknown } | undefined;
-        if (requested?.kind !== 'window' || typeof requested.app !== 'string' ||
-            typeof requested.windowTitle !== 'string' || typeof requested.windowKey !== 'string') {
-          throw new Error('Capture needs a window scope with an app, title and key');
-        }
-        const scope: WindowScope = {
-          kind: 'window', app: requested.app,
-          windowTitle: requested.windowTitle, windowKey: requested.windowKey,
-        };
+        const scope = requestedWindowScope(data.scope, 'Capture');
         try {
           const bytes = await captureWindow(scope, options.signal);
           const image = decodePng(bytes);
