@@ -56,24 +56,76 @@ enum Input {
         return ["delivery": "delivered_unverified"]
     }
 
+    /// ASCII text as real key codes. Browser WebContent and some Electron views
+    /// ignore a Unicode-only event (`virtualKey 0` + `keyboardSetUnicodeString`),
+    /// but accept the same characters as ordinary key presses; native text views
+    /// accept both. Non-ASCII falls back to Unicode events below.
+    static let asciiKeys: [Character: (key: CGKeyCode, shift: Bool)] = {
+        var map: [Character: (key: CGKeyCode, shift: Bool)] = [:]
+        for (name, code) in keyCodes where name.count == 1 {
+            map[Character(name)] = (code, false)
+        }
+        for (name, code) in keyCodes where name.count == 1 && name.first!.isLetter {
+            map[Character(name.uppercased())] = (code, true)
+        }
+        let shifted: [Character: Character] = [
+            "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7",
+            "*": "8", "(": "9", ")": "0", "_": "-", "+": "=", "{": "[", "}": "]",
+            "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`",
+        ]
+        for (character, base) in shifted {
+            if let code = keyCodes[String(base)] { map[character] = (code, true) }
+        }
+        map["\n"] = (36, false)
+        map["\r"] = (36, false)
+        map["\t"] = (48, false)
+        return map
+    }()
+
+    static func postUnicode(_ chunk: [UInt16]) throws {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+            throw DriverError("INPUT_FAILED", "could not create text events")
+        }
+        down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        down.post(tap: .cghidEventTap)
+        usleep(3_000)
+        up.post(tap: .cghidEventTap)
+    }
+
+    static func postKey(_ code: CGKeyCode, shift: Bool) throws {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else {
+            throw DriverError("INPUT_FAILED", "could not create keyboard events")
+        }
+        if shift {
+            down.flags = .maskShift
+            up.flags = .maskShift
+        }
+        down.post(tap: .cghidEventTap)
+        usleep(6_000)
+        up.post(tap: .cghidEventTap)
+    }
+
     static func type(_ text: String) throws -> [String: Any] {
-        let utf16 = Array(text.utf16)
-        var offset = 0
-        while offset < utf16.count {
-            let end = min(offset + 20, utf16.count)
-            let chunk = Array(utf16[offset..<end])
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                throw DriverError("INPUT_FAILED", "could not create text events")
-            }
-            down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-            up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-            down.post(tap: .cghidEventTap)
-            usleep(3_000)
-            up.post(tap: .cghidEventTap)
-            offset = end
+        var pending: [UInt16] = []
+        func flush() throws {
+            guard !pending.isEmpty else { return }
+            try postUnicode(pending)
+            pending.removeAll(keepingCapacity: true)
             usleep(3_000)
         }
+        for character in text {
+            if let stroke = asciiKeys[character] {
+                try flush()
+                try postKey(stroke.key, shift: stroke.shift)
+            } else {
+                pending.append(contentsOf: String(character).utf16)
+                if pending.count >= 20 { try flush() }
+            }
+        }
+        try flush()
         return ["delivery": "delivered_unverified"]
     }
 

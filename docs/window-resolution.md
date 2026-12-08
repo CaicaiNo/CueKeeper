@@ -108,3 +108,24 @@ App 运行/实例
 - [ ] 元素目标录制时附带 `point` 提示，树读不到时可物理兜底；
 - [ ] App 新实例的一次重绑；
 - [x] 截图断言（ScreenCaptureKit；驱动 `screenshot` 已实现，需屏幕录制授权）；
+
+## 6. 真机采样：文件面板与 Web 内容（2026-12-08）
+
+在一台 macOS 26 / arm64 机器上，用内置驱动对 TextEdit 的打开面板、Safari 与 Chrome 的本地页面做了只读采样。
+
+### 文件面板
+
+- **同一块面板有两份窗口记录**：宿主 App 的 sheet（TextEdit 窗口列表里的 `打开`，`visible: true`、`focused: true`）和 `com.apple.appkit.xpc.openAndSavePanelService` 的独立窗口（`visible: false`、标题为空）。两份的 AX 树都完整可读。
+- **按 ref 操作必须落在宿主 sheet 上**：在 XPC 窗口的树上按 `取消` 返回 `delivered_verified`，但面板没有关闭；改用宿主 sheet 上的同名 ref，面板关闭、TextEdit 回到前台。XPC 窗口的元素是代理，送达状态不能当结果。
+- **XPC 服务的 bundle id 不唯一**：同一台机器上每个用到面板的 App 都有一个实例（采样时同时存在 TextEdit、Typora、企业微信三个），只按 bundle id 绑窗会歧义。录制与回放应绑宿主 App 的 sheet，而不是这个服务进程。
+- **面板文件名行是 `textfield`**：`name` 为空、`value` 是文件名；按名称定位行不通，需要 value 桥或坐标。`取消` / `打开` 是具名按钮，`打开` 在未选中文件前是 disabled。
+- 关闭面板后，XPC 服务的窗口记录仍以 `visible: false` 留在全局清单里；窗口存在性断言不能把它们当成还开着。
+
+### Web 内容
+
+- **Safari 的 web 内容晚一拍**：第一次 `snapshot` 只读到浏览器 chrome（工具栏、智能搜索栏），约 0.8 s 后的第二次读取才出现 `webarea` 与页面内的 heading / textfield / button / link / checkbox。取值前的就绪重读与录制侧的焦点迟滞处理是必要的。
+- **Safari 的两个系统横幅**：打开本地页时会出现「设为默认浏览器」横幅；Chrome 首次打开非中文页会弹「翻译此页？」独立窗口。两者都会抢焦点并出现在窗口清单里，流程录制时应先关掉或忽略。
+- **Chrome 窗口标题带后缀**：`list-windows` 的标题是 `CK Web Sample - Google Chrome`，页面标题是 `CK Web Sample`；按录制标题精确匹配时要注意这个差异。
+- **页面内元素按 ref 可点**：Safari 与 Chrome 的页内 `textfield` / `button` / `link` / `checkbox` 都有稳定的 role+name，`semantic-click` 返回 `delivered_verified`，点击 `Go` 后页面文本确实更新为 `CLICKED …`。
+- **ASCII 文本输入需要真实键码**：只发 `virtualKey 0` + Unicode 字符串时，Safari 与 Chrome 的 WebContent 都不接收（TextEdit 等原生文本视图可以）。驱动现在把 ASCII 字符（含大写与 Shift 符号）转成键码逐个按下，中文等非 ASCII 仍走 Unicode 事件；采样中 `hello` 已在两个浏览器里成功输入，非 ASCII 文本输入仍未验证。
+- **web 文本控件的 AX value 不暴露**：输入后 `textfield.value` 仍为空，不能用值回读证明输入成功；验证应依赖页面的可见结果（例如按钮点击后的文本）。

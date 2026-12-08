@@ -75,11 +75,18 @@
 
 ### 浏览器文本输入的已知限制
 
+- **ASCII 用键码，非 ASCII 用 Unicode 事件（2026-12-08 采样）**：只发 `virtualKey 0` + Unicode 字符串时，Safari 与 Chrome 的 WebContent 都不接收；驱动已改为把 ASCII 字符（含大写与 Shift 符号）转成真实键码逐个按下。采样中 `hello` 在 Safari 与 Chrome 页面里都成功输入；中文等非 ASCII 仍只走 Unicode 事件，浏览器内是否生效未验证。
 - **headed 注入是 web 内容的唯一可靠路径**：Chromium 的可访问性文本表面在无头路径读取失败时返回 `ACTION_FAILED`。headed 回放把文本经 stdin 交给驱动，不进入命令行。
 - **不自动降级**：headed 失败时保留驱动原始错误码（如 `ACTION_FAILED`），不会改走无头路径重试；无头运行 `type` 打到 web 内容仍会失败。
 - **原生控件**：TextEdit 等原生控件在无头回放中仍走原路径（不带 `--headed`）；headed 回放对原生控件的表现随同一路径变化，真机回归归 HAOC-87。
 - **Safari 焦点标记迟滞（HAOC-103）**：Safari 在输入框已获得光标后仍可能短暂不报 `focused`。录制侧在可打印文本无焦点目标时延迟约 80 ms 重读一次快照；若仍无焦点，则只在最近一次左键点击命中可编辑、非安全控件、且该控件 value/text 已包含本次输入字符时，才把文本记到该控件上。没有值证据、控件被保护或不可编辑时仍报 `UNSAFE_TEXT_TARGET` / `SECURE_INPUT`，不会放宽 Chrome 与 TextEdit 的现有约束。
 - **真机复测**：Chrome 页面 click → type → click 的完整回放归 HAOC-87，需按项目纪律先获批时间窗；本轮只做离线实现与断言。
+
+### 文件面板（macOS 打开/保存面板）
+
+- **绑定宿主 App 的 sheet，不绑 XPC 服务**：面板在全局清单里会出现两份——宿主 App 的 `打开` sheet（可见、聚焦、AX 树完整）和 `com.apple.appkit.xpc.openAndSavePanelService` 的不可见窗口。XPC 服务的 bundle id 在同一台机器上按 App 各有一个实例，按 bundle id 绑窗会歧义。
+- **XPC 窗口上的 ref 不能用来操作**：在它的树上按 `取消` 会返回 `delivered_verified`，但面板不会关闭；宿主 sheet 上的同名 ref 才会真正关闭。回放与录制都应以宿主 sheet 为准。
+- **文件名行是 `textfield`**：`name` 为空、`value` 是文件名，`取消` / `打开` 是具名按钮；`打开` 在未选中文件时 disabled。关闭后 XPC 窗口仍以 `visible: false` 留在清单里，存在性断言不能把它当成还开着。详见 [窗口与作用域](window-resolution.md) §6。
 
 ## 流程动作
 

@@ -600,8 +600,12 @@ final class AXSession {
         case "value":
             return ["value": axString(element, kAXValueAttribute as String) ?? ""]
         case "text":
-            return ["value": axString(element, kAXSelectedTextAttribute as String) ??
-                axString(element, kAXValueAttribute as String) ?? ""]
+            // The full content first: a text area's AXSelectedText is only the
+            // current selection (often the empty caret after a click), so using
+            // it first made a `text` assertion compare against "". Selected
+            // text stays as the fallback for elements without AXValue.
+            return ["value": axString(element, kAXValueAttribute as String) ??
+                axString(element, kAXSelectedTextAttribute as String) ?? ""]
         case "visible":
             let hidden = axBool(element, kAXHiddenAttribute as String) ?? false
             let offscreen = axBool(element, "AXOffscreen") ?? false
