@@ -1035,3 +1035,23 @@ dialog .modal-box.guide-box {
   .guide-recorder { grid-template-columns: minmax(0, 1fr) auto auto; }
   .guide-recorder-label { grid-column: 1 / -1; }
 }
+
+/* Screenshot assertion baseline editor: the captured window, the region the
+   operator drags on it, and the numeric fields that stay authoritative. */
+.baseline-canvas {
+  width: 100%;
+  max-width: 560px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: repeating-conic-gradient(#0001 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+  cursor: crosshair;
+  touch-action: none;
+}
+.baseline-region {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .baseline-region { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

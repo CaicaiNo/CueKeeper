@@ -86,7 +86,7 @@
 | 操作 | 录制 | 回放 | 离线测试 | 真机状态 | 错误码 |
 | --- | --- | --- | --- | --- | --- |
 | `wait` 等待条件 | 工作台添加（录制器不产生） | 支持。单次检查，超时失败 | `test/assertions.test.mjs`、`test/preconditions.test.mjs` | 未验证 → HAOC-76/87 | `WAIT_TIMEOUT`、`NOT_FOUND`、`PRECONDITION_FALSE` |
-| `assert` 断言 | 工作台添加 | 支持。元素 / 窗口属性、窗口截图比对（ScreenCaptureKit，需屏幕录制授权） | `test/assertions.test.mjs`、`test/viewer.test.mjs`、`test/desktop-swift.test.mjs` | 未验证 → HAOC-76/87 | `NOT_FOUND`、`PROPERTY_UNAVAILABLE`、`ASSERTION_CAPTURE_FAILED`、`ASSERTION_MATCH_TIMEOUT`、`PERM_DENIED`、`PRECONDITION_FALSE` |
+| `assert` 断言 | 工作台插入（元素断言需在已有步骤上拾取；窗口/文件/进程可直接插入） | 支持。元素 / 窗口属性、窗口区域截图比对（ScreenCaptureKit，需屏幕录制授权；失败时 CLI 报告写入基线/实际 PNG） | `test/assertions.test.mjs`、`test/viewer.test.mjs`、`test/desktop-swift.test.mjs`、`test/workbench-screenshot-baseline.test.mjs` | 未验证 → HAOC-76/87 | `NOT_FOUND`、`PROPERTY_UNAVAILABLE`、`ASSERTION_CAPTURE_FAILED`、`ASSERTION_MATCH_TIMEOUT`、`PERM_DENIED`、`PRECONDITION_FALSE` |
 | `shell` 步骤 | 手写 flow | 支持（用户态 argv / `sh -c`）；提权形态在 HAOC-76 前保持禁用 | `test/shell.test.mjs` | 未验证 → HAOC-76/87 | `SHELL_NOT_ALLOWED`、`SHELL_EXIT`、`SHELL_TIMEOUT`、`SHELL_CANCELLED`、`SHELL_START_FAILED`、`SHELL_PRIVILEGE_REQUIRED`、`SHELL_PRIVILEGE_CANCELLED`、`SHELL_PRIVILEGE_UNAVAILABLE`、`SHELL_OUTPUT_TRUNCATED` |
 
 Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤与管理员授权](shell-security.md)。

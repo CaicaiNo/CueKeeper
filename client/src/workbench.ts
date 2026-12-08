@@ -67,7 +67,9 @@ async function readBody(request: IncomingMessage) {
   let bytes = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > 8 * 1024 * 1024) throw new Error('Workbench input exceeds 8 MiB');
+    // The baseline preview sends one window PNG back as base64; other requests
+    // stay far below this. The limit applies before any JSON decoding.
+    if (bytes > 24 * 1024 * 1024) throw new Error('Workbench input exceeds 24 MiB');
     chunks.push(chunk);
   }
   return object(JSON.parse(Buffer.concat(chunks).toString()));
@@ -97,12 +99,21 @@ async function saveBaseline(directory: string, source: string, region: ReturnTyp
   const info = await lstat(path);
   if (info.isSymbolicLink() || !info.isFile()) throw new Error('Choose a regular full-window PNG file');
   if (info.size > 64 * 1024 * 1024) throw new Error('The baseline source is too large');
-  const bytes = new Uint8Array(await readFile(path));
+  return saveBaselineBytes(directory, new Uint8Array(await readFile(path)), region);
+}
+
+/** Crop a captured window PNG and store the crop as a baseline file. */
+async function saveBaselineBytes(
+  directory: string, bytes: Uint8Array, region: ReturnType<typeof readRegion>,
+) {
   let image;
   try {
     image = decodePng(bytes);
   } catch {
     throw new Error('The baseline source is not a usable PNG');
+  }
+  if (region.x + region.width > image.width || region.y + region.height > image.height) {
+    throw new Error('The screenshot region is outside the full-window image');
   }
   const cropped = encodePng(crop(image, region.x, region.y, region.width, region.height));
   const sha256 = createHash('sha256').update(cropped).digest('hex');
@@ -303,6 +314,11 @@ export async function startWorkbench(options: {
    */
   pickWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<WindowPickResult>;
   /**
+   * A screenshot-assertion preview read. It only captures the named window;
+   * tests replace it so the baseline editor never touches the desktop.
+   */
+  captureWindow?: (scope: WindowScope, signal: AbortSignal) => Promise<Uint8Array>;
+  /**
    * The authenticated local MCP endpoint used by the stdio bridge. Disabled by
    * default; the app shell enables it because it owns the TCC grant. A token
    * and config path are generated when omitted.
@@ -451,6 +467,21 @@ export async function startWorkbench(options: {
   // A pick reads one window snapshot; it never focuses, captures or types.
   const pickWindow = options.pickWindow ?? ((scope: WindowScope, signal: AbortSignal) =>
     withDesktop({ headed: false, signal, workRoot }, desktop => pickWindowCandidates(desktop, scope)));
+  // A baseline preview is a read-only capture of the window the assertion
+  // names. The title must still be unique: capturing another window's pixels
+  // would make the baseline compare the wrong thing.
+  const captureWindow = options.captureWindow ?? ((scope: WindowScope, signal: AbortSignal) =>
+    withDesktop({ headed: false, signal, workRoot }, async desktop => {
+      const windows = await desktop.listWindows(scope.app, 5000);
+      const matches = windows.filter(window => window.title === scope.windowTitle);
+      if (!matches.length) {
+        throw new Fault('WINDOW_NOT_FOUND', `No window titled ${scope.windowTitle} is open`);
+      }
+      if (matches.length > 1) {
+        throw new Fault('AMBIGUOUS_TARGET', 'More than one window matches this assertion');
+      }
+      return desktop.screenshotWindow(matches[0].id, 15_000);
+    }));
   let running = false;
   /**
    * One reader → merge → writer at a time: two dialogs saving different fields
@@ -717,8 +748,10 @@ export async function startWorkbench(options: {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
+    // `data:` images are the app icons and the screenshot-assertion preview the
+    // server hands the page; neither can make a network request.
     response.setHeader('Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     if (`http://${request.headers.host}` !== origin) return send(response, 403, { error: 'Invalid workbench host' });
     const path = request.url ?? '';
     const asset = staticFiles.get(path);
@@ -1215,6 +1248,46 @@ export async function startWorkbench(options: {
           }
           throw error;
         }
+      }
+      // A screenshot assertion's preview: capture the named window once and
+      // send the PNG to the page, which selects a region on it. Nothing is
+      // written until the operator confirms the region.
+      if (path === '/api/v2/capture-window') {
+        if (running) return send(response, 409, { error: 'A test is running' });
+        const requested = data.scope as { kind?: unknown; app?: unknown; windowTitle?: unknown; windowKey?: unknown } | undefined;
+        if (requested?.kind !== 'window' || typeof requested.app !== 'string' ||
+            typeof requested.windowTitle !== 'string' || typeof requested.windowKey !== 'string') {
+          throw new Error('Capture needs a window scope with an app, title and key');
+        }
+        const scope: WindowScope = {
+          kind: 'window', app: requested.app,
+          windowTitle: requested.windowTitle, windowKey: requested.windowKey,
+        };
+        try {
+          const bytes = await captureWindow(scope, options.signal);
+          const image = decodePng(bytes);
+          return send(response, 200, {
+            png: Buffer.from(bytes).toString('base64'),
+            width: image.width, height: image.height,
+          });
+        } catch (error) {
+          if (error instanceof Fault) {
+            return send(response, 400, { error: error.message, code: error.code });
+          }
+          throw error;
+        }
+      }
+      // The operator confirmed a region on the captured PNG. The server crops
+      // it, stores it as `baselines/<sha256>.png` and answers with the fields
+      // the assertion step needs; the page then inserts or updates the step.
+      if (path === '/api/v2/baseline') {
+        if (running) return send(response, 409, { error: 'A test is running' });
+        if (typeof data.png !== 'string' || !data.png) throw new Error('Baseline needs the captured PNG');
+        const bytes = Buffer.from(data.png, 'base64');
+        if (bytes.length > 24 * 1024 * 1024) throw new Error('The captured PNG is too large');
+        const region = readRegion(data.region);
+        const saved = await saveBaselineBytes(current.directory, new Uint8Array(bytes), region);
+        return send(response, 201, { ...saved, region });
       }
       if (path === '/api/v2/behavior') {
         if (running) return send(response, 409, { error: 'A test is running' });

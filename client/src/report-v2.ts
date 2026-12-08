@@ -21,6 +21,8 @@ export interface StepResult {
   input?: string;
   /** The declared focusAfter scope the step handed the foreground to. */
   focusAfter?: NonNullable<ReportV2Entry['focusAfter']>;
+  /** A failed screenshot assertion's expectation, diff and evidence paths. */
+  assertion?: NonNullable<ReportV2Entry['assertion']>;
   /** The shell outcome for a v2 shell step. */
   shell?: NonNullable<ReportV2Entry['shell']>;
   /** Safe checkpoint metadata: trigger, reason and resolution, never a value. */
@@ -74,6 +76,7 @@ export class ReportV2Session {
       ...(result.delivery === undefined ? {} : { delivery: result.delivery }),
       ...(result.deliveredVia === undefined ? {} : { deliveredVia: result.deliveredVia }),
       ...(result.focusAfter === undefined ? {} : { focusAfter: result.focusAfter }),
+      ...(result.assertion === undefined ? {} : { assertion: result.assertion }),
       ...(result.shell === undefined ? {} : { shell: result.shell }),
       ...(result.checkpoint === undefined ? {} : { checkpoint: result.checkpoint }),
       ...(result.stateCheck === undefined ? {} : { stateCheck: result.stateCheck }),

@@ -585,6 +585,7 @@ async function main() {
         report = await withDesktop({ headed: values.headed ?? false, signal }, desktop =>
           runFlowV2(flow, {
             desktop, signal, baselineDir,
+            ...(values.report ? { evidenceDir: `${resolve(values.report)}.assets` } : {}),
             allowSyntheticEscape: !indicator.active,
             shell: {
               allowShell: values['allow-shell'] ?? false,

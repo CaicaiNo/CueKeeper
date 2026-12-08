@@ -597,6 +597,26 @@ const locatorResult = object({
   context: T.Optional(T.Array(locatorContext, { maxItems: 12 })),
 });
 const windowId = T.String({ pattern: '^w-[a-zA-Z0-9_.:-]+$' });
+// A screenshot assertion failure keeps the numbers and, when the CLI wrote
+// evidence, the two PNGs next to the report. Paths are relative to the report
+// file's `.assets` directory, the same layout `report pack` reads for v1.
+const assertionEvidencePath = T.String({
+  pattern: '^assets/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}/assertion-(?:baseline|actual)\\.png$',
+});
+const screenshotActualV2 = object({
+  frameWidth: pixel,
+  frameHeight: pixel,
+  differentPixels: T.Optional(T.Integer({ minimum: 0 })),
+  diffRatio: T.Optional(T.Number({ minimum: 0, maximum: 1 })),
+});
+const screenshotAssertionResult = object({
+  expected: screenshotExpectation,
+  actual: T.Optional(screenshotActualV2),
+  screenshots: T.Optional(object({
+    baseline: T.Optional(assertionEvidencePath),
+    actual: T.Optional(assertionEvidencePath),
+  })),
+});
 const windowCandidate = object({
   windowId,
   title: T.String({ maxLength: 256 }),
@@ -652,6 +672,8 @@ const entry = object({
   // Which ordered matcher found an element target, so a locator fallback is
   // visible in the report instead of only in a free-form message.
   locator: T.Optional(locatorResult),
+  // A screenshot assertion's expectation, measured difference and evidence.
+  assertion: T.Optional(screenshotAssertionResult),
   // The recorded window title named several windows; this is the candidate
   // inventory and the evidence that selected one.
   windowIdentity: T.Optional(windowIdentityResult),

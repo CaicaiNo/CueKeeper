@@ -547,6 +547,7 @@ export const V2_TARGET_KINDS = new Set(['click', 'type', 'scroll', 'drag', 'hove
 export const V2_INSERT_KINDS = new Map([
   ['wait', '等待'], ['shell', 'Shell'], ['launch_app', '启动应用'],
   ['activate_app', '激活应用'], ['focus_window', '聚焦窗口'], ['key', '快捷键'],
+  ['assert', '断言'],
 ]);
 /** The steps a duplicate can insert again. */
 export const V2_COPYABLE_KINDS = new Set([
@@ -697,14 +698,20 @@ export function checkpointWaitFacts(checkpoint, appName = id => id) {
  * Build an assertion from the dialog. `target` is a window marker or an element
  * locator; text/value assertions carry exactly one comparator.
  */
-export function assertCheck({ target, property, equals, contains, matches, normalize }) {
+export function assertCheck({ target, property, equals, contains, matches, normalize, region, baseline, maxDiffRatio }) {
   if (!target) throw new Error('断言需要目标元素或窗口。');
-  const comparator = matches !== undefined ? { matches }
-    : contains !== undefined ? { contains }
-      : { equals: property === 'exists' || property === 'visible' ? Boolean(equals) : String(equals ?? '') };
   if (!['exists', 'visible', 'text', 'value', 'title', 'screenshot'].includes(property)) {
     throw new Error('未知的断言属性。');
   }
+  if (property === 'screenshot') {
+    if (!region || !baseline) throw new Error('截图断言需要区域与基线。');
+    const ratio = Number(maxDiffRatio ?? 0);
+    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) throw new Error('截图阈值需在 0 到 1 之间。');
+    return { target, expect: { property, region, baseline, maxDiffRatio: ratio } };
+  }
+  const comparator = matches !== undefined ? { matches }
+    : contains !== undefined ? { contains }
+      : { equals: property === 'exists' || property === 'visible' ? Boolean(equals) : String(equals ?? '') };
   return {
     target,
     expect: {

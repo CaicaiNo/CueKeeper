@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AppIdentitySession } from '../dist/app-identity.js';
 import { reportV2Check } from '@cuekeeper/shared/contracts-v2';
 import { DesktopFault } from '../dist/desktop.js';
+import { encodePng } from '../dist/png.js';
 import { parseFlowV2 } from '@cuekeeper/shared/flow-v2';
 import { Fault, parseSnapshot, parseSurface } from '@cuekeeper/shared/locator';
 import { runFlowV2 } from '../dist/run-v2.js';
@@ -389,6 +391,8 @@ function harness(t, options = {}) {
     ...(overrides.systemDialogVisible === undefined ? {} : { systemDialogVisible: overrides.systemDialogVisible }),
     ...(overrides.systemCheckDeps === undefined ? {} : { systemCheckDeps: overrides.systemCheckDeps }),
     ...(overrides.shell === undefined ? {} : { shell: overrides.shell }),
+    ...(overrides.baselineDir === undefined ? {} : { baselineDir: overrides.baselineDir }),
+    ...(overrides.evidenceDir === undefined ? {} : { evidenceDir: overrides.evidenceDir }),
   });
   return { dir, world, controller, run };
 }
@@ -5610,5 +5614,47 @@ test('the recording UI taking the foreground does not interrupt a click', async 
   assert.equal(report.status, 'passed', JSON.stringify(report.entries));
   assert.deepEqual(clicks, ['@w21:e9', '@w21:e9']);
   assert.equal(world.state.focused, 'w-21', 'the step window is brought back in front');
+});
+
+test('a failed screenshot assertion keeps its numbers and writes both PNGs', async t => {
+  const { run } = harness(t);
+  const baselineDir = mkdtempSync(join(tmpdir(), 'cuekeeper-baseline-'));
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'cuekeeper-evidence-'));
+  t.after(() => {
+    rmSync(baselineDir, { recursive: true, force: true });
+    rmSync(evidenceDir, { recursive: true, force: true });
+  });
+  const baseline = encodePng({ width: 1, height: 1, data: new Uint8Array([0, 0, 0, 255]) });
+  const sha256 = createHash('sha256').update(baseline).digest('hex');
+  writeFileSync(join(baselineDir, `${sha256}.png`), baseline);
+  const flow = parseFlowV2({
+    version: 2, id: 'shot', name: 'Screenshot assertion',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'assert-shot', kind: 'assert', scope: notesScope,
+      check: {
+        target: { kind: 'window' },
+        expect: {
+          property: 'screenshot', region: { x: 0, y: 0, width: 1, height: 1 },
+          baseline: { sha256, frameWidth: 1, frameHeight: 1 }, maxDiffRatio: 0,
+        },
+      },
+    }],
+  });
+  const report = await run(flow, { baselineDir, evidenceDir });
+  assert.equal(report.status, 'failed');
+  const result = entry(report, 'assert-shot');
+  assert.equal(result.code, 'ASSERTION_SCREENSHOT_DIFF');
+  assert.equal(result.assertion.expected.property, 'screenshot');
+  assert.equal(result.assertion.actual.frameWidth, 1);
+  assert.equal(result.assertion.actual.diffRatio, 1);
+  assert.deepEqual(result.assertion.screenshots, {
+    baseline: 'assets/assert-shot/assertion-baseline.png',
+    actual: 'assets/assert-shot/assertion-actual.png',
+  });
+  assert.ok(Buffer.from(readFileSync(join(evidenceDir, 'assert-shot', 'assertion-baseline.png')))
+    .equals(Buffer.from(baseline)));
+  assert.ok(existsSync(join(evidenceDir, 'assert-shot', 'assertion-actual.png')));
+  assert.ok(reportV2Check.Check(report), JSON.stringify(report, null, 2));
 });
 

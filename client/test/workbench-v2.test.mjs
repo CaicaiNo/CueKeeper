@@ -21,12 +21,14 @@ import {
 const examplePath = name => new URL(`../../examples/${name}.json`, import.meta.url);
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 
-test('the insert menu only offers steps without element or assertion payloads', () => {
+test('the insert menu offers steps the dialog can build without a live pick', () => {
   assert.deepEqual([...V2_INSERT_KINDS.keys()],
-    ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window', 'key']);
+    ['wait', 'shell', 'launch_app', 'activate_app', 'focus_window', 'key', 'assert']);
   assert.equal(V2_INSERT_KINDS.has('click'), false);
   assert.equal(V2_INSERT_KINDS.has('type'), false);
-  assert.equal(V2_INSERT_KINDS.has('assert'), false);
+  // An inserted assertion covers window and system checks; element assertions
+  // still need a pick against an existing step.
+  assert.equal(V2_INSERT_KINDS.has('assert'), true);
   assert.equal(V2_INSERT_KINDS.has('key'), true);
   const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'textedit', windowTitle: 'notes.txt' };
   assert.deepEqual(stepTemplate('key', { id: 'k1', scope, key: 's', modifiers: ['meta'] }),
@@ -573,6 +575,22 @@ test('v2 timeline helpers describe steps, scopes, diffs and build EditOp payload
     expect: { property: 'text', equals: 'done' },
   });
   assert.throws(() => assertCheck({ target: { kind: 'window' }, property: 'unknown', equals: 1 }), /未知/);
+  const baseline = { sha256: 'a'.repeat(64), frameWidth: 800, frameHeight: 600 };
+  assert.deepEqual(assertCheck({
+    target: { kind: 'window' }, property: 'screenshot',
+    region: { x: 10, y: 20, width: 40, height: 30 }, baseline, maxDiffRatio: 0,
+  }), {
+    target: { kind: 'window' },
+    expect: {
+      property: 'screenshot',
+      region: { x: 10, y: 20, width: 40, height: 30 }, baseline, maxDiffRatio: 0,
+    },
+  });
+  assert.throws(() => assertCheck({ target: { kind: 'window' }, property: 'screenshot' }), /区域与基线/);
+  assert.throws(() => assertCheck({
+    target: { kind: 'window' }, property: 'screenshot',
+    region: { x: 0, y: 0, width: 1, height: 1 }, baseline, maxDiffRatio: 2,
+  }), /0 到 1/);
 
   const scope = { kind: 'window', app: 'com.apple.Safari', windowKey: 'b', windowTitle: 'Page' };
   assert.deepEqual(stepTemplate('wait', { id: 'wait-2', scope, timeoutMs: 1200 }), {

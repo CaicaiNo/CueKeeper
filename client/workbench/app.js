@@ -2267,6 +2267,16 @@ function assertModeOf(check, scope) {
   return check?.target?.kind === 'window' ? 'window' : 'element';
 }
 
+/** Decode a PNG data URL for the baseline preview canvas. */
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('截图不是可预览的 PNG。'));
+    image.src = src;
+  });
+}
+
 /**
  * Show or hide one control group. A hidden `required` control still takes part
  * in native form validation and silently blocks the dialog, so hiding a group
@@ -2291,6 +2301,109 @@ function v2AssertFields(initial, options = {}) {
   const picker = locatorFields(initial?.target?.kind === 'window' ? undefined : initial?.target);
   const property = select([['exists', '存在'], ['visible', '可见'], ['text', '文本'], ['value', '值'], ['title', '标题']]);
   if (initial?.expect?.property) property.value = initial.expect.property;
+  // A screenshot assertion keeps the region in image pixels and the crop it is
+  // compared with. A new capture is the only way to change the region: the
+  // baseline file must describe exactly the pixels the operator selected.
+  const initialShot = initial?.expect?.property === 'screenshot' ? initial.expect : undefined;
+  let shot;
+  const shotStatus = muted(initialShot
+    ? `已保存基线 ${String(initialShot.baseline?.sha256 ?? '').slice(0, 12)}…` +
+      ` · 帧 ${initialShot.baseline?.frameWidth}×${initialShot.baseline?.frameHeight}`
+    : '先抓取目标窗口，再在预览图上拖选要比对的区域。');
+  const shotCanvas = el('canvas', { className: 'baseline-canvas' });
+  shotCanvas.hidden = true;
+  const regionInput = key => input({
+    type: 'number', min: '0', max: key === 'width' || key === 'height' ? '8192' : '8191',
+    value: String(initialShot?.region?.[key] ?? 0),
+  });
+  const region = {
+    x: regionInput('x'), y: regionInput('y'),
+    width: regionInput('width'), height: regionInput('height'),
+  };
+  const maxDiff = input({
+    type: 'number', min: '0', max: '100', step: '0.1',
+    value: initialShot ? String(Number((initialShot.maxDiffRatio * 100).toFixed(2))) : '0',
+  });
+  let selection;
+  const scaleOf = () => Number(shotCanvas.dataset.scale || '1');
+  const regionValue = () => ({
+    x: Number(region.x.value), y: Number(region.y.value),
+    width: Number(region.width.value), height: Number(region.height.value),
+  });
+  const imagePoint = event => {
+    const scale = scaleOf();
+    return {
+      x: Math.max(0, Math.min(shot?.width ?? 0, Math.round(event.offsetX / scale))),
+      y: Math.max(0, Math.min(shot?.height ?? 0, Math.round(event.offsetY / scale))),
+    };
+  };
+  const drawShot = () => {
+    if (!shot) {
+      shotCanvas.hidden = true;
+      return;
+    }
+    const scale = Math.min(1, 560 / shot.width, 360 / shot.height);
+    shotCanvas.width = Math.max(1, Math.round(shot.width * scale));
+    shotCanvas.height = Math.max(1, Math.round(shot.height * scale));
+    shotCanvas.dataset.scale = String(scale);
+    const context = shotCanvas.getContext('2d');
+    context.clearRect(0, 0, shotCanvas.width, shotCanvas.height);
+    context.drawImage(shot.image, 0, 0, shotCanvas.width, shotCanvas.height);
+    const chosen = regionValue();
+    if (chosen.width > 0 && chosen.height > 0) {
+      context.strokeStyle = '#2563eb';
+      context.lineWidth = 2;
+      context.strokeRect(chosen.x * scale + 0.5, chosen.y * scale + 0.5,
+        chosen.width * scale, chosen.height * scale);
+    }
+    shotCanvas.hidden = false;
+  };
+  const setRegion = value => {
+    for (const key of ['x', 'y', 'width', 'height']) region[key].value = String(value[key] ?? 0);
+    drawShot();
+  };
+  for (const node of Object.values(region)) node.oninput = drawShot;
+  shotCanvas.addEventListener('pointerdown', event => {
+    selection = imagePoint(event);
+    shotCanvas.setPointerCapture(event.pointerId);
+  });
+  shotCanvas.addEventListener('pointermove', event => {
+    if (!selection) return;
+    const end = imagePoint(event);
+    setRegion({
+      x: Math.min(selection.x, end.x), y: Math.min(selection.y, end.y),
+      width: Math.max(1, Math.abs(end.x - selection.x)),
+      height: Math.max(1, Math.abs(end.y - selection.y)),
+    });
+  });
+  shotCanvas.addEventListener('pointerup', () => { selection = undefined; });
+  shotCanvas.addEventListener('pointercancel', () => { selection = undefined; });
+  const capture = typeof options.captureWindow === 'function' ? button('抓取窗口截图', async () => {
+    capture.disabled = true;
+    shotStatus.textContent = '正在抓取目标窗口…';
+    try {
+      const windowScope = options.windowScope?.();
+      if (!windowScope) throw new Error('截图断言需要窗口作用域。');
+      const data = await options.captureWindow(windowScope);
+      const image = await loadImage(`data:image/png;base64,${data.png}`);
+      shot = { png: data.png, image, width: data.width, height: data.height };
+      capture.textContent = '重新抓取';
+      setRegion({ x: 0, y: 0, width: data.width, height: data.height });
+      shotStatus.textContent = `已抓取 ${data.width}×${data.height}，在图上拖动选择要比对的区域。`;
+    } catch (error) {
+      shotStatus.textContent = `抓取失败：${error.message}`;
+    } finally {
+      capture.disabled = false;
+    }
+  }, { style: 'small', icon: 'crosshair' }) : undefined;
+  const shotBox = el('div', { className: 'stack-list baseline-box' },
+    capture ? el('div', { className: 'actions' }, capture) : undefined,
+    shotStatus,
+    shotCanvas,
+    el('div', { className: 'baseline-region' },
+      field('区域 x', region.x), field('区域 y', region.y),
+      field('区域宽', region.width), field('区域高', region.height)),
+    field('允许差异（%）', maxDiff));
   const equals = input({ maxLength: 4000, value: initial?.expect?.equals !== undefined && typeof initial.expect.equals === 'string' ? initial.expect.equals : '' });
   const toggle = select([['true', '成立'], ['false', '反向（不成立）']]);
   // A desktop expectation keeps `equals` under `expect`; a system check keeps
@@ -2354,17 +2467,24 @@ function v2AssertFields(initial, options = {}) {
     if (system) {
       show(boolBox, true);
       show(valueBox, false);
+      show(shotBox, false);
+      options.onChange?.();
       return;
     }
     const wanted = property.value || initial?.expect?.property;
     property.replaceChildren(...(window
-      ? [el('option', { value: 'exists' }, '存在'), el('option', { value: 'title' }, '标题')]
+      ? [el('option', { value: 'exists' }, '存在'), el('option', { value: 'title' }, '标题'),
+        el('option', { value: 'screenshot' }, '区域截图')]
       : [el('option', { value: 'exists' }, '存在'), el('option', { value: 'visible' }, '可见'),
         el('option', { value: 'text' }, '文本'), el('option', { value: 'value' }, '值')]));
     if (wanted && [...property.options].some(option => option.value === wanted)) property.value = wanted;
+    const screenshot = window && property.value === 'screenshot';
     const bool = property.value === 'exists' || property.value === 'visible';
     show(boolBox, bool);
-    show(valueBox, !bool);
+    show(valueBox, !bool && !screenshot);
+    show(shotBox, screenshot);
+    if (screenshot) drawShot();
+    options.onChange?.();
   };
   targetKind.onchange = sync;
   property.onchange = sync;
@@ -2376,11 +2496,13 @@ function v2AssertFields(initial, options = {}) {
       groupVisible = visible;
       sync();
     },
+    /** The selected assertion mode, for the insert dialog's window fields. */
+    mode: () => targetKind.value,
     controls: [
       field('断言目标', targetKind), elementBox, propertyBox, boolBox, valueBox,
-      fileBox, processMatchBox, processNameBox, processPathBox, argsBox,
+      fileBox, processMatchBox, processNameBox, processPathBox, argsBox, shotBox,
     ],
-    value() {
+    async value() {
       const expected = toggle.value === 'true';
       const processArgs = () => {
         const values = [...argsRows.querySelectorAll('input')]
@@ -2410,6 +2532,40 @@ function v2AssertFields(initial, options = {}) {
           check: { kind: 'process_running', equals: expected, ...(args.length ? { args } : {}) },
         };
       }
+      if (property.value === 'screenshot') {
+        const ratio = Number(maxDiff.value) / 100;
+        if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) throw new Error('允许差异填 0–100。');
+        const chosen = regionValue();
+        if (!['x', 'y', 'width', 'height'].every(key => Number.isSafeInteger(chosen[key])) ||
+            chosen.width < 1 || chosen.height < 1) {
+          throw new Error('截图区域需要整数坐标，宽高至少 1 像素。');
+        }
+        // Keeping the saved baseline is allowed only with its own region: the
+        // crop file is exactly region-sized, so another rectangle would fail
+        // the size check at replay.
+        if (!shot) {
+          if (!initialShot) throw new Error('请先抓取窗口截图并选择区域。');
+          const same = ['x', 'y', 'width', 'height'].every(key => chosen[key] === initialShot.region[key]);
+          if (!same) throw new Error('修改截图区域后需要重新抓取并保存基线。');
+          return {
+            check: assertCheck({
+              target: { kind: 'window' }, property: 'screenshot',
+              region: chosen, baseline: initialShot.baseline, maxDiffRatio: ratio,
+            }),
+          };
+        }
+        if (typeof options.saveBaseline !== 'function') throw new Error('当前页面不能保存基线。');
+        const saved = await options.saveBaseline({ png: shot.png, region: chosen });
+        return {
+          check: assertCheck({
+            target: { kind: 'window' }, property: 'screenshot', region: chosen,
+            baseline: {
+              sha256: saved.sha256, frameWidth: saved.frameWidth, frameHeight: saved.frameHeight,
+            },
+            maxDiffRatio: ratio,
+          }),
+        };
+      }
       const bool = property.value === 'exists' || property.value === 'visible';
       return {
         check: assertCheck({
@@ -2427,12 +2583,16 @@ function v2AssertDialog(step) {
   const fields = v2AssertFields(step.check, {
     scope: step.scope,
     modes: system ? ['file', 'process'] : ['element', 'window'],
+    windowScope: () => (step.scope?.kind === 'window' ? step.scope : undefined),
+    captureWindow: windowScope =>
+      api('v2/capture-window', { session: state.session.id, scope: windowScope }),
+    saveBaseline: payload => api('v2/baseline', { session: state.session.id, ...payload }),
   });
   openDialog(withStepId('编辑断言', step), [
     ...fields.controls,
     system ? muted('系统检查只看文件元数据与进程列表，不会启动、聚焦或操作任何 App。') : undefined,
-  ], '应用', () => {
-    const value = fields.value();
+  ], '应用', async () => {
+    const value = await fields.value();
     return v2Edit({
       kind: 'update', id: step.id,
       patch: value.scope ? { scope: value.scope, check: value.check } : { check: value.check },
@@ -2574,16 +2734,38 @@ function v2InsertDialog() {
   }));
   const shortcutModifierBox = el('div', { className: 'parameter-list' },
     ...shortcutModifiers.map(({ name, node }) => el('label', { className: 'check-row' }, node, name)));
+  // An inserted assertion reuses the same field set as the editor. Element
+  // assertions need a live pick against an existing step, so an insert offers
+  // only the window and system kinds; the window scope comes from this dialog.
+  // Declared before the field set builds: its first sync would otherwise reach
+  // this dialog's callbacks while the bindings below do not exist yet.
+  let assertReady = false;
+  let syncing = false;
+  const assertFields = v2AssertFields(undefined, {
+    modes: ['window', 'file', 'process'],
+    windowScope: () => scopeValue(),
+    captureWindow: windowScope =>
+      api('v2/capture-window', { session: state.session.id, scope: windowScope }),
+    saveBaseline: payload => api('v2/baseline', { session: state.session.id, ...payload }),
+    onChange: () => { if (assertReady) sync(); },
+  });
+  assertReady = true;
   const sync = () => {
+    if (syncing) return;
+    syncing = true;
     const shell = kind.value === 'shell';
+    const asserting = kind.value === 'assert';
     const appScope = kind.value === 'launch_app' || kind.value === 'activate_app';
-    showControlGroup(appBox, !shell);
-    showControlGroup(titleBox, !shell && !appScope);
-    showControlGroup(keyBox, !shell && !appScope);
+    const windowFields = !shell && !appScope && (!asserting || assertFields.mode() === 'window');
+    showControlGroup(appBox, windowFields);
+    showControlGroup(titleBox, windowFields);
+    showControlGroup(keyBox, windowFields);
     showControlGroup(shortcutBox, kind.value === 'key');
     showControlGroup(shortcutModifierBox, kind.value === 'key');
     showControlGroup(commandBox, shell);
     showControlGroup(timeoutBox, kind.value === 'wait');
+    assertFields.setVisible(asserting);
+    syncing = false;
   };
   kind.onchange = sync;
   sync();
@@ -2597,12 +2779,25 @@ function v2InsertDialog() {
   };
   openDialog('插入步骤', [
     field('类型', kind), appBox, titleBox, keyBox, shortcutBox, shortcutModifierBox, commandBox, timeoutBox,
+    ...assertFields.controls,
     muted(anchor ? `插入到 ${anchor.id} 之后。` : '插入到流程末尾。'),
   ], '插入', async () => {
     const index = anchor ? v2Steps().findIndex(entry => entry.id === anchor.id) + 1 : v2Steps().length;
     const timeoutMs = Number(timeout.value);
     if (kind.value === 'wait' && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 1800000)) {
       throw new Error('超时需为 1000–1800000 毫秒。');
+    }
+    if (kind.value === 'assert') {
+      const value = await assertFields.value();
+      return v2Edit({
+        kind: 'insert', index,
+        step: {
+          id: id('assert'), kind: 'assert',
+          scope: value.scope ?? scopeValue(),
+          check: value.check,
+          ...(anchor?.atMs === undefined ? {} : { atMs: anchor.atMs }),
+        },
+      });
     }
     if (kind.value === 'key') {
       const name = shortcutKeyName(shortcut.value);

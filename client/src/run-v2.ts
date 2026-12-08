@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AppIdentitySession, IdentityFault } from './app-identity.js';
 import type { IdentityDeps } from './app-identity.js';
 import { evaluateAssertion } from './assertion.js';
 import type { AssertionObservation } from './assertion.js';
 import { findAuthorizationWindow, findSecureDialog } from './auto-checkpoint.js';
-import type { AssertCheck, ElementLocator, LocatorContext } from '@cuekeeper/shared/contracts';
+import type { AssertCheck, ElementLocator, LocatorContext, ScreenshotActual } from '@cuekeeper/shared/contracts';
 import { defaultCheckpointTimeoutMs, defaultFileQuietMs, defaultWaitTimeoutMs } from '@cuekeeper/shared/contracts-v2';
 import type {
   AppWaitCheck, DeliveryV2, FileExistsCheck, FileScope, FileWaitCheck, FlowV2, ProcessRunningCheck,
@@ -60,6 +62,12 @@ export interface FlowV2RunOptions {
   launchTimeoutMs?: number;
   /** Directory holding `baselines/<sha256>.png` next to the flow file. */
   baselineDir?: string;
+  /**
+   * Where a failed screenshot assertion writes `assertion-baseline.png` and
+   * `assertion-actual.png`. It is `<report>.assets`, so the entry can point at
+   * `assets/<stepId>/...` exactly like the v1 report.
+   */
+  evidenceDir?: string;
   /** Install/download/process evidence seam; production reads the local disk. */
   installState?: InstallState;
   installDeps?: InstallStateDeps;
@@ -1052,6 +1060,10 @@ function assertionOutcome(observation: AssertionObservation): StepOutcome {
   };
 }
 
+function isScreenshotActual(value: AssertionObservation['actual']): value is ScreenshotActual {
+  return typeof value === 'object' && value !== null && 'frameWidth' in value && 'frameHeight' in value;
+}
+
 /** The recorded title a first window bind searches for, per app. */
 function recordedTitles(flow: FlowV2): Map<string, string> {
   const titles = new Map<string, string>();
@@ -1072,6 +1084,7 @@ class StepRunner {
     system: SystemChecks;
     appPaths: Readonly<Record<string, string>>;
     baselineDir?: string;
+    evidenceDir?: string;
     checkpoints?: CheckpointChannel;
     autoCheckpoint?: (request: CheckpointRequest) => Promise<void>;
     secureInputActive?: () => Promise<boolean>;
@@ -4029,14 +4042,50 @@ class StepRunner {
     }
     const binding = await this.resolver.resolveWindow(step.scope);
     const identity = this.resolver.identity(step.scope.app);
-    const observation = await evaluateAssertion(step.check as AssertCheck, {
+    const check = step.check as AssertCheck;
+    const observation = await evaluateAssertion(check, {
       desktop: this.desktop,
       snapshot: () => this.resolver.snapshot(binding),
       windowsFor: async () => [{ id: binding.windowId, title: binding.observedTitle }],
       screenshotWindow: (_app, windowId) => identity.screenshotWindow(this.desktop, windowId),
       ...(this.ctx.baselineDir === undefined ? {} : { baselineDir: this.ctx.baselineDir }),
     });
-    return assertionOutcome(observation);
+    const outcome = assertionOutcome(observation);
+    const assertion = await this.assertionEvidence(step.id, check, observation);
+    return assertion ? { ...outcome, assertion } : outcome;
+  }
+
+  /**
+   * A failed screenshot assertion keeps its numbers in the report and, when the
+   * CLI was given a report path, writes the two PNGs next to it. Evidence is
+   * secondary: an unwritable directory must not turn a diff failure into a
+   * different code, so a write error only drops the file references.
+   */
+  private async assertionEvidence(
+    stepId: string, check: AssertCheck, observation: AssertionObservation,
+  ): Promise<NonNullable<ReportV2Entry['assertion']> | undefined> {
+    if (observation.passed || check.expect.property !== 'screenshot') return undefined;
+    const expect = check.expect;
+    const screenshots: { baseline?: string; actual?: string } = {};
+    if (observation.evidence && this.ctx.evidenceDir !== undefined) {
+      try {
+        const directory = join(this.ctx.evidenceDir, stepId);
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        for (const role of ['baseline', 'actual'] as const) {
+          const bytes = observation.evidence[role];
+          const name = `assertion-${role}.png`;
+          await writeFile(join(directory, name), bytes, { mode: 0o600 });
+          screenshots[role] = `assets/${stepId}/${name}`;
+        }
+      } catch {
+        // The report still says what was compared; only the files are missing.
+      }
+    }
+    return {
+      expected: expect,
+      ...(isScreenshotActual(observation.actual) ? { actual: observation.actual } : {}),
+      ...(Object.keys(screenshots).length ? { screenshots } : {}),
+    };
   }
 
   /**
@@ -4236,6 +4285,7 @@ export async function runFlowV2(input: FlowV2, options: FlowV2RunOptions): Promi
     system: options.systemChecks ?? new SystemChecks(options.systemCheckDeps),
     appPaths: flow.appPaths ?? {},
     ...(options.baselineDir === undefined ? {} : { baselineDir: options.baselineDir }),
+    ...(options.evidenceDir === undefined ? {} : { evidenceDir: options.evidenceDir }),
     ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
     ...(options.autoCheckpoint === undefined ? {} : { autoCheckpoint: options.autoCheckpoint }),
     ...(options.secureInputActive === undefined ? {} : { secureInputActive: options.secureInputActive }),

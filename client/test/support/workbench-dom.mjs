@@ -38,6 +38,11 @@ export class Element {
     this.scrollTop = 0;
     this.scrollHeight = 0;
     this.clientHeight = 0;
+    // Canvas and data-attribute stand-ins: the baseline editor draws a preview
+    // and stores the preview scale on the element.
+    this.dataset = {};
+    this.width = 0;
+    this.height = 0;
     for (const handler of ['onclick', 'onchange', 'onsubmit', 'oninput', 'ontoggle',
       'ondragstart', 'ondragover', 'ondrop', 'oncancel', 'onerror']) this[handler] = null;
   }
@@ -58,6 +63,12 @@ export class Element {
   }
 
   get value() { return this._value; }
+
+  /** A select's option elements, in document order (the DOM's own accessor). */
+  get options() {
+    if (this.tagName !== 'SELECT') return undefined;
+    return this.descendants ? this.descendants().filter(node => node.tagName === 'OPTION') : [];
+  }
 
   /**
    * A single-line text input drops line breaks from its value, exactly as the
@@ -141,6 +152,16 @@ export class Element {
   close() { this.open = false; }
   focus() { this.ownerDocument.activeElement = this; }
   scrollIntoView() {}
+  setPointerCapture() {}
+  releasePointerCapture() {}
+
+  /** The 2D context calls the baseline preview makes; drawing is not inspected. */
+  getContext() {
+    return {
+      clearRect() {}, drawImage() {}, strokeRect() {},
+      strokeStyle: '', lineWidth: 1,
+    };
+  }
 
   matches(selector) {
     return selector.split(',').some(part => {
