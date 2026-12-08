@@ -13,7 +13,7 @@ import { bundleDigest, BundleValidationError, validateBundle } from './server-bu
 import type { BundleSummary } from './server-bundle.js';
 import { sha256Hex, uploadChunkBytes } from './crypto.js';
 import {
-  errors, escapeHtml, HttpError, isRecord, mediaType, newId, readBody, sendError, sendJson,
+  errors, escapeHtml, HttpError, isRecord, mediaType, newId, readBody, readJson, sendError, sendJson,
 } from './http.js';
 import { EventLog } from './event-log.js';
 import { Hub } from './hub.js';
@@ -21,9 +21,12 @@ import { TaskService } from './task-service.js';
 import { FlowService } from './flow-service.js';
 import { ReleaseService } from './release-service.js';
 import { ResultService } from './result-service.js';
+import { RemoteService } from './remote-service.js';
+import { WorkbenchApi } from './workbench-api.js';
 import { AgentApi } from './agent-api.js';
 import { AdminApi } from './admin-api.js';
 import type { AdminEvent } from '../../shared/src/protocol.js';
+import { limits } from '../../shared/src/protocol.js';
 
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -269,8 +272,11 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
   const tasks = new TaskService(store, hub, eventLog, config.settings);
   const flows = new FlowService(store);
   await flows.hydrate();
+  await flows.prune();
   const releases = new ReleaseService(store, config.settings);
   const results = new ResultService(store, tasks);
+  const remote = new RemoteService(hub);
+  const workbench = new WorkbenchApi(remote, store);
   const agents = new AgentApi(config, store, hub, tasks, flows, releases, results);
   await agents.seedConfiguredAgents();
   const admin = new AdminApi(config, store, hub, tasks, flows, releases, results);
@@ -782,11 +788,32 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       admin.clientFlows(response, clientFlows[1]);
       return;
     }
-    const clientSync = /^\/api\/v1\/admin\/clients\/([^/]+)\/sync$/.exec(url.pathname);
-    if (clientSync) {
+    const clientFlowUpload = /^\/api\/v1\/admin\/clients\/([^/]+)\/flows\/upload$/.exec(url.pathname);
+    if (clientFlowUpload) {
       if (request.method !== 'POST') throw errors.notFound('Unknown API route');
-      sendJson(response, 200, await admin.requestFlowSync(clientSync[1]));
+      sendJson(response, 200, await admin.requestFlowUpload(clientFlowUpload[1], request));
       return;
+    }
+    const clientTasks = /^\/api\/v1\/admin\/clients\/([^/]+)\/tasks$/.exec(url.pathname);
+    if (clientTasks) {
+      if (request.method !== 'DELETE') throw errors.notFound('Unknown API route');
+      if (url.searchParams.get('finished') !== '1') {
+        throw errors.badRequest('Only finished tasks can be deleted');
+      }
+      sendJson(response, 200, await admin.deleteFinishedTasks(clientTasks[1]));
+      return;
+    }
+    const clientWorkbench = /^\/api\/v1\/admin\/clients\/([^/]+)\/workbench$/.exec(url.pathname);
+    if (clientWorkbench) {
+      if (request.method === 'GET') {
+        sendJson(response, 200, await workbench.state(clientWorkbench[1]));
+        return;
+      }
+      if (request.method === 'POST') {
+        sendJson(response, 200, await workbench.action(clientWorkbench[1], request));
+        return;
+      }
+      throw errors.notFound('Unknown API route');
     }
     if (url.pathname === '/api/v1/admin/flows') {
       if (request.method !== 'GET') throw errors.notFound('Unknown API route');
@@ -826,6 +853,10 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         sendJson(response, 200, await admin.patchTask(taskMatch[1], request));
         return;
       }
+      if (request.method === 'DELETE') {
+        sendJson(response, 200, await admin.deleteTask(taskMatch[1]));
+        return;
+      }
       throw errors.notFound('Unknown API route');
     }
     const taskEvents = /^\/api\/v1\/admin\/tasks\/([^/]+)\/events$/.exec(url.pathname);
@@ -838,6 +869,12 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
     if (taskReport) {
       if (request.method !== 'GET') throw errors.notFound('Unknown API route');
       await admin.taskReport(response, taskReport[1]);
+      return;
+    }
+    const taskLog = /^\/api\/v1\/admin\/tasks\/([^/]+)\/log$/.exec(url.pathname);
+    if (taskLog) {
+      if (request.method !== 'GET') throw errors.notFound('Unknown API route');
+      await admin.taskLog(response, taskLog[1]);
       return;
     }
     const taskViewer = /^\/api\/v1\/admin\/tasks\/([^/]+)\/viewer$/.exec(url.pathname);
@@ -962,6 +999,33 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         sendJson(response, 200, await agents.events(request, client));
         return;
       }
+      if (url.pathname === '/api/v1/agent/proxy') {
+        if (request.method !== 'POST') throw errors.notFound('Unknown API route');
+        const { client } = authenticateAgent(request);
+        const value = await readJson(request, limits.maxProxyBodyBytes * 2 + 64 * 1024);
+        if (!isRecord(value) || typeof value.requestId !== 'string' ||
+            !Number.isInteger(value.status) || (value.status as number) < 100 || (value.status as number) > 599 ||
+            typeof value.bodyBase64 !== 'string' ||
+            value.bodyBase64.length > limits.maxProxyBodyBytes * 2) {
+          throw errors.badRequest('Invalid mirrored response');
+        }
+        const headers: Record<string, string> = {};
+        if (isRecord(value.headers)) {
+          for (const [name, header] of Object.entries(value.headers)) {
+            if (typeof header === 'string' && name.length <= 64 && header.length <= 4096) {
+              headers[name.toLowerCase()] = header;
+            }
+          }
+        }
+        remote.complete(client.id, {
+          requestId: value.requestId,
+          status: value.status as number,
+          headers,
+          bodyBase64: value.bodyBase64,
+        });
+        sendJson(response, 200, { ok: true });
+        return;
+      }
       if (url.pathname === '/api/v1/agent/update') {
         if (request.method !== 'GET') throw errors.notFound('Unknown API route');
         const { client } = authenticateAgent(request);
@@ -986,6 +1050,13 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
         if (request.method !== 'PUT') throw errors.notFound('Unknown API route');
         const { client } = authenticateAgent(request);
         sendJson(response, 200, { result: await agents.uploadReport(request, client, agentReport[1]) });
+        return;
+      }
+      const agentLog = /^\/api\/v1\/agent\/tasks\/([^/]+)\/log$/.exec(url.pathname);
+      if (agentLog) {
+        if (request.method !== 'PUT') throw errors.notFound('Unknown API route');
+        const { client } = authenticateAgent(request);
+        sendJson(response, 200, await agents.uploadLog(request, client, agentLog[1]));
         return;
       }
 

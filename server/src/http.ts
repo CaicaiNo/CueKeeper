@@ -51,6 +51,18 @@ export function mediaType(request: IncomingMessage) {
   return String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
 }
 
+/**
+ * Attachment header with both an ASCII fallback and the RFC 5987 UTF-8 name.
+ * Browsers prefer `filename*`, so Chinese workflow names survive a download
+ * instead of turning into underscores.
+ */
+export function attachmentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7E]|["\\/]/g, '_') || 'download';
+  const encoded = encodeURIComponent(filename)
+    .replace(/[*'()]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
 export function bearerToken(request: IncomingMessage): string {
   const header = request.headers.authorization;
   const match = typeof header === 'string' ? /^Bearer (\S+)$/.exec(header) : null;

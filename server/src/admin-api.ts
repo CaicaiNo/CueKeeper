@@ -1,4 +1,5 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import type {
@@ -13,7 +14,7 @@ import type { TaskService } from './task-service.js';
 import { validateSteps } from './task-service.js';
 import type { FlowService } from './flow-service.js';
 import type { ReleaseService } from './release-service.js';
-import { errors, isRecord, readJson, sendJson } from './http.js';
+import { attachmentDisposition, errors, isRecord, readJson, sendJson } from './http.js';
 import type { ResultService } from './result-service.js';
 
 function text(value: unknown, field: string, max: number, required = false) {
@@ -134,9 +135,11 @@ export class AdminApi {
     const value = await readJson(request, 128 * 1024);
     if (!isRecord(value)) throw errors.badRequest('Client patch must be an object');
     const name = text(value.name, 'name', limits.maxNameLength);
+    const alias = text(value.alias, 'alias', limits.maxNameLength);
     const labels = value.labels;
     const disabled = bool(value.disabled, 'disabled');
     if (name !== undefined) client.name = name;
+    if (alias !== undefined) client.alias = alias.trim() || undefined;
     if (labels !== undefined) {
       if (!Array.isArray(labels) || labels.length > 32 ||
           labels.some(item => typeof item !== 'string' || item.length > 256)) {
@@ -153,13 +156,29 @@ export class AdminApi {
     return this.tasks.clientView(client);
   }
 
-  async requestFlowSync(clientId: string) {
+  async requestFlowUpload(clientId: string, request: IncomingMessage) {
     const client = this.clientById(clientId);
     if (!this.hub.isAgentConnected(client.id)) throw errors.conflict('CLIENT_OFFLINE', 'The client is not connected');
+    const value = await readJson(request, 64 * 1024);
+    if (!isRecord(value) || !Array.isArray(value.sha256s) ||
+        value.sha256s.length < 1 || value.sha256s.length > 200) {
+      throw errors.badRequest('sha256s must contain 1 to 200 digests');
+    }
+    const known = new Set(client.flows.map(flow => flow.sha256));
+    const sha256s: string[] = [];
+    for (const sha of value.sha256s) {
+      if (typeof sha !== 'string' || !sha256Pattern.test(sha)) {
+        throw errors.badRequest('sha256 must be a lowercase hex digest');
+      }
+      if (!known.has(sha)) {
+        throw errors.badRequest(`Flow ${sha.slice(0, 12)} is not in the client's local inventory`);
+      }
+      if (!sha256s.includes(sha)) sha256s.push(sha);
+    }
     this.hub.sendAgent(client.id, {
-      seq: Date.now(), type: 'flow.sync', at: new Date().toISOString(),
+      seq: Date.now(), type: 'flow.upload', at: new Date().toISOString(), sha256s,
     });
-    return { requested: true };
+    return { requested: sha256s.length };
   }
 
   listFlows(response: ServerResponse) {
@@ -174,7 +193,7 @@ export class AdminApi {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(raw)),
       ...(download ? {
-        'Content-Disposition': `attachment; filename="${flow.name.replace(/[^A-Za-z0-9._-]/g, '_')}.flow.json"`,
+        'Content-Disposition': attachmentDisposition(`${flow.name}.flow.json`),
       } : {}),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
@@ -195,7 +214,11 @@ export class AdminApi {
     }
     if (state !== null) tasks = tasks.filter(task => task.state === state);
     tasks.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
-    sendJson(response, 200, { tasks: tasks.slice(0, limit), total: tasks.length });
+    if (url.searchParams.get('grouped') === '1') {
+      const keys = new Set(tasks.map(task => task.publication ? `${task.publication.id}:${task.clientId}` : task.id));
+      const page = new Set([...keys].slice(0, limit));
+      sendJson(response, 200, { tasks: tasks.filter(task => page.has(task.publication ? `${task.publication.id}:${task.clientId}` : task.id)), total: keys.size });
+    } else sendJson(response, 200, { tasks: tasks.slice(0, limit), total: tasks.length });
   }
 
   async createTask(request: IncomingMessage) {
@@ -204,6 +227,25 @@ export class AdminApi {
     const clientIds = value.clientIds;
     if (!Array.isArray(clientIds) || clientIds.some(item => typeof item !== 'string')) {
       throw errors.badRequest('clientIds must be an array of strings');
+    }
+    if (value.cases !== undefined) {
+      if (value.flowSha256 !== undefined || value.steps !== undefined || value.inputs !== undefined) {
+        throw errors.badRequest('cases cannot be combined with steps, flowSha256 or shared inputs');
+      }
+      const policy = value.failurePolicy ?? 'continue';
+      if (policy !== 'continue' && policy !== 'stop') throw errors.badRequest('Invalid failurePolicy');
+      if (!Array.isArray(value.cases) || value.cases.length < 1 || value.cases.length > limits.maxTaskSteps) {
+        throw errors.badRequest(`Select 1 to ${limits.maxTaskSteps} workflows`);
+      }
+      const steps = validateSteps(value.cases.map((item, i) => {
+        const flow = isRecord(item) && typeof item.flowSha256 === 'string' && this.store.flowFor(item.flowSha256);
+        if (!flow) throw errors.badRequest(`Case ${i + 1} must reference a workflow in the server library`);
+        return { id: `case-${i + 1}`, kind: 'flow', flowId: flow.id, flowSha256: flow.sha256,
+          name: flow.name, inputs: item.inputs, dryRun: value.dryRun };
+      }));
+      const tasks = await this.tasks.create(clientIds as string[], steps, text(value.name, 'name', limits.maxNameLength),
+        bool(value.queueOnly, 'queueOnly') ?? false, policy);
+      return { publicationId: tasks[0].publication!.id, tasks };
     }
     let steps;
     if (value.flowSha256 !== undefined) {
@@ -231,7 +273,11 @@ export class AdminApi {
 
   taskDetail(response: ServerResponse, taskId: string) {
     const task = this.taskById(taskId);
-    sendJson(response, 200, { task, client: this.tasks.clientView(this.clientById(task.clientId)) });
+    sendJson(response, 200, {
+      task,
+      client: this.tasks.clientView(this.clientById(task.clientId)),
+      hasLog: existsSync(this.store.taskLogPath(task.id)),
+    });
   }
 
   async taskEvents(response: ServerResponse, taskId: string, url: URL) {
@@ -253,6 +299,36 @@ export class AdminApi {
   async taskViewer(response: ServerResponse, taskId: string) {
     const task = this.taskById(taskId);
     await this.results.viewer(task, response);
+  }
+
+  async taskLog(response: ServerResponse, taskId: string) {
+    const task = this.taskById(taskId);
+    let body: Uint8Array;
+    try {
+      body = await readFile(this.store.taskLogPath(task.id));
+    } catch {
+      throw errors.notFound('No execution log has been uploaded for this task');
+    }
+    response.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Content-Disposition': attachmentDisposition(`${task.id}.log`),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(body);
+  }
+
+  async deleteTask(taskId: string) {
+    await this.tasks.remove(taskId);
+    await this.flows.prune();
+    return { deleted: taskId };
+  }
+
+  async deleteFinishedTasks(clientId: string) {
+    const result = await this.tasks.removeFinished(clientId);
+    await this.flows.prune();
+    return result;
   }
 
   async patchTask(taskId: string, request: IncomingMessage) {

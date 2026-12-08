@@ -37,7 +37,10 @@ export class FlowService {
 
   private describe(document: unknown) {
     const parsed = parseFlowDocument(document, { allowGaps: true });
-    const steps = (parsed.flow as { steps?: Array<{ kind?: string }> }).steps ?? [];
+    const steps = (parsed.flow as { steps?: Array<{ id?: string; kind?: string }> }).steps ?? [];
+    const gapSteps = steps.filter(step => step.kind === 'gap')
+      .map(step => step.id)
+      .filter((id): id is string => typeof id === 'string');
     return {
       flowId: parsed.flow.id,
       version: parsed.version,
@@ -46,6 +49,8 @@ export class FlowService {
         : hashFlow(parsed.flow as Parameters<typeof hashFlow>[0]),
       stepCount: steps.length,
       shellCount: steps.filter(step => step.kind === 'shell').length,
+      gapCount: gapSteps.length,
+      gapSteps,
     };
   }
 
@@ -53,13 +58,16 @@ export class FlowService {
   async hydrate() {
     let changed = false;
     for (const flow of this.store.state.flows) {
-      if (flow.flowHash && flow.stepCount !== undefined && flow.shellCount !== undefined) continue;
+      if (flow.flowHash && flow.stepCount !== undefined && flow.shellCount !== undefined &&
+          flow.gapCount !== undefined) continue;
       try {
         const raw = await readFile(this.store.flowPath(flow.sha256), 'utf8');
         const meta = this.describe(JSON.parse(raw) as unknown);
         flow.flowHash ??= meta.flowHash;
         flow.stepCount ??= meta.stepCount;
         flow.shellCount ??= meta.shellCount;
+        flow.gapCount ??= meta.gapCount;
+        flow.gapSteps ??= meta.gapSteps;
         changed = true;
       } catch {
         // A missing or corrupt legacy flow keeps its metadata; the next sync
@@ -76,7 +84,34 @@ export class FlowService {
     }
     const flows = inventory.map(summary);
     client.flows = flows;
-    return flows.filter(flow => !this.store.flowFor(flow.sha256)).map(flow => flow.sha256);
+    const missing = flows.filter(flow => !this.store.flowFor(flow.sha256)).map(flow => flow.sha256);
+    await this.prune();
+    return missing;
+  }
+
+  /**
+   * The library is the union of what clients currently have plus documents an
+   * existing task still references. Old recording/edit revisions disappear on
+   * the next sync instead of accumulating forever.
+   */
+  async prune() {
+    const live = new Set<string>();
+    for (const client of this.store.state.clients) {
+      for (const flow of client.flows) live.add(flow.sha256);
+    }
+    for (const task of this.store.state.tasks) {
+      if (task.flowSha256) live.add(task.flowSha256);
+      for (const step of task.steps) {
+        if (step.kind === 'flow') live.add(step.flowSha256);
+      }
+    }
+    const stale = this.store.state.flows.filter(flow => !live.has(flow.sha256));
+    for (const flow of stale) {
+      this.store.removeFlow(flow.sha256);
+      await rm(this.store.flowPath(flow.sha256), { force: true }).catch(() => undefined);
+    }
+    if (stale.length) await this.store.persist();
+    return stale.length;
   }
 
   /**
@@ -94,14 +129,17 @@ export class FlowService {
     } catch {
       throw errors.badRequest('The flow document is not valid JSON');
     }
-    let meta: { flowId: string; version: number; flowHash: string; stepCount: number; shellCount: number };
+    let meta: {
+      flowId: string; version: number; flowHash: string; stepCount: number; shellCount: number;
+      gapCount: number; gapSteps: string[];
+    };
     try {
       meta = this.describe(document);
     } catch (error) {
       throw new HttpError(422, 'FLOW_INVALID',
         error instanceof Error ? error.message : 'The flow document is invalid');
     }
-    const { flowId, version, flowHash, stepCount, shellCount } = meta;
+    const { flowId, version, flowHash, stepCount, shellCount, gapCount, gapSteps } = meta;
     if (!idPattern.test(flowId)) throw errors.badRequest('The flow id is invalid');
     const existing = this.store.flowFor(sha256);
     if (existing) {
@@ -110,6 +148,8 @@ export class FlowService {
       if (!existing.flowHash) { existing.flowHash = flowHash; changed = true; }
       if (existing.stepCount === undefined) { existing.stepCount = stepCount; changed = true; }
       if (existing.shellCount === undefined) { existing.shellCount = shellCount; changed = true; }
+      if (existing.gapCount === undefined) { existing.gapCount = gapCount; changed = true; }
+      if (existing.gapSteps === undefined) { existing.gapSteps = gapSteps; changed = true; }
       if (changed) await this.store.persist();
       return existing;
     }
@@ -124,6 +164,8 @@ export class FlowService {
       ...(flowHash === undefined ? {} : { flowHash }),
       stepCount,
       shellCount,
+      gapCount,
+      gapSteps,
       sourceClientId: client.id,
       createdAt: now,
       updatedAt: now,

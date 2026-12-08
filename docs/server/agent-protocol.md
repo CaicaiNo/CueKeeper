@@ -48,27 +48,43 @@ cuekeeper agent update
 - 自动更新只负责下载和校验，替换/重启由客户端的 updater 完成；`--auto-update` 在连接时下载，`cuekeeper agent update` 手动下载。
 - 本地工作流按 `*.flow.json` 扫描，文件名只用于告警，绝对路径不会上报。sync 只上报清单，不会自动上传文档；管理员在客户端详情勾选工作流后，服务端发送 `flow.upload`，agent 只上传所选摘要。
 - 任务结束后，含 `flow` 步骤的任务会把最终报告自动 `PUT` 到 `/api/v1/agent/tasks/{id}/report`；上传前在 `~/.cuekeeper/agent-reports/` 保留一份 0600 本地副本，并带上 `X-Report-Sha256`。瞬时失败按指数退避重试；最终失败只记日志并保留本地副本，不重跑任务。报告摘要与任务工作流不一致时不上传。纯 `shell` 任务的步骤结果仍通过事件回传。
+- 每个任务结束时，agent 还会把本次运行的纯文本执行日志 `PUT` 到 `/api/v1/agent/tasks/{id}/log`：顶层每个步骤一段，`flow` 步骤内再按工作流条目分段，包含 Shell 的 stdout/stderr。日志上限 1 MiB，服务端存到 `results/<taskId>/task.log`，报告页和任务详情都能直接下载。
 - 管理台可给客户端设置显示别名：`PATCH /api/v1/admin/clients/{id}` 带 `{ "alias": "机房 A" }`，留空清除。别名只影响服务端展示（列表、任务、详情、工作台标题），enrollment 的 `name` 保留；agent 每次 sync 不会覆盖它。
 
-## 远程工作台镜像
+## 服务端工作台视图
 
-管理台客户端详情页的「工作台」标签通过客户端 Agent 的 HTTP 隧道访问本机工作台，用于查看当前录制/回放进度并编辑、保存、运行流程。
+管理台客户端详情的「工作台」标签不是 iframe 镜像，而是服务端自己的界面，布局参考客户端的三栏（会话 / 步骤 / 步骤详情）。它只通过一组固定的 workbench API 读取和修改客户端当前流程：
 
 ```text
-浏览器 /admin/remote/<clientId>/
-  -> 服务端 RemoteService
+浏览器 /admin/clients/<clientId>#workbench
+  -> 服务端 WorkbenchApi
   -> SSE http.request 帧
   -> agent fetch http://127.0.0.1:<workbench-port>/<path>
   -> POST /api/v1/agent/proxy 回传状态、头和 base64 响应体
 ```
 
-- `POST /api/v1/admin/clients/{id}/remote` 需要 admin token，且客户端必须在线；返回带一次性 key 的入口 URL。
-- 首次导航用 key 换一个 `HttpOnly`、`Path=/admin/remote/<id>/` 的会话 cookie，有效期 15 分钟并在每次请求时续期；子资源靠 cookie 鉴权。
 - 请求体上限 8 MiB；普通请求 60 秒超时，`/api/run` 允许 15 分钟。管理台只做隧道，不复制客户端的业务逻辑。
-- **客户端本地配置不开放给服务端**：`/api/import`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp` 会被 agent 直接拒绝（403）；`/api/batch/open` 仍允许，因为它是从客户端队列里选中一条工作流来编辑。管理台以 curated 视图展示，不把客户端页面原样嵌入。
-- 一致性：镜像页里任何成功的非 GET 操作（保存、编辑、录制、批量修改）都会让 agent 在 600 ms 后自动 `sync` 一次，把新增/修改的工作流按 SHA-256 上报，避免服务端库存与客户端本地文件长期不一致。
-- 服务端下发/修改的任务仍走原有 `task.assigned` / `task.updated` SSE；断线重连后用 sync 快照恢复，不需要镜像通道。
-- Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有镜像，`http.request` 会返回 503。
+
+- `GET /api/v1/admin/clients/{id}/workbench`：汇总 `/api/state`、`/api/batch/state`、`/api/run/status`。
+- `POST /api/v1/admin/clients/{id}/workbench`：
+
+| action | 载荷 | 作用 |
+| --- | --- | --- |
+| `open` | `{ path }` | 从客户端本地队列打开一条工作流 |
+| `edit` | `{ op }` | 一个 `EditOp`：`update`/`delete`/`move`/`insert`/`assert`，写回客户端草稿 |
+| `save` | `{}` | 在客户端生成修订文件 |
+| `undo` / `redo` | `{}` | 撤销/重做编辑 |
+| `run` | `{ mode: "live"\|"dry-run", confirm, target?, inputs? }` | 运行当前流程；实时回放需要 `confirm: true` |
+| `stop` | `{}` | 停止当前运行 |
+| `status` | `{}` | 刷新运行状态 |
+
+- 传输仍是 agent 隧道的 `http.request` 帧和 `POST /api/v1/agent/proxy` 回传，但服务端只允许上表涉及的路径；客户端本地配置（权限、导入目录、sudo 密码、Agent 连接）没有对应接口。
+- 页面可直接编辑常用字段：应用/窗口、控件角色/名称/标识、输入文本或参数名、按键、点击次数/鼠标键、等待超时、滚动方向/幅度，并支持删除与上移/下移。拾取控件、插入步骤、解决捕获缺口等仍需在客户端工作台完成。
+- 左侧本地工作流来自客户端的批次队列（`test-*` / `flow.edited-*`）；原始 `recording-*.flow.json` 不在队列里，但当前已打开的录制会照常显示在中间时间线。
+- agent 端仍会拒绝 `/api/import`、`/api/agent/*`、`/api/guide/*`、`/api/sudo/*`、`/api/report/export`、`/api/batch/{reveal,alias,copy,delete}` 和 `/mcp`，作为第二道防线；`/api/batch/open` 允许，因为它是从客户端队列里选中一条工作流来编辑。
+- 服务端 UI 每 1.5 秒轮询一次工作台状态；实时回放前必须确认，存在未保存修改时要先保存。
+- 一致性：工作台里的成功修改会让 agent 在 600 ms 后自动 sync 工作流；服务端任务仍走 `task.updated` / sync 快照，断线重连后用 sync 快照恢复。
+- Workbench 的 `agent start` 由工作台启动时自动带上 `--workbench http://127.0.0.1:<port>`；单独运行 agent 时没有工作台，相关接口返回 503。
 
 ## 接入流程
 
@@ -245,7 +261,7 @@ Content-Type: application/zip
 Content-Length: <bytes>
 ```
 
-- JSON：`report.json`（v1 或 v2 schema），上限 16 MiB。适合工作流包含 Shell、无法打包 ZIP 的情况；服务端生成只读结果页。
+- JSON：`report.json`（v1 或 v2 schema），上限 16 MiB。适合工作流包含 Shell、无法打包 ZIP 的情况；服务端生成的只读结果页按时间线展示每一步的偏移、耗时、状态和字段，并附上 `task.log` 原文与下载。
 - 客户端上传前会把 JSON 写到 `~/.cuekeeper/agent-reports/<taskId>.json`（0600），请求带 `X-Report-Sha256`；瞬时失败指数退避重试，最终失败保留本地副本。任务绑定的工作流摘要不一致时客户端不会发起上传。
 - ZIP：`report pack` 生成的包（`index.html`、`report.json`、`flow.json`、`manifest.json`），上限 256 MiB；服务端按不可信归档校验，并保留预渲染查看器。
 - 如果任务绑定了一个工作流，报告的 `flowSha256` 必须与该工作流的规范化摘要一致，否则返回 `409 TASK_REPORT_FLOW_MISMATCH`。
@@ -286,6 +302,9 @@ Content-Type: text/plain; charset=utf-8
 ## 任务模型
 
 服务端下发的任务默认就是**一条工作流文件**：`POST /api/v1/admin/tasks` 可以只传 `flowSha256`（可带 `inputs`），服务端自动生成一个 `flow` 步骤。工作流内部可以包含 Shell 步骤，客户端执行时一并处理；服务端不需要把 Shell 拆成独立任务步骤。
+
+- 服务端按 `flowSha256` 使用**自己保存的工作流文件**下发；客户端按摘要下载到私有工作目录，不读取也不依赖客户端的本地路径。
+- 下发前服务端会校验这份文件：含未解决 `gap` 步骤的流程直接返回 `409 FLOW_HAS_GAPS` 并列出 step id，客户端不会收到任务。工作流列表同时返回 `gapCount` / `gapSteps`，管理台会标「缺口」并禁用「下发」。
 
 ```json
 {
@@ -371,6 +390,7 @@ Content-Type: application/json
 - body 是 flow 文档原始字节；`sha256` 必须匹配。
 - 服务端按 v1/v2 schema 校验；允许带 `gap` 的录制草稿。
 - 已存在同摘要时幂等返回已有记录。
+- 库存按“当前客户端清单 ∪ 任务引用的文档”维护：客户端每次 sync 后、任务删除/批量清理后、服务重启时都会清理不再被引用的旧版本，避免录制/编辑修订无限堆积。
 
 管理端：
 
@@ -426,6 +446,8 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | POST | `/api/v1/admin/tasks` | 下发任务；首选 `{ name, clientIds, flowSha256, inputs? }`，也接受显式 `steps` |
 | GET | `/api/v1/admin/tasks/{id}` | 任务 + 客户端 |
 | PATCH | `/api/v1/admin/tasks/{id}` | 实时修改（见上） |
+| DELETE | `/api/v1/admin/tasks/{id}` | 删除一个已结束任务（连同事件和结果文件） |
+| DELETE | `/api/v1/admin/clients/{id}/tasks?finished=1` | 清理该客户端所有已结束任务 |
 | POST | `/api/v1/admin/tasks/{id}/cancel` | `{ reason? }` |
 | POST | `/api/v1/admin/tasks/{id}/pause` | 暂停 |
 | POST | `/api/v1/admin/tasks/{id}/resume` | 恢复 |
@@ -440,4 +462,4 @@ GET /api/v1/agent/update?version=0.1.0&platform=macos&arch=arm64&channel=stable
 | PUT | `/api/v1/admin/releases/{id}/artifact` | 上传发布包 |
 | DELETE | `/api/v1/admin/releases/{id}` | 删除发布包 |
 
-管理台 SSE 事件类型：`client.updated`、`client.online`、`client.offline`、`client.flows`、`task.created`、`task.updated`、`task.event`、`task.finished`、`flow.updated`、`release.updated`。`task.event` 的载荷含完整 `task` 和原始 agent `event`，便于表格增量更新。
+管理台 SSE 事件类型：`client.updated`、`client.online`、`client.offline`、`client.flows`、`task.created`、`task.updated`、`task.event`、`task.finished`、`task.deleted`、`flow.updated`、`release.updated`。`task.event` 的载荷含完整 `task` 和原始 agent `event`，便于表格增量更新。

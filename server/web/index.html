@@ -80,7 +80,7 @@
         <h2 class="card-title">任务</h2>
         <div class="button-group">
           <button id="refresh-tasks" class="btn btn-sm" type="button">刷新</button>
-          <button id="new-task" class="btn btn-primary btn-sm" type="button">下发工作流</button>
+          <button id="new-task" class="btn btn-primary btn-sm" type="button">发布测试任务</button>
         </div>
       </div>
       <div class="table-wrap card">
@@ -96,7 +96,7 @@
         <h2 class="card-title">工作流库</h2>
         <div class="button-group">
           <button id="refresh-flows" class="btn btn-sm" type="button">刷新</button>
-          <button id="new-task-from-flow" class="btn btn-primary btn-sm" type="button">下发工作流</button>
+          <button id="new-task-from-flow" class="btn btn-primary btn-sm" type="button">发布测试任务</button>
         </div>
       </div>
       <div class="table-wrap card">
@@ -136,6 +136,62 @@
         </div>
       </div>
     </section>
+
+    <section class="panel" id="client-page" aria-label="客户端详情">
+      <div class="panel-head client-page-head">
+        <a class="back-link" id="client-back" href="#/clients">← 客户端列表</a>
+        <div class="button-group">
+          <button class="btn btn-sm" type="button" id="client-alias">设置别名</button>
+          <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
+          <button class="btn btn-primary btn-sm" type="button" id="client-new-task">发布测试任务</button>
+        </div>
+      </div>
+      <div class="client-identity panel-card">
+        <div class="client-identity-main">
+          <span class="client-identity-label">名称</span>
+          <h2 id="client-page-title" class="client-identity-name">客户端</h2>
+          <span id="client-identity-status"></span>
+        </div>
+        <div id="client-identity-meta" class="client-identity-meta"></div>
+      </div>
+      <div class="tabs tabs-box client-view-tabs" role="tablist" aria-label="客户端视图">
+        <a class="tab tab-active" id="client-tab-overview" href="#/clients" role="tab" aria-selected="true">任务概览</a>
+        <a class="tab" id="client-tab-workbench" href="#/clients" role="tab" aria-selected="false">工作台</a>
+      </div>
+      <div id="client-detail" class="detail panel-card"></div>
+      <div id="client-workbench" class="workbench-view" hidden>
+        <div class="wb-toolbar">
+          <div class="wb-state">
+            <span id="wb-state" class="badge badge-soft">–</span>
+            <span id="wb-message" class="hint"></span>
+          </div>
+          <div class="button-group">
+            <button class="btn btn-sm" type="button" id="wb-undo">撤销</button>
+            <button class="btn btn-sm" type="button" id="wb-redo">重做</button>
+            <button class="btn btn-sm" type="button" id="wb-save">保存</button>
+            <button class="btn btn-sm" type="button" id="wb-dry">校验运行</button>
+            <button class="btn btn-primary btn-sm" type="button" id="wb-run">实时回放</button>
+            <button class="btn btn-sm btn-soft btn-error" type="button" id="wb-stop">停止</button>
+          </div>
+        </div>
+        <div class="wb-grid">
+          <aside class="wb-pane">
+            <h3>会话</h3>
+            <div id="wb-session"></div>
+            <h3>本地工作流</h3>
+            <div id="wb-library"></div>
+          </aside>
+          <section class="wb-pane">
+            <div class="wb-pane-head"><h3>步骤</h3><span id="wb-count" class="hint"></span></div>
+            <div id="wb-timeline" class="wb-timeline"></div>
+          </section>
+          <aside class="wb-pane">
+            <div class="wb-pane-head"><h3>步骤详情</h3><span id="wb-step-kind" class="badge badge-soft badge-sm"></span></div>
+            <div id="wb-step-editor"></div>
+          </aside>
+        </div>
+      </div>
+    </section>
   </main>
 
   <dialog id="token-dialog" class="modal">
@@ -171,41 +227,33 @@
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>
 
-  <dialog id="client-dialog" class="modal">
-    <div class="modal-box wide-box">
-      <div class="dialog-head">
-        <h2 id="client-dialog-title" class="card-title">客户端</h2>
-        <button class="btn btn-ghost btn-sm btn-square" type="button" id="client-close">✕</button>
-      </div>
-      <div id="client-detail" class="detail"></div>
-      <div class="modal-action">
-        <button class="btn btn-sm" type="button" id="client-disable">禁用客户端</button>
-        <button class="btn btn-sm" type="button" id="client-sync">同步工作流</button>
-        <button class="btn btn-primary btn-sm" type="button" id="client-new-task">下发工作流</button>
-      </div>
-    </div>
-    <form method="dialog" class="modal-backdrop"><button>close</button></form>
-  </dialog>
-
   <dialog id="create-dialog" class="modal">
     <div class="modal-box">
       <form method="dialog" id="create-form">
         <div class="dialog-head">
-          <h2 class="card-title">下发工作流</h2>
+          <h2 class="card-title">发布测试任务</h2>
           <button class="btn btn-ghost btn-sm btn-square" type="button" id="create-close">✕</button>
         </div>
         <div class="form-body">
           <label class="field">任务名称
             <input name="name" class="input input-bordered" placeholder="回归 · 登录流程">
           </label>
-          <label class="field">工作流
-            <select id="workflow-select" name="flowSha256" class="select select-bordered" required></select>
-          </label>
-          <div id="workflow-meta" class="workflow-meta"></div>
+          <div class="field">
+            <span>测试用例</span>
+            <div id="case-picker" class="case-picker"></div>
+            <div id="case-summary" class="hint"></div>
+            <p id="workflow-warning" class="error" hidden></p>
+          </div>
           <fieldset class="fieldset">
             <legend class="fieldset-legend">目标客户端</legend>
             <div id="client-choices" class="choice-grid"></div>
           </fieldset>
+          <label class="field">失败后
+            <select id="failure-policy" class="select select-bordered">
+              <option value="continue" selected>继续跑后续用例</option>
+              <option value="stop">停止并跳过后续用例</option>
+            </select>
+          </label>
           <details class="advanced">
             <summary>输入参数（可选）</summary>
             <label class="field">
@@ -218,9 +266,34 @@
         </div>
         <div class="modal-action">
           <button value="cancel" class="btn btn-sm" type="button" id="create-cancel">取消</button>
-          <button value="create" class="btn btn-primary btn-sm" type="submit">下发任务</button>
+          <button value="create" class="btn btn-primary btn-sm" type="submit" id="create-submit">下发任务</button>
         </div>
       </form>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <dialog id="flow-preview" class="modal" aria-labelledby="flow-preview-title">
+    <div class="modal-box flow-preview-box">
+      <div class="dialog-head"><div><span class="hint">工作流库 / 只读预览</span><h2 id="flow-preview-title" class="card-title">工作流详情</h2></div><form method="dialog"><button class="btn btn-sm" autofocus>关闭</button></form></div>
+      <div class="fp-grid">
+        <section><h3><span class="sec">01</span> 工作流概览</h3><dl id="fp-summary"></dl></section>
+        <section><h3><span class="sec">02</span> 动作时间线</h3><ol id="fp-steps"></ol></section>
+        <section><h3><span class="sec">03</span> 步骤详情</h3><dl id="fp-fields"></dl></section>
+      </div>
+      <details id="fp-source" class="advanced"><summary>查看原始 JSON</summary><pre id="flow-preview-json"></pre></details>
+      <div class="modal-action"><button class="btn btn-sm" id="flow-preview-download" type="button">下载工作流</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="modal">
+    <div class="modal-box">
+      <h2 id="confirm-title" class="card-title">确认</h2>
+      <p id="confirm-message" class="hint"></p>
+      <div class="modal-action">
+        <button id="confirm-cancel" class="btn btn-sm" type="button">取消</button>
+        <button id="confirm-ok" class="btn btn-sm btn-error" type="button">确认</button>
+      </div>
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
   </dialog>

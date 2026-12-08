@@ -183,6 +183,10 @@ export class ServerStore {
     return join(this.taskResultDir(taskId), 'viewer.html');
   }
 
+  taskLogPath(taskId: string) {
+    return join(this.taskResultDir(taskId), 'task.log');
+  }
+
   objectPath(projectId: string, sha256: string) {
     return join(this.dataDir, 'objects', projectId, `${sha256}.zip`);
   }
@@ -383,6 +387,22 @@ export class ServerStore {
 
   flowFor(sha256: string) {
     return this.flowsBySha.get(sha256);
+  }
+
+  removeTask(taskId: string) {
+    const task = this.tasksById.get(taskId);
+    if (!task) return undefined;
+    this.state.tasks = this.state.tasks.filter(candidate => candidate.id !== taskId);
+    this.tasksById.delete(taskId);
+    return task;
+  }
+
+  removeFlow(sha256: string) {
+    const flow = this.flowsBySha.get(sha256);
+    if (!flow) return undefined;
+    this.state.flows = this.state.flows.filter(candidate => candidate.sha256 !== sha256);
+    this.flowsBySha.delete(sha256);
+    return flow;
   }
 
   releaseFor(releaseId: string) {

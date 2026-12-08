@@ -49,6 +49,7 @@ export type TokenScope =
 export type ClientStatus = 'online' | 'offline' | 'busy' | 'disabled';
 
 export type TaskState =
+  | 'skipped'
   | 'queued'
   | 'assigned'
   | 'running'
@@ -159,7 +160,16 @@ export interface TaskCounts {
   notCompleted: number;
 }
 
+/** One scheduled client/case run belonging to a published test task. */
+export interface PublicationCase {
+  id: string;
+  index: number;
+  total: number;
+  failurePolicy: 'continue' | 'stop';
+}
+
 export interface TaskRecord {
+  publication?: PublicationCase;
   id: string;
   clientId: string;
   name: string;
@@ -247,6 +257,10 @@ export interface FlowRecord {
   stepCount?: number;
   /** Number of shell steps (including embedded behavior calls is not expanded). */
   shellCount?: number;
+  /** Unresolved capture gaps; a flow with any gap cannot be dispatched. */
+  gapCount?: number;
+  /** Step ids of those gaps, for admin diagnostics. */
+  gapSteps?: string[];
   sourceClientId?: string;
   createdAt: string;
   updatedAt: string;
@@ -509,6 +523,7 @@ export type AdminEventType =
   | 'task.updated'
   | 'task.event'
   | 'task.finished'
+  | 'task.deleted'
   | 'flow.updated'
   | 'release.updated';
 
@@ -553,6 +568,9 @@ export interface EnrollResponse {
 }
 
 export interface AdminTaskCreateRequest {
+  /** Ordered, immutable revisions from the server library. */
+  cases?: Array<{ flowSha256: string; inputs?: Record<string, string> }>;
+  failurePolicy?: PublicationCase['failurePolicy'];
   name?: string;
   clientIds: string[];
   /**
@@ -616,6 +634,7 @@ export const paths = {
   adminFlow: (sha256: string) => `/api/v1/admin/flows/${sha256}`,
   adminTasks: '/api/v1/admin/tasks',
   adminTask: (id: string) => `/api/v1/admin/tasks/${id}`,
+  adminClientTasks: (id: string) => `/api/v1/admin/clients/${id}/tasks`,
   adminTaskEvents: (id: string) => `/api/v1/admin/tasks/${id}/events`,
   adminTaskReport: (id: string) => `/api/v1/admin/tasks/${id}/report`,
   adminTaskLog: (id: string) => `/api/v1/admin/tasks/${id}/log`,
