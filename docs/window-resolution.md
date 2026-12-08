@@ -107,4 +107,4 @@ App 运行/实例
 - [ ] 子菜单展开后按 ref 按下（当前按名称匹配，未展开的子菜单项没有 bounds）；
 - [ ] 元素目标录制时附带 `point` 提示，树读不到时可物理兜底；
 - [ ] App 新实例的一次重绑；
-- [ ] 截图断言（ScreenCaptureKit）。
+- [x] 截图断言（ScreenCaptureKit；驱动 `screenshot` 已实现，需屏幕录制授权）；

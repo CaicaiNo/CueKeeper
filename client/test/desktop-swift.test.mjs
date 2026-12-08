@@ -55,3 +55,16 @@ test('the Swift adapter proves a coordinate inside its window before clicking', 
     'delivered_unverified',
   );
 });
+
+test('the Swift adapter reads a window screenshot from the driver temp file', async t => {
+  const desktop = await boot(t);
+  const args = JSON.parse(Buffer.from(await desktop.screenshotWindow('w-1')).toString());
+  assert.equal(args.windowId, 'w-1');
+  assert.equal(args.app, undefined);
+  assert.match(args.path, /cuekeeper-shot-.*[\\/]window\.png$/);
+
+  const scoped = JSON.parse(Buffer.from(await desktop.screenshot('com.test', 'w-1')).toString());
+  assert.equal(scoped.app, 'com.test');
+  // Each call owns its directory, and the adapter removes it afterwards.
+  assert.notEqual(scoped.path, args.path);
+});

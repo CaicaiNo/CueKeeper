@@ -1848,14 +1848,23 @@ struct RecorderCommand {
         if args.count == 2, args[1] == "--request-permissions" {
             let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             let accessibility = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
-            // Keyboard content is not captured; only Accessibility is requested.
-            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false}")
+            // Screen Recording is only needed for screenshot assertions. Ask
+            // for it in the same visit, but never stack both prompts: an
+            // unanswered Accessibility request comes first.
+            let screenRecording = screenRecordingGranted() || (accessibility && requestScreenRecording())
+            // Keyboard content is not captured; only Accessibility and window
+            // capture are requested.
+            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false," +
+                  "\"screenRecording\":\(screenRecording)}")
             exit(0)
         }
         // Read-only TCC preflight for `cuekeeper doctor`; it never prompts.
+        // Screen Recording is reported but is not required to record: only
+        // screenshot assertions capture window contents.
         if args.count == 2, args[1] == "--permissions" {
             let accessibility = AXIsProcessTrusted()
-            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false}")
+            print("{\"accessibility\":\(accessibility),\"inputMonitoring\":false," +
+                  "\"screenRecording\":\(screenRecordingGranted())}")
             exit(0)
         }
         // Read-only secure input probe for replay hand-off verification. It

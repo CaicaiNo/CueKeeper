@@ -103,7 +103,8 @@ cuekeeper doctor
 录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 返回每个事件、不做修改，只需要辅助功能，不需要输入监控。产品不采集键盘内容，只把 Esc 作为停止录制/回放的快捷键。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
 
 - 授权入口：辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
-- `doctor` 只打印这个入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted`），不会弹框。
+- 截图断言（窗口区域比对）额外需要 **屏幕录制**：`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`。它只影响 `assert` 的截图比对，不影响录制与普通回放；驱动用 `CGPreflightScreenCaptureAccess()` 只读预检，捕获时未授权返回 `PERM_DENIED`，不会自行弹框。引导页在环境就绪后会单独列出这一行，可「请求授权」或打开系统设置。
+- `doctor` 只打印这些入口，不打开、不代点、不修改系统设置。录制器用 `--permissions` 做只读预检（`AXIsProcessTrusted` 与 `CGPreflightScreenCaptureAccess()`），不会弹框。
 - 重新编译录制器或覆盖安装后，ad-hoc cdhash 变化会被系统当成陌生程序，需要重新授权。用固定证书签名后 requirement 保持稳定，覆盖安装不再需要重新授权；分发时仍应保持 App 路径稳定。
 - 正式签名与公证需要 Developer ID 证书，另开单处理；内部/受控机器可用下文的自签名身份，本单不保证公开分发。
 
@@ -119,6 +120,7 @@ cuekeeper doctor
 | `driver` | `cuekeeper-capture --driver-version` 报 0.1.0 / protocol 1 |
 | `recorder` | 录制器存在且可执行 |
 | `accessibility` | 录制器预检辅助功能 |
+| `screen-recording` | 录制器预检屏幕录制；未授权只标 skip（不影响录制），截图断言需要 |
 
 输出是可复制的纯文本；`--json` 返回同样的结构化结果（`checks[]`、`nextSteps[]`）。退出码 `0` 全部通过，`1` 有检查失败，`2` 参数或运行错误。
 
@@ -162,7 +164,7 @@ npm run app:package
 - 权限请求只会在每次安装后的首次启动自动发起一次；之后用引导或菜单「请求录制权限」，不会每次启动都弹。
 - 引导同时列出 CueKeeper 和内置录制器；如果 macOS 只在辅助功能里列出录制器，用该行的「显示」直接定位 `cuekeeper-capture` 再添加。
 - App 启动 Node 前会把内置 Node 运行时加入 PATH；统一的 `cuekeeper-capture` 就在包内，不依赖 LaunchServices 的 PATH。
-- 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能授权；不需要在 Finder 里找二进制。
+- 「请求权限」会启动 App 内置的录制器，由它弹出系统的辅助功能授权；辅助功能已授权时同一次请求还会弹出屏幕录制授权（仅截图断言使用）。不需要在 Finder 里找二进制。
 
 构建要求：Rust 1.77+（`cargo` 在 PATH 或在 `~/.cargo/bin`）、macOS、Node 22+。参数与目录包类似：`--identity`、`--skip-build`、`--skip-recorder`、`--skip-rust`、`--no-sign`、`--no-zip`、`--out`、`--version`。
 

@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
 
 // A tiny protocol fixture for the Swift driver adapter. It never touches the
 // desktop; each request is answered from one fixed window tree.
@@ -45,6 +46,14 @@ for await (const line of lines) {
     case 'point-move':
     case 'point-wheel':
     case 'drag': reply({ delivery: 'delivered_unverified' }); break;
+    case 'screenshot': {
+      // The file holds the request arguments, so the adapter test can prove
+      // what the driver was asked without a second round trip. The adapter
+      // itself only moves bytes; PNG decoding is the assertion's job.
+      writeFileSync(request.args.path, JSON.stringify(request.args));
+      reply({ path: request.args.path, width: 1, height: 1 });
+      break;
+    }
     case 'shutdown': reply({ shutdown: true }); process.exit(0);
     default: fail('UNSUPPORTED', request.command); break;
   }

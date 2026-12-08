@@ -14,6 +14,10 @@ import { workbenchAssets } from './workbench-assets.js';
 export const accessibilitySettings =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility';
 
+/** Screen Recording gates screenshot assertions only, never recording. */
+export const screenRecordingSettings =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
+
 export const minimumNodeMajor = 22;
 
 export interface CommandResult {
@@ -53,6 +57,8 @@ export interface Permissions {
   accessibility: boolean;
   /** Reported by older helpers; recording no longer needs Input Monitoring. */
   inputMonitoring?: boolean;
+  /** Only screenshot assertions capture window contents; recording does not. */
+  screenRecording?: boolean;
 }
 
 export interface DoctorReport {
@@ -65,6 +71,8 @@ export interface DoctorReport {
   root: string;
   checks: DoctorCheck[];
   nextSteps: string[];
+  /** Read-only TCC state when the recorder answered its probe. */
+  permissions?: Permissions;
 }
 
 export interface PreflightIssue {
@@ -84,6 +92,8 @@ export interface RecordHealth {
   /** Failed doctor checks that keep `record --global` from starting. */
   blocking: DoctorCheck[];
   nextSteps: string[];
+  /** Read-only TCC state; Screen Recording never gates recording. */
+  permissions?: Permissions;
   /** The exact recorder binary these checks were run against. */
   recorderPath?: string;
   /** The app bundle that owns the recorder's TCC grant. */
@@ -163,7 +173,9 @@ async function probeRecorder(root: string, run: CommandRunner, env: NodeJS.Proce
     return {
       path, present: true, executable: true,
       permissions: { accessibility, ...(typeof payload?.inputMonitoring === 'boolean' ?
-        { inputMonitoring: payload.inputMonitoring } : {}) },
+        { inputMonitoring: payload.inputMonitoring } : {}),
+        ...(typeof payload?.screenRecording === 'boolean' ?
+          { screenRecording: payload.screenRecording } : {}) },
     };
   }
   return {
@@ -240,6 +252,7 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
   const info: BuildInfo = buildInfo();
   const checks: DoctorCheck[] = [];
   const mac = platform === 'darwin';
+  let probedPermissions: Permissions | undefined;
 
   checks.push({
     id: 'platform', label: 'platform', status: mac ? 'pass' : 'fail',
@@ -313,6 +326,7 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
       }
     }
     const permissions = recorder.permissions;
+    probedPermissions = permissions;
     const probeDetail = recorder.probeError;
     checks.push({
       id: 'accessibility', label: 'accessibility',
@@ -321,6 +335,17 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
         permissions.accessibility ? 'granted for the recorder' : 'not granted for the recorder',
       ...(permissions && !permissions.accessibility ? { hint: `open "${accessibilitySettings}"` } : {}),
     });
+    // Screen Recording is informational: it gates screenshot assertions, not
+    // recording, so it must not turn a ready machine into a warning.
+    if (permissions && typeof permissions.screenRecording === 'boolean') {
+      checks.push({
+        id: 'screen-recording', label: 'screen recording',
+        status: permissions.screenRecording ? 'pass' : 'skip',
+        detail: permissions.screenRecording ? 'granted for the recorder' :
+          'not granted; screenshot assertions need it',
+        ...(permissions.screenRecording ? {} : { hint: `open "${screenRecordingSettings}"` }),
+      });
+    }
   }
 
   return {
@@ -333,6 +358,7 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
     root,
     checks,
     nextSteps: nextSteps(checks, root),
+    ...(probedPermissions ? { permissions: probedPermissions } : {}),
   };
 }
 
@@ -416,6 +442,7 @@ export async function captureHealth(options: DoctorOptions = {}): Promise<Record
     blocking,
     nextSteps: report.nextSteps,
     recorderPath: recorderPath(root, env),
+    ...(report.permissions ? { permissions: report.permissions } : {}),
     ...(appPath ? { appPath } : {}),
   };
 }

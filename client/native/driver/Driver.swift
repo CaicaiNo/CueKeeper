@@ -429,7 +429,13 @@ func dispatch(command: String, args: [String: Any]) throws -> [String: Any] {
         }
         return try ax.surface(surface, app: string(args["app"]),
                               x: double(args["x"]), y: double(args["y"]))
-    case "clipboard-get", "clipboard-set", "screenshot":
+    case "screenshot":
+        guard let windowId = string(args["windowId"]), !windowId.isEmpty,
+              let path = string(args["path"]), !path.isEmpty else {
+            throw DriverError("BAD_REQUEST", "screenshot needs windowId and path")
+        }
+        return try captureWindow(windowId, app: string(args["app"]), path: path)
+    case "clipboard-get", "clipboard-set":
         throw DriverError("UNSUPPORTED", "\(command) is not implemented in this driver slice")
     default:
         throw DriverError("UNKNOWN_COMMAND", "unknown driver command \(command)")

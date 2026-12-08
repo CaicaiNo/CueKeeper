@@ -107,7 +107,7 @@ test('the workbench serves the guide module and opens the requested settings pan
   assert.match(dialog.textContent, /CueKeeper\.app/);
   assert.equal(dialog.querySelector('.guide-recorder').querySelector('code').getAttribute('title'), appPath,
     'the recorder row points at the app that owns the grant');
-  assert.match(dialog.textContent, /只需辅助功能/);
+  assert.match(dialog.textContent, /辅助功能；截图断言另需屏幕录制/);
   assert.equal(buttonByText(dialog, '开始录制').disabled, true,
     'the guide does not offer recording while health is blocked');
 
@@ -212,4 +212,31 @@ test('the guide offers recording when health is ready and closes cleanly', async
   assert.equal(buttonByText(dialog, '开始录制').disabled, false);
   buttonByText(dialog, '关闭').click();
   assert.equal(dialog.open, false);
+});
+
+test('a ready environment still offers Screen Recording for screenshot assertions', async t => {
+  const { document, settingsCalls, requestCalls, revealCalls } = await bootPage(t, {
+    ok: true,
+    permissions: { accessibility: true, screenRecording: false },
+    recorderPath: '/Users/sheng/Documents/git/cuekeeper-qa/dist/cuekeeper-capture',
+  });
+  document.getElementById('guide-button').click();
+  await sleep(50);
+  const dialog = document.getElementById('guide-dialog');
+  assert.match(dialog.textContent, /环境就绪/);
+  assert.match(dialog.textContent, /截图断言/);
+  assert.match(dialog.textContent, /屏幕录制未授权/);
+  assert.equal(buttonByText(dialog, '开始录制').disabled, false,
+    'a missing screenshot grant never blocks recording');
+  assert.equal(buttonByText(dialog, '重新检查环境').hidden, false,
+    'the operator can refresh the informational row');
+  assert.equal(buttonByText(dialog, '请求权限').hidden, true);
+
+  buttonByText(dialog, '请求授权').click();
+  await sleep(80);
+  assert.deepEqual(requestCalls, [true], 'the row asks the embedded helper for the grant');
+  buttonByText(dialog, '打开设置').click();
+  await sleep(300);
+  assert.deepEqual(revealCalls, [true], 'Finder locates CueKeeper before the settings pane');
+  assert.deepEqual(settingsCalls, ['screen-recording'], 'the row opens the Screen Recording pane');
 });

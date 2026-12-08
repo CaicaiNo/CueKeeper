@@ -320,7 +320,7 @@ export async function startWorkbench(options: {
   /** Test override for the local agent configuration. */
   agentConfigPath?: string;
   /** Tests replace the macOS Settings opener used by the first-run guide. */
-  openSettings?: (id: 'accessibility') => void;
+  openSettings?: (id: 'accessibility' | 'screen-recording') => void;
   /** Tests replace the Finder reveal for the app that owns the TCC grant. */
   revealRecorder?: () => void;
   /** Tests replace copying the app path to the macOS clipboard. */
@@ -396,11 +396,12 @@ export async function startWorkbench(options: {
   // Create the durable work root before the first recording, so a workbench
   // started from a shell whose TMPDIR is already gone still has somewhere to
   // put per-run desktop state.
-  const openSettings = options.openSettings ?? ((id: 'accessibility') => {
+  const openSettings = options.openSettings ?? ((id: 'accessibility' | 'screen-recording') => {
     if (process.platform !== 'darwin') throw new Error('System Settings shortcuts are available on macOS only');
-    // Fixed pane only: the page never chooses a URL or a command.
+    // Fixed panes only: the page never chooses a URL or a command.
+    const pane = id === 'screen-recording' ? 'Privacy_ScreenCapture' : 'Privacy_Accessibility';
     spawn('/usr/bin/open',
-      ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], {
+      [`x-apple.systempreferences:com.apple.preference.security?${pane}`], {
         stdio: 'ignore', detached: true,
       }).unref();
   });
@@ -805,7 +806,7 @@ export async function startWorkbench(options: {
     if (path === '/api/apps') return send(response, 200, { apps: await listApps() });
     if (path === '/api/guide/open-settings') {
       const id = data.id;
-      if (id !== 'accessibility') throw new Error('Unknown settings pane');
+      if (id !== 'accessibility' && id !== 'screen-recording') throw new Error('Unknown settings pane');
       openSettings(id);
       return send(response, 200, { opened: true });
     }

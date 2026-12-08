@@ -46,8 +46,10 @@ export function createGuide({ dialog, dom, onStart }) {
     healthBox.replaceChildren();
     request.hidden = health?.ok === true;
     // Once the system grant is present there is nothing to recheck; the guide
-    // probes again on focus if the operator changes permissions later.
-    recheck.hidden = health?.ok === true;
+    // probes again on focus if the operator changes permissions later. A
+    // missing Screen Recording grant keeps the probe visible: it is the only
+    // way to refresh the informational row without reopening the guide.
+    recheck.hidden = health?.ok === true && health?.permissions?.screenRecording !== false;
     if (checking) {
       healthBox.append(el('p', { className: 'muted' }, '检查中…'));
       start.disabled = true;
@@ -61,6 +63,7 @@ export function createGuide({ dialog, dom, onStart }) {
     if (health.ok === true) {
       healthBox.append(
         el('div', { className: 'guide-state ok' }, '环境就绪'),
+        screenRecordingRow(),
         recorderRow());
       start.disabled = false;
       return;
@@ -155,8 +158,23 @@ export function createGuide({ dialog, dom, onStart }) {
     }
   }
 
-  function recorderRow() {
-    const path = health?.appPath || health?.recorderPath;
+  // Screen Recording gates screenshot assertions only, so it is shown after
+  // the environment is otherwise ready instead of blocking recording.
+  function screenRecordingRow() {
+    if (health?.permissions?.screenRecording !== false) return undefined;
+    return el('div', { className: 'guide-permission' },
+      el('div', { className: 'guide-permission-main' },
+        el('strong', {}, '截图断言',
+          el('span', { className: 'guide-permission-status' }, '屏幕录制未授权')),
+        el('small', {}, '区域截图断言需要屏幕录制权限；录制与回放本身不需要。')),
+      el('div', { className: 'actions' },
+        button('请求授权', () => void requestPermissions(), { style: 'small', icon: 'lock' }),
+        button('打开设置', () => void openSettings('screen-recording'), {
+          style: 'small', icon: 'sliders',
+        })));
+  }
+
+  function recorderRow() {    const path = health?.appPath || health?.recorderPath;
     if (!path) return undefined;
     const name = path.split('/').filter(Boolean).at(-1) ?? path;
     return el('div', { className: 'guide-recorder' },
@@ -205,7 +223,7 @@ export function createGuide({ dialog, dom, onStart }) {
         el('details', { className: 'guide-more' },
           el('summary', {}, '4 步使用流程'),
           el('ol', { className: 'guide-steps' },
-            step('1', '授权录制器', '只需辅助功能'),
+            step('1', '授权录制器', '辅助功能；截图断言另需屏幕录制'),
             step('2', '录制操作', '倒计时 → 操作 → 停止'),
             step('3', '检查流程', 'dry-run 处理黄色步骤'),
             step('4', '回放报告', '实时回放，查看结果')))),

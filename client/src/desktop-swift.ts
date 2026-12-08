@@ -1,4 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SwiftDriverClient } from './driver-client.js';
@@ -324,12 +327,35 @@ class SwiftDesktop implements Desktop {
     await this.client.request('move-window', { windowId, x: Math.round(x), y: Math.round(y) });
   }
 
-  async screenshotWindow(_windowId: string, _timeoutMs?: number): Promise<Uint8Array> {
-    return unsupported('screenshot');
+  async screenshotWindow(windowId: string, timeoutMs = 10_000): Promise<Uint8Array> {
+    return this.capture(windowId, undefined, timeoutMs);
   }
 
-  async screenshot(_app: string, _windowId: string, _timeoutMs?: number): Promise<Uint8Array> {
-    return unsupported('screenshot');
+  async screenshot(app: string, windowId: string, timeoutMs = 10_000): Promise<Uint8Array> {
+    return this.capture(windowId, app, timeoutMs);
+  }
+
+  /**
+   * The driver writes the PNG to a path rather than inlining it. A screenshot
+   * can be several megabytes, and the response line stays a small JSON object.
+   */
+  private async capture(windowId: string, app: string | undefined, timeoutMs: number): Promise<Uint8Array> {
+    const directory = await mkdtemp(join(tmpdir(), 'cuekeeper-shot-'));
+    const path = join(directory, 'window.png');
+    try {
+      await this.client.request('screenshot', {
+        windowId,
+        ...(app ? { app } : {}),
+        path,
+      }, timeoutMs + 5000);
+      try {
+        return new Uint8Array(await readFile(path));
+      } catch {
+        throw new Fault('ASSERTION_CAPTURE_FAILED', 'The window screenshot wrote no readable PNG');
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 
   async listDisplays(timeoutMs = 5000): Promise<DisplayInfo[]> {
