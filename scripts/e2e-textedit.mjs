@@ -505,23 +505,27 @@ async function main() {
         'Open exactly one dedicated blank file with that name and rerun.');
     }
     const candidates = pick.json?.data?.candidates ?? [];
-    const textfields = candidates.filter(candidate => candidate.role === 'textfield');
-    if (!textfields.length) {
-      throw new Error(`pick succeeded but ${JSON.stringify(windowTitle)} exposes no textfield; ` +
-        'make the TextEdit body the front document and rerun.');
+    // TextEdit exposes its body as `textfield` on some macOS versions and
+    // `textarea` on others (macOS 27 does); both name the same editable body.
+    const bodies = candidates.filter(candidate =>
+      candidate.role === 'textfield' || candidate.role === 'textarea');
+    if (!bodies.length) {
+      throw new Error(`pick succeeded but ${JSON.stringify(windowTitle)} exposes no editable body ` +
+        '(textfield or textarea); make the TextEdit body the front document and rerun.');
     }
-    const selected = await runCli([...pickArgs, '--select', textfields[0].ref], { timeoutMs: 20_000 });
+    const selected = await runCli([...pickArgs, '--select', bodies[0].ref], { timeoutMs: 20_000 });
     if (selected.code !== 0 || !selected.json?.data?.locator) {
-      throw new Error(`pick --select ${textfields[0].ref} returned no element locator: ` +
+      throw new Error(`pick --select ${bodies[0].ref} returned no element locator: ` +
         `${selected.json?.error?.message ?? selected.stderr.trim()}`);
     }
     const locator = selected.json.data.locator;
-    if (locator.kind !== 'element' || locator.role !== 'textfield') {
-      throw new Error('The picked locator is not the TextEdit textfield; aborting before any input.');
+    if (locator.kind !== 'element' ||
+        (locator.role !== 'textfield' && locator.role !== 'textarea')) {
+      throw new Error('The picked locator is not the TextEdit editable body; aborting before any input.');
     }
     summary.window.ref = selected.json.data.ref;
     summary.window.locator = locator;
-    log.add(`window ${windowTitle} · ${textfields.length} textfield candidate(s) · ref ${selected.json.data.ref}`);
+    log.add(`window ${windowTitle} · ${bodies.length} editable body candidate(s) · ref ${selected.json.data.ref}`);
 
     // 3. The dedicated file must be ours to clear. The default path lives
     //    under out/e2e/work; an explicit --file that already holds text is
