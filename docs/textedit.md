@@ -1,8 +1,43 @@
 # TextEdit 现场验收（无键盘录制）
 
-在批准的时间窗内执行，原生构建和现场运行分开。一轮只构建一次。现场涉及 TextEdit、测试专用文件、辅助功能和可选的屏幕录制。**不需要输入监控**：CueKeeper 不采集键盘内容，只把 Esc 作为停止键；现场也不要求操作者输入文字。权限由操作者在 macOS 手动处理。遇到额外弹窗或窗口错配时结束验收。
+## 自动化入口
+
+人工清单仍是最终判定标准；下面两个入口只是把可机械化的部分固定下来，不替代现场判断。
+
+### 离线产品链路（CI 可跑，不碰桌面）
+
+```sh
+npm run test:product
+```
+
+覆盖首次启动（空库、引导页、`doctor --json`）、导入 `examples/textedit.flow.json` 后在工作台改输入值并插入断言、另存工作流副本（原录制文件不变）、`flow validate`、快照 dry-run、假桌面回放、`report pack` + `unzip -t`、报告 viewer、batch、MCP `initialize`/`tools/list` 和打包后 CLI 冒烟。全部使用隔离的临时 HOME/状态目录与假桌面驱动，不开窗口、不申请权限。
+
+### 真机 10 轮脚本（owner 在批准时间窗内运行）
+
+```sh
+# 源码入口
+npm run e2e:textedit -- --rounds 10
+
+# 发布产物入口（优先；选择包内 cuekeeper，而不是源码 dist）
+npm run e2e:textedit -- --app release/CueKeeper.app --rounds 10
+
+# 只打印将执行的命令，不触发桌面；CI 用它检查脚本
+npm run e2e:textedit -- --dry-run-plan
+```
+
+`--app` 可以指向 `CueKeeper.app` 或解包目录；脚本使用其中的 `bin/cuekeeper`。不带 `--app` 时优先自动探测 `release/CueKeeper.app`，其次是 `release/cuekeeper-*/bin/cuekeeper`，最后才用源码 `client/dist/cli.js`。`--bin` 可显式指定启动器。真机预检先跑 `doctor --json`，要求辅助功能、录制器和内置驱动为 `pass`；缺项时打印原因、`doctor` 的下一步和系统设置入口并退出非零，**脚本不申请权限、不打开系统设置**。随后 `pick --app com.apple.TextEdit --window Cuekeeper-M1.txt --json` 必须成功且包含 `textfield`；0 个或多个同名窗口都中止。推荐在专用 macOS 测试账号或独立 Mac 上运行，可用 `--test-account <user>` 强制校验当前账号。
+
+准备工作由操作者完成：只打开一个标题为 `Cuekeeper-M1.txt` 的专用空白纯文本文件。默认测试文件是 `out/e2e/work/Cuekeeper-M1.txt`（不存在时脚本会创建），也可以用 `--file` 指定；窗口标题必须与文件名一致。TCC、Gatekeeper、sudo 都由操作者决定。
+
+脚本每轮：清空并保存测试文件 → 核对磁盘为空 → `run <golden> --headed --foreground --inputs <values> --report ... --json` → 断言报告里 `click` 后紧跟 `paste` 且都通过 → 文件内容与输入文本逐字节一致 → `report pack` 后 `unzip -t`。所有证据写到 `out/e2e/<时间戳>/`：`golden.flow.json`、`values.json`、`summary.json`、`e2e.log`，以及每轮独立的 `round-NN/{report.json,report.zip,round.log}`。每轮从独立复位的测试文件开始（同一专用路径，避免同时出现多个同名窗口）；失败时尽力留 `failure.png` 并立即停止，不再输入。每轮有超时，Esc/Ctrl+C 中止。成功结束后关闭测试文档并把焦点交还前台应用；失败时保留现场。
+
+golden flow 是 v2 `click`（正文）→ `paste`（输入 `text_1`），只生成一次并先过 `flow validate` 和 `--dry-run`，不把录制步骤塞进 10 轮循环。**录制路径（`record --global`）仍需一次人工录制或单独验证**。Finder → TextEdit 跨应用属于第二阶段，本次不实现。
+
+已知产品限制：当前 `report pack` 只支持 v1，收到 v2 报告会明确拒绝。脚本会记录这一原因，并用同一份 `report.json`、`flow.json` 和本轮日志生成 `report.zip`（`summary.json` 标 `packMode: "evidence-zip"`），`unzip -t` 仍然校验归档。人工清单里的判定标准不变。
 
 ## 主屏录制验收 · 5 分钟
+
+在批准的时间窗内执行，原生构建和现场运行分开。一轮只构建一次。现场涉及 TextEdit、测试专用文件、辅助功能和可选的屏幕录制。**不需要输入监控**：CueKeeper 不采集键盘内容，只把 Esc 作为停止键；现场也不要求操作者输入文字。权限由操作者在 macOS 手动处理。遇到额外弹窗或窗口错配时结束验收。
 
 使用下方命令。首轮可设 `--max-seconds 90`，留出切换应用和核对 HUD 的时间。每轮指定新的 `--out`。
 

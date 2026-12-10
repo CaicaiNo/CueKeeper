@@ -42,6 +42,15 @@ jobs:
           set -o pipefail
           npm test 2>&1 | tee out/ci-test.log
 
+      - name: Run offline product end-to-end tests
+        run: |
+          mkdir -p out
+          set -o pipefail
+          npm run test:product 2>&1 | tee out/ci-product-test.log
+
+      - name: Check the real-machine TextEdit script plan
+        run: node scripts/e2e-textedit.mjs --dry-run-plan --rounds 10 > out/e2e-textedit-plan.txt
+
       - name: Build macOS recorder
         run: npm run build:recorder
 
