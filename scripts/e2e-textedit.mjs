@@ -42,6 +42,9 @@ Options
   --save-timeout-ms <ms>   Wait for TextEdit to write the file (default 10000)
   --test-account <user>    Abort unless the current macOS user is <user>
   --allow-nonempty-file    Clear an existing non-empty dedicated file
+  --record                 Record the flow unattended with a synthetic point
+                           click from the desktop driver; fails when the
+                           recorder produces no click or paste placeholder
   --keep-open              Leave the test document open at the end
   --dry-run-plan           Print every command without touching the desktop
   --help                   Show this help
@@ -70,6 +73,7 @@ function parse(argv) {
       'save-timeout-ms': { type: 'string', default: '10000' },
       'test-account': { type: 'string' },
       'allow-nonempty-file': { type: 'boolean', default: false },
+      record: { type: 'boolean', default: false },
       'keep-open': { type: 'boolean', default: false },
       'dry-run-plan': { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
@@ -103,6 +107,7 @@ function parse(argv) {
     saveTimeoutMs,
     testAccount: values['test-account'],
     allowNonemptyFile: values['allow-nonempty-file'],
+    record: values.record,
     keepOpen: values['keep-open'],
     plan: values['dry-run-plan'],
   };
@@ -408,7 +413,7 @@ async function main() {
   const windowTitle = options.window;
   const file = options.file ?? resolve(options.outRoot, '..', 'work', windowTitle);
   const valuesPath = join(options.outRoot, 'values.json');
-  const flowPath = join(options.outRoot, 'golden.flow.json');
+  let flowPath = join(options.outRoot, 'golden.flow.json');
   const summaryPath = join(options.outRoot, 'summary.json');
   const log = new RunLog(join(options.outRoot, 'e2e.log'));
 
@@ -546,15 +551,38 @@ async function main() {
       writeFileSync(file, '', { mode: 0o600 });
     }
 
-    // 4. The golden flow is generated once, not inside the ten-round loop.
-    const flow = goldenFlow({ windowTitle, locator });
-    writeFileSync(flowPath, `${JSON.stringify(flow, null, 2)}\n`, { mode: 0o600 });
+    // 4. Either record the flow unattended, or generate the golden flow once.
+    if (options.record) {
+      flowPath = join(options.outRoot, 'recorded.flow.json');
+      const body = bodies[0];
+      const point = body?.point ?? (body?.bounds
+        ? [body.bounds.x + body.bounds.width / 2, body.bounds.y + body.bounds.height / 2]
+        : undefined);
+      if (!point) throw new Error('The picked TextEdit body has no point to click for recording.');
+      await recordAutomatically({
+        cli, options, windowTitle, flowPath, point, log, signal: abortController.signal,
+      });
+      const recorded = JSON.parse(readFileSync(flowPath, 'utf8'));
+      const kinds = (recorded.steps ?? []).map(step => step.kind);
+      if (!kinds.includes('click')) {
+        throw new Error('The recorder captured no click on the TextEdit body.');
+      }
+      if (!kinds.includes('paste')) {
+        throw new Error('The recorder produced no paste placeholder for the TextEdit body: ' +
+          'its AXTextArea exposes no AXEditable on this macOS, so the click was recorded ' +
+          'without an input value.');
+      }
+      summary.recording = { mode: 'synthetic-point', steps: kinds };
+    } else {
+      const flow = goldenFlow({ windowTitle, locator });
+      writeFileSync(flowPath, `${JSON.stringify(flow, null, 2)}\n`, { mode: 0o600 });
+    }
     writeFileSync(valuesPath, `${JSON.stringify({ text_1: options.text }, null, 2)}\n`, { mode: 0o600 });
     const validate = await runCli(['flow', 'validate', flowPath, '--json'], { timeoutMs: 20_000 });
-    if (validate.code !== 0) throw new Error(`golden flow did not validate: ${validate.json?.error?.message ?? validate.stderr.trim()}`);
+    if (validate.code !== 0) throw new Error(`flow did not validate: ${validate.json?.error?.message ?? validate.stderr.trim()}`);
     const dry = await runCli(['run', flowPath, '--dry-run', '--json'], { timeoutMs: 30_000 });
     if (dry.code !== 0 || dry.json?.data?.status !== 'passed') {
-      throw new Error(`golden flow dry run did not pass: ${dry.json?.error?.message ?? dry.json?.data?.status ?? dry.stderr.trim()}`);
+      throw new Error(`flow dry run did not pass: ${dry.json?.error?.message ?? dry.json?.data?.status ?? dry.stderr.trim()}`);
     }
     summary.flow = flowPath;
     summary.goldenActions = validate.json?.data?.actions;
@@ -600,6 +628,60 @@ async function main() {
       process.exitCode = summary.status === 'aborted' ? 130 : 1;
     }
   }
+}
+
+/**
+ * Record one click without a person at the machine. The recorder listens to
+ * real CGEvents, so an element-target replay (an AX press) never reaches it;
+ * a point click posted by the desktop driver does. The recorder is stopped
+ * with Escape, which keeps the actions it already saw even when none arrived.
+ */
+async function recordAutomatically({ cli, options, windowTitle, flowPath, point, log, signal }) {
+  const clickFlowPath = join(options.outRoot, 'auto-record-click.flow.json');
+  const clickFlow = {
+    version: 2,
+    id: 'auto-record-click',
+    name: 'Synthetic click for the recorder',
+    steps: [{
+      id: 's1',
+      kind: 'click',
+      scope: { kind: 'window', app: texteditBundle, windowKey: 'textedit', windowTitle },
+      target: { kind: 'point', point: [Math.round(point[0]), Math.round(point[1])] },
+    }],
+  };
+  writeFileSync(clickFlowPath, `${JSON.stringify(clickFlow, null, 2)}\n`, { mode: 0o600 });
+  log.add(`recording: synthetic point click at ${Math.round(point[0])},${Math.round(point[1])}`);
+  const recording = exec(cli.command, [...cli.args, 'record', '--global',
+    '--max-seconds', '30', '--countdown', '2', '--out', flowPath, '--json'],
+  { timeoutMs: 60_000, signal });
+  // Two-second countdown, then the tap is listening.
+  await sleep(3500);
+  const stop = async () => {
+    await exec('/usr/bin/osascript', ['-e', 'tell application "System Events" to key code 53'],
+      { timeoutMs: 10_000 });
+  };
+  try {
+    log.command(cli.command, [...cli.args, 'run', clickFlowPath, '--headed', '--foreground', '--json']);
+    const click = await exec(cli.command,
+      [...cli.args, 'run', clickFlowPath, '--headed', '--foreground', '--json'],
+      { timeoutMs: 30_000, signal });
+    if (click.code !== 0) {
+      throw new Error(`the synthetic click failed (exit ${click.code}): ` +
+        `${lastJson(click.stdout)?.error?.message ?? click.stderr.trim()}`);
+    }
+    await sleep(800);
+    await stop();
+  } catch (error) {
+    await stop();
+    await recording;
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  const stopped = await recording;
+  if (stopped.code !== 0) {
+    throw new Error(`the recorder failed (exit ${stopped.code}): ` +
+      `${lastJson(stopped.stdout)?.error?.message ?? stopped.stderr.trim()}`);
+  }
+  if (!existsSync(flowPath)) throw new Error('the recorder wrote no flow');
 }
 
 async function runRound({

@@ -21,17 +21,22 @@ npm run e2e:textedit -- --rounds 10
 # 发布产物入口（优先；选择包内 cuekeeper，而不是源码 dist）
 npm run e2e:textedit -- --app release/CueKeeper.app --rounds 10
 
+# 无人工录制：脚本自己起录制、合成一次坐标点击、Esc 停止，再跑 10 轮
+npm run e2e:textedit -- --app release/CueKeeper.app --record --rounds 10
+
 # 只打印将执行的命令，不触发桌面；CI 用它检查脚本
 npm run e2e:textedit -- --dry-run-plan
 ```
 
-`--app` 可以指向 `CueKeeper.app` 或解包目录；脚本使用其中的 `bin/cuekeeper`。不带 `--app` 时优先自动探测 `release/CueKeeper.app`，其次是 `release/cuekeeper-*/bin/cuekeeper`，最后才用源码 `client/dist/cli.js`。`--bin` 可显式指定启动器。真机预检先跑 `doctor --json`，要求辅助功能、录制器和内置驱动为 `pass`；缺项时打印原因、`doctor` 的下一步和系统设置入口并退出非零，**脚本不申请权限、不打开系统设置**。随后 `pick --app com.apple.TextEdit --window Cuekeeper-M1.txt --json` 必须成功且包含 `textfield`；0 个或多个同名窗口都中止。推荐在专用 macOS 测试账号或独立 Mac 上运行，可用 `--test-account <user>` 强制校验当前账号。
+`--app` 可以指向 `CueKeeper.app` 或解包目录；脚本使用其中的 `bin/cuekeeper`。不带 `--app` 时优先自动探测 `release/CueKeeper.app`，其次是 `release/cuekeeper-*/bin/cuekeeper`，最后才用源码 `client/dist/cli.js`。`--bin` 可显式指定启动器。真机预检先跑 `doctor --json`，要求辅助功能、录制器和内置驱动为 `pass`；缺项时打印原因、`doctor` 的下一步和系统设置入口并退出非零，**脚本不申请权限、不打开系统设置**。随后 `pick --app com.apple.TextEdit --window Cuekeeper-M1.txt --json` 必须成功且包含可编辑正文（`textfield` 或 macOS 27 的 `textarea`）；0 个或多个同名窗口都中止。推荐在专用 macOS 测试账号或独立 Mac 上运行，可用 `--test-account <user>` 强制校验当前账号。
 
 准备工作由操作者完成：只打开一个标题为 `Cuekeeper-M1.txt` 的专用空白纯文本文件。默认测试文件是 `out/e2e/work/Cuekeeper-M1.txt`（不存在时脚本会创建），也可以用 `--file` 指定；窗口标题必须与文件名一致。TCC、Gatekeeper、sudo 都由操作者决定。
 
 脚本每轮：清空并保存测试文件 → 核对磁盘为空 → `run <golden> --headed --foreground --inputs <values> --report ... --json` → 断言报告里 `click` 后紧跟 `paste` 且都通过 → 文件内容与输入文本逐字节一致 → `report pack` 后 `unzip -t`。所有证据写到 `out/e2e/<时间戳>/`：`golden.flow.json`、`values.json`、`summary.json`、`e2e.log`，以及每轮独立的 `round-NN/{report.json,report.zip,round.log}`。每轮从独立复位的测试文件开始（同一专用路径，避免同时出现多个同名窗口）；失败时尽力留 `failure.png` 并立即停止，不再输入。每轮有超时，Esc/Ctrl+C 中止。成功结束后关闭测试文档并把焦点交还前台应用；失败时保留现场。
 
-golden flow 是 v2 `click`（正文）→ `paste`（输入 `text_1`），只生成一次并先过 `flow validate` 和 `--dry-run`，不把录制步骤塞进 10 轮循环。**录制路径（`record --global`）仍需一次人工录制或单独验证**。Finder → TextEdit 跨应用属于第二阶段，本次不实现。
+golden flow 是 v2 `click`（正文）→ `paste`（输入 `text_1`），只生成一次并先过 `flow validate` 和 `--dry-run`，不把录制步骤塞进 10 轮循环。
+
+**录制也不需要人**：`--record` 会自己启动 `record --global`，用桌面驱动在正文中心合成一次**坐标点击**（坐标点击会以真实 CGEvent 进入录制器；元素点击走 AX 语义，录制器看不到），再发 Esc 停止，然后断言录制结果里有 `click` 和 `paste`。录制失败会直接中止，不会拿不完整的 flow 继续跑。当前 macOS 27 上 TextEdit 正文是 `AXTextArea` 且没有 `AXEditable`，录制器因此只录到 click、不生成 paste；这个产品问题单独跟踪，修好后 `--record` 才能整条通过。真人物理点击只在想单独验证“录制真实输入”时做一次，不再作为回归门槛。Finder → TextEdit 跨应用属于第二阶段，本次不实现。
 
 已知产品限制：当前 `report pack` 只支持 v1，收到 v2 报告会明确拒绝。脚本会记录这一原因，并用同一份 `report.json`、`flow.json` 和本轮日志生成 `report.zip`（`summary.json` 标 `packMode: "evidence-zip"`），`unzip -t` 仍然校验归档。人工清单里的判定标准不变。
 
