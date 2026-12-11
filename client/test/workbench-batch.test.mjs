@@ -467,3 +467,33 @@ test('the batch view is served with the workbench assets', async t => {
   assert.equal(script.status, 200);
   assert.match(await script.text(), /createBatchView/);
 });
+
+test('the batch form defaults to 3 rounds while explicit rounds still pass through', async t => {
+  // The only default lives in the page: the API requires rounds explicitly.
+  const html = await readFile(new URL('../workbench/index.html', import.meta.url), 'utf8');
+  const field = /<input id="batch-rounds"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.match(field, /value="3"/, 'an untouched form runs 3 rounds');
+  assert.match(field, /min="1"/, 'the lower bound stays 1');
+  assert.match(field, /max="500"/, 'the upper bound stays 500');
+
+  const { root, directory } = await fixture(t);
+  const { stub } = await stubCli(t, root);
+  const { post } = await server(t, { root, stub, directory });
+  const listed = await post('batch/state', {});
+  const started = await post('batch/start', {
+    items: listed.body.items.map(item => item.path), rounds: 5, intervalMs: 0, continueOnFailure: true,
+  });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.config.rounds, 5, 'the operator-filled value is not replaced by the default');
+  assert.equal(started.body.counts.planned, listed.body.items.length * 5);
+
+  const done = await waitFor(post, state => !state.running);
+  assert.equal(done.counts.completed, listed.body.items.length * 5, 'every explicit round runs');
+
+  // Changing the default did not move the validation range.
+  for (const rounds of [0, 501, 2.5]) {
+    const refused = await post('batch/start', { items: [listed.body.items[0].path], rounds, intervalMs: 0 });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.error, 'BAD_ROUNDS');
+  }
+});
