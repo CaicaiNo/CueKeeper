@@ -17,6 +17,8 @@
     "build": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --check",
     "schemas:write": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --write",
     "test": "CUEKEEPER_NO_INDICATOR=1 node --test client/test/*.test.mjs",
+    "test:product": "CUEKEEPER_NO_INDICATOR=1 node --test client/test/product/*.test.mjs",
+    "e2e:textedit": "node scripts/e2e-textedit.mjs",
     "test:pointer": "sh scripts/test-recording-pointer.sh",
     "test:clock": "sh scripts/test-recording-clock.sh",
     "test:focus": "sh scripts/test-recording-focus.sh",
