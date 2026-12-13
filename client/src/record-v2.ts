@@ -806,12 +806,23 @@ export class GlobalRecording {
    * manual checkpoint and every piece of content inside it is discarded.
    */
   async add(event: CaptureEvent): Promise<void> {
+    const at = this.eventAt;
+    const seen = this.eventSeen;
     this.eventAt = event.t;
     this.eventSeen = event.seen;
-    // A settled press is stamped with the time of the event it belongs to,
-    // before the event that settled it stamps its own time.
-    await this.flushBefore(event);
-    await this.consume(event);
+    try {
+      // A settled press is stamped with the time of the event it belongs to,
+      // before the event that settled it stamps its own time. The wait for the
+      // press's read takes time, so whatever it fires while it waits belongs
+      // to the event being applied, not to it.
+      await this.flushBefore(event);
+      this.eventAt = event.t;
+      this.eventSeen = event.seen;
+      await this.consume(event);
+    } finally {
+      this.eventAt = at;
+      this.eventSeen = seen;
+    }
   }
 
   /** One event, applied in order, after the time it is stamped with is set. */

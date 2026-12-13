@@ -6193,19 +6193,25 @@ test('a point warning is dropped when the second press upgrades the click to an 
     },
   };
   let reads = 0;
+  const settles = [];
   const recording = new GlobalRecording(async () => {
     reads += 1;
     return structuredClone(reads === 1 ? blank : finderBrowserWindow());
-  }, { now: () => NOW, snapshotTtlMs: 0, scheduleSettle: () => {} });
+  }, { now: () => NOW, snapshotTtlMs: 0, scheduleSettle: task => { settles.push(task); } });
 
   await recording.add(parseCaptureEvent(finderFocus('图片')));
   await recording.add(parseCaptureEvent(finderClick([259, 367], '图片', 400)));
   assert.deepEqual(recording.clickWarnings, ['UNTARGETED_ELEMENT_CLICK']);
+  // The press's read lands before the press is settled.
+  for (const task of settles.splice(0)) await task();
 
   await recording.add(parseCaptureEvent({
     ...finderClick([260, 368], '图片', 500), count: 2,
   }));
+  // The second press's own read is never needed: the press was already named.
+  for (const task of settles.splice(0)) await task();
   const flow = recording.finish();
+  assert.deepEqual(settles, [], 'every scheduled read ran inside the test');
   assert.equal(flow.steps[0].target.kind, 'element');
   assert.deepEqual(recording.clickWarnings, [], 'the upgraded step no longer needs a point warning');
 });
@@ -6285,9 +6291,10 @@ test('a cold first click in the startup window keeps the old title evidence', as
 });
 
 test('a click dropped by the step limit leaves no click warning', async () => {
+  const settles = [];
   const recording = new GlobalRecording(async () => {
     throw new Error('a step-limit test must not read a tree');
-  }, { now: () => NOW, stepLimit: 1, scheduleSettle: () => {} });
+  }, { now: () => NOW, stepLimit: 1, scheduleSettle: task => { settles.push(task); } });
 
   await recording.add(parseCaptureEvent(finderFocus('Images')));
   // The first click fills the only step slot.
@@ -6299,7 +6306,12 @@ test('a click dropped by the step limit leaves no click warning', async () => {
   await recording.add(parseCaptureEvent({
     ...finderClick([250, 50], 'Images', 200), decision: 'gap',
   }));
+  // The press's read is the screen it is settled from; it lands before the
+  // key that settles it waits for it.
+  for (const task of settles.splice(0)) await task();
   await recording.add(parseCaptureEvent(finderKey('escape', [], 'Images', 300)));
+  for (const task of settles.splice(0)) await task();
+  assert.deepEqual(settles, [], 'every scheduled read ran inside the test');
 
   const flow = recording.finish();
   assert.equal(flow.steps.length, 1);
