@@ -191,7 +191,7 @@ export interface GlobalRecordingOptions {
    * inject a queue so the read happens when they say; the default is a timer
    * long enough for a page switch or a sheet to finish drawing.
    */
-  scheduleSettle?: (task: () => Promise<void>) => void;
+  scheduleSettle?: (task: () => Promise<void>) => void | Promise<void>;
   /**
    * How often the current window is read ahead of clicks; 0 (the default for
    * direct constructions) disables the poll. The global recording enables it
@@ -266,6 +266,10 @@ type GapOrigin = {
  * forward" can still be the next thing that happens.
  */
 type HeldClick = {
+  /** The press was proven delivered to its own window rather than swallowed. */
+  delivered?: boolean;
+  /** The press comes back to a window the flow stood in before: it may only clear the gap with a control. */
+  recovered?: boolean;
   key: string;
   at: number;
   seen: number;
@@ -517,7 +521,17 @@ export class GlobalRecording {
   private apps = new Set<string>();
   private current?: { app: string; key: string };
   private lastGeneration = 0;
-  private generationWindow = new Map<number, string>();
+  /**
+   * The window events claimed per focus generation, and the window a click
+   * that named its own claimed it for (absent when no click did).
+   */
+  private generationWindow = new Map<number, { id: string; clickWindow?: string; claimWindow?: string }>();
+  /**
+   * The generation the flow's own last input ran in: the click, or the focus
+   * the flow follows into its window. The focus of that generation on that
+   * window is the one an activation of the next press swallows.
+   */
+  private ownedGeneration?: number;
   private secureOpen = false;
   /** The trigger window a secure click is replayed in. */
   private secureScope?: WindowScope;
@@ -571,6 +585,12 @@ export class GlobalRecording {
    * to the sidebar element instead of leaving a coordinate step.
    */
   private pointSidebarRepair = new Map<string, { index: number; point: Point; at: number }>();
+  /**
+   * The last read each window's click scheduled, until it settles. A press
+   * that could not be named waits for it before it is settled: that read
+   * describes the screen the press landed on.
+   */
+  private settleReads = new Map<string, Promise<void>>();
   /** Codes set by the point-producing helpers; consumed when their step is pushed. */
   private pendingPointWarning = new Set<string>();
   private textAnchor?: { at: number; scope: string; locator: ElementLocator };
@@ -634,6 +654,8 @@ export class GlobalRecording {
   private readonly prewarmReady = new Map<string, Promise<void>>();
 
   private pendingGapClick?: HeldClick;
+  /** Whether the wait for a held press's activation ended on input it reached. */
+  private heldDelivered = false;
   /** The event being consumed, kept so a gap can name the handler that raised it. */
   private consuming?: CaptureEvent;
   /** The handler the consuming event is going through; gap diagnostics only. */
@@ -681,10 +703,12 @@ export class GlobalRecording {
     this.snapshotTtlMs = options.snapshotTtlMs ?? defaultSnapshotTtlMs;
     this.maxCachedWindows = options.maxCachedWindows ?? defaultCachedWindows;
     this.snapshotBudgetMs = options.snapshotBudgetMs ?? defaultSnapshotBudgetMs;
-    this.scheduleSettle = options.scheduleSettle ?? ((task) => {
-      const timer = setTimeout(() => { void task(); }, settledTreeDelayMs);
+    // A task's promise settles when its read settles; tests that inject a
+    // queue keep running them themselves, one event at a time.
+    this.scheduleSettle = options.scheduleSettle ?? ((task) => new Promise<void>(resolve => {
+      const timer = setTimeout(() => { void task().finally(resolve); }, settledTreeDelayMs);
       timer.unref?.();
-    });
+    }));
     this.windowPollMs = options.windowPollMs ?? 0;
     this.pasteOnEditableClick = options.pasteOnEditableClick ?? false;
     this.schedulePoll = options.schedulePoll ?? ((task) => {
@@ -782,17 +806,29 @@ export class GlobalRecording {
    * manual checkpoint and every piece of content inside it is discarded.
    */
   async add(event: CaptureEvent): Promise<void> {
+    const at = this.eventAt;
+    const seen = this.eventSeen;
     this.eventAt = event.t;
     this.eventSeen = event.seen;
+    try {
+      // A settled press is stamped with the time of the event it belongs to,
+      // before the event that settled it stamps its own time. The wait for the
+      // press's read takes time, so whatever it fires while it waits belongs
+      // to the event being applied, not to it.
+      await this.flushBefore(event);
+      this.eventAt = event.t;
+      this.eventSeen = event.seen;
+      await this.consume(event);
+    } finally {
+      this.eventAt = at;
+      this.eventSeen = seen;
+    }
+  }
+
+  /** One event, applied in order, after the time it is stamped with is set. */
+  private async consume(event: CaptureEvent): Promise<void> {
     this.consuming = event;
     this.gapHandler = event.kind;
-    // A held first-mouse press waits for the proof of what it did: a focus over
-    // its own window proves the press only brought that window forward, and an
-    // event that delivers input settles it where it landed. A hover delivers no
-    // input and cannot prove either, so it leaves the press untouched (onHover).
-    if (this.pendingGapClick && event.kind !== 'focus' && event.kind !== 'hover') {
-      this.flushPendingGap();
-    }
     if (event.kind === 'system_dialog') {
       if (event.visible === this.systemDialogVisible) return;
       this.systemDialogVisible = event.visible;
@@ -932,21 +968,22 @@ export class GlobalRecording {
       this.lastGeneration = Math.max(this.lastGeneration, event.focusGeneration);
       return;
     }
-    if (!this.claim(event, binding)) return;
     // The focus a Dock click was waiting for has arrived; the scope step below
     // (or the first-window branch) replaces the held gap.
     this.pendingDockGap = undefined;
     const pending = this.pendingGapClick;
-    if (pending) {
-      if (pending.key !== binding.key) {
-        // The focus left the window the press belongs to, so the press cannot be
-        // the press that brought it forward. It is recorded now, before this
-        // navigation, so the timeline keeps the order the user worked in.
-        this.flushPendingGap();
-      } else if (this.provesHeldActivation(pending, event)) {
+    // A focus on another window shows the press was delivered where it landed:
+    // it is recorded then and there, before the navigation that leaves.
+    if (pending && pending.key !== binding.key) this.flushPendingGap();
+    if (!this.claim(event, binding)) return;
+    if (pending && pending.key === binding.key) {
+      if (this.provesHeldActivation(pending, event)) {
         // This focus is the one the press caused: macOS swallowed the press to
-        // bring the window forward, so it is not a step.
+        // bring the window forward, so it is not a step. Settling it here rather
+        // than in the press's own next generation is what keeps a window that
+        // retitled in between (an extra generation) from turning it into a gap.
         this.dropHeldClick();
+        if (event.focusGeneration > this.lastGeneration) this.lastGeneration = event.focusGeneration;
       } else {
         // A focus on the press's own window that the press did not cause (the
         // user left and came back, possibly across a capture boundary). It
@@ -960,7 +997,8 @@ export class GlobalRecording {
       this.prewarmFileWindow(binding);
       return;
     }
-    if (this.current.key !== binding.key) this.ensureScope(binding);
+    if (this.current.key === binding.key) this.ownedGeneration = event.focusGeneration;
+    else this.ensureScope(binding);
     this.prewarmFileWindow(binding);
   }
 
@@ -1075,6 +1113,13 @@ export class GlobalRecording {
       this.pendingDockGap = { at: event.t };
       return;
     }
+    if (event.decision === 'gap' && this.pendingGapClick && !this.steps.length) {
+      // The flow has no step to stand at yet, so this press could only be
+      // dropped as startup noise; keeping it held would let it swallow the
+      // focus generations that follow.
+      this.startupDropped += 1;
+      return;
+    }
     const owner = event.owner;
     const prior = owner?.pid !== undefined && owner.windowNumber !== undefined
       ? this.bindings.get(`${owner.pid}:${owner.processInstance ?? 0}:${owner.windowNumber}`)
@@ -1118,7 +1163,14 @@ export class GlobalRecording {
         // activation, so this press cannot have been the swallowed press that
         // brought it forward. A generation with no confirmed window (the focus
         // moved while paused and was never reported) leaves that open.
-        activation: this.generationWindow.get(event.focusGeneration) !== this.bindingId(binding),
+        // A generation that a click of this same window's process already
+        // claimed is that window's (a title update or a swallowed activation
+        // press may both be reported before the focus notification).
+        activation: this.pressCanActivate(event, binding),
+        recovered: this.windowFirstPress(binding),
+        // A gap decision already proves the press was delivered to its own
+        // window; it never became the activation this hold exists for.
+        delivered: true,
         button: event.button ?? 'left',
         where: where || 'an unnamed control',
         point: event.point,
@@ -1138,13 +1190,25 @@ export class GlobalRecording {
       this.warn('CLICK_ACTIVATED_WINDOW',
         'The click activated its window and also landed on a named control in it; the step brings the window forward, then clicks the control');
     }
+    // A click while a press is still waiting for its first focus is a second
+    // press: the first one cannot be the activation any more, because the focus
+    // that would prove it has not arrived. It is recorded where it landed,
+    // before this one, so the timeline stays the user's.
+    if (this.pendingGapClick) {
+      if (this.deliversInput(event)) this.pendingGapClick.delivered = true;
+      this.flushPendingGap();
+    }
     // A click that did not name the flow's current window is a gap unless its
     // own evidence proves it was delivered to a window that was already
     // frontmost. That proof is what separates it from a first mouse-down on a
     // background window: the press reached the control, so it is navigation
     // first and then the click, never a lost step (see clickProvesOwnWindow).
+    // `firstFocus` is the window's first press since the flow stood in it: that
+    // press can be the swallowed activation even when the generation it carries
+    // was never confirmed.
     const recovering = this.current !== undefined && this.current.key !== binding.key;
-    if (recovering && !this.clickProvesOwnWindow(binding, event)) {
+    const firstFocus = recovering && this.windowFirstPress(binding);
+    if (recovering && !this.clickProvesOwnWindow(binding, event, firstFocus)) {
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
@@ -1157,6 +1221,10 @@ export class GlobalRecording {
     }
     if (!this.claim(event, binding)) return;
     this.ensureScope(binding);
+    // The click is the flow's own input in its generation: a press after it
+    // carries the same generation, and the focus after that click is the one
+    // the press's activation swallows.
+    if (this.current?.key === binding.key) this.ownedGeneration = event.focusGeneration;
     // A recovered click that still cannot become a step leaves the gap behind
     // the navigation: navigation alone would hide the press it was holding.
     if (!(await this.recordClick(binding, event, {
@@ -1179,10 +1247,12 @@ export class GlobalRecording {
    * window and can never stand for this proof — and the process instance and
    * focus generation must still be current. A menu item also reports
    * `record`, but its window is the app window that opened the menu, so it is
-   * excluded here.
+   * excluded here. The first press on a window the flow left is the exception:
+   * the focus that would prove it is the one its activation swallowed, so the
+   * window the press names is its evidence instead.
    */
   private clickProvesOwnWindow(
-    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>,
+    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>, firstFocus: boolean,
   ): boolean {
     if (event.decision !== 'record') return false;
     if (event.focus?.secure) return false;
@@ -1198,8 +1268,56 @@ export class GlobalRecording {
     if ((binding.processInstance ?? 0) !== instance) return false;
     // A late generation has already been moved past; it must not navigate back.
     if (event.focusGeneration < this.lastGeneration) return false;
+    // A menu item also reports `record`, but a press on a menu opens it: the
+    // focus stays in the window that owns the bar, not on the item's window.
+    // No menu press is ever the window's activation, so it stays a gap.
     const role = bareRole(nativeLabel(owner.role) ?? '');
-    if (role === 'menuitem' || role === 'menubaritem' || role === 'menu' || role === 'menubar') return false;
+    if (role === 'menuitem' || role === 'menubaritem' ||
+        role === 'menu' || role === 'menubar') return false;
+    // A press the helper could not name has no window-shaped evidence and is
+    // proven by reading the screen: it takes the recovery path as any later
+    // press does, never the activation exception below.
+    if (role === '') return !firstFocus;
+    // A press made while the flow already stood in this window proves nothing
+    // about leaving and coming back: naming the window is no evidence that the
+    // press reached it. Only the first press on a window the flow left can be
+    // the activation it swallowed. Its generation is the one right after the
+    // flow's own last step — the focus after that click is the one an
+    // activation swallows — and it is named neither by a click nor by a focus
+    // line of the press's window; a later focus is a return the press did not
+    // cause.
+    if (!firstFocus) return true;
+    return this.ownedGeneration !== undefined && this.ownedGeneration + 1 === event.focusGeneration;
+  }
+
+  /**
+   * Whether a press on `binding` is the window's first since the flow left it:
+   * the flow stood somewhere else (it still does — an event into another app
+   * does not move it), and no step of the flow has stood in this window since.
+   * It qualifies for keeping the click when its control can be named; see
+   * clickProvesOwnWindow for the generation evidence it needs as well.
+   */
+  private windowFirstPress(binding: WindowBinding) {
+    if (this.current?.key === binding.key) return false;
+    let entered = false;
+    for (const step of this.steps) {
+      if (!('scope' in step)) continue;
+      const scope = step.scope;
+      const inBinding = scope.kind === 'window' && scope.app === binding.app &&
+        scope.windowKey === binding.key;
+      if (step.kind === 'focus_window' || step.kind === 'activate_app') {
+        if (!entered && inBinding) return false;
+        entered = scope.kind === 'window';
+        continue;
+      }
+      const focusAfter = 'focusAfter' in step && step.focusAfter !== undefined ? step.focusAfter : undefined;
+      if (focusAfter) {
+        if (!entered && focusAfter.kind === 'window' && focusAfter.app === binding.app &&
+            focusAfter.windowKey === binding.key) return false;
+        entered = focusAfter.kind === 'window';
+      }
+      if (inBinding) entered = true;
+    }
     return true;
   }
 
@@ -1273,8 +1391,11 @@ export class GlobalRecording {
    */
   private async recordClick(
     binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>,
-    { requireElement = false, priorTitle }: { requireElement?: boolean; priorTitle?: string } = {},
+    { priorTitle, requireElement = false }: { priorTitle?: string; requireElement?: boolean } = {},
   ): Promise<boolean> {
+    // A press that recovers another window is read while the flow still stands
+    // where it was: its own claim of the window comes after this returns.
+    requireElement ||= !!this.current && this.current.key !== binding.key;
     let scope = this.windowScope(binding);
     const scopeId = scopeKey(scope);
     const finder = binding.app === finderBundleId;
@@ -1305,7 +1426,40 @@ export class GlobalRecording {
     const needsTree = !hitRole || (!hitName && !fieldHit) || (hitIsContainer && !fieldHit);
     let target: ClickTarget | undefined;
     let currentTree: Snapshot | undefined;
-    if (!needsTree) {
+    if (requireElement) {
+      // A press proved in another window clears a blocking gap only if it names
+      // one control a replay can find again. Its own named element is that
+      // proof, refined by an older tree when one names it more exactly; a
+      // nameless or container hit is named only from the screen read before the
+      // press, and when neither names a control the press stays the gap.
+      if (!needsTree) {
+        const named: ClickTarget = {
+          kind: 'element', role: bareRole(hitRole), name: hitName!,
+          ...(event.owner?.path?.length ? { path: event.owner.path } : {}),
+        };
+        if (finder) await this.settledBefore(binding);
+        target = this.completeFromCache(binding, event, named) ?? named;
+        if (binding.cache && this.hit(binding.cache.snapshot, event.point)?.node.secure) { this.enterSecure(); return false; }
+      } else {
+        if (finder) await this.awaitPrewarm(binding, this.snapshotBudgetMs);
+        if (this.hit(binding.cache!.snapshot, event.point)?.node.secure) { this.enterSecure(); return false; }
+        const before = this.settledLookup(binding, event);
+        if (finder && before.target) {
+          // The screen the press was made on names it, and its title is the
+          // window the step belongs to.
+          target = before.target;
+          const title = before.title && displayTitle(before.title);
+          if (title && title !== scope.windowTitle) scope = { ...scope, windowTitle: title };
+        }
+      }
+      if (!target || !this.addressableForRecovery(target)) {
+        this.warn('CLICK_RECOVERY_UNNAMED',
+          'A click was proven in another window but no addressable control names where it landed; it is kept at its screen point and must be edited into an element before replay');
+        this.startSettledTree(binding);
+        return false;
+      }
+    }
+    if (!target && !needsTree) {
       if (fieldHit) {
         // Electron exposes its text surface as a container above the editable
         // control: the click landed in the focused field, so the field is the
@@ -1486,11 +1640,6 @@ export class GlobalRecording {
     // was made against for the next one.
     this.startSettledTree(binding);
     if (!target) return false;
-    if (requireElement && !this.addressableForRecovery(target)) {
-      this.warn('CLICK_RECOVERY_UNNAMED',
-        'A click was proven in another window but did not resolve to one addressable control (a bare point, a window/page root, or a control with no name or identifier); the capture gap stays');
-      return false;
-    }
     if (button === 'left' && target.kind === 'element' && editableRole(target.role)) {
       this.textAnchor = { at: event.t, scope: scopeId, locator: { ...target, role: bareRole(target.role) } };
     }
@@ -1571,7 +1720,8 @@ export class GlobalRecording {
     if (target.kind !== 'element') return false;
     if (scopeRoles.has(target.role)) return false;
     if ((target.name ?? '').trim()) return true;
-    return (target.identifier ?? '').trim().length > 0;
+    if ((target.identifier ?? '').trim().length > 0) return true;
+    return (target.path?.length ?? 0) > 0;
   }
 
   /**
@@ -1955,13 +2105,44 @@ export class GlobalRecording {
    * click was made against, and the next click in the window can fall back on
    * it. A read that fails costs nothing — the click keeps its own evidence.
    */
-  private startSettledTree(binding: WindowBinding) {
-    if (this.ended) return;
+  private startSettledTree(binding: WindowBinding): Promise<void> {
+    if (this.ended) return Promise.resolve();
     // Clicks are scheduled independently: a read that hangs on one click must
     // not stop the next click from getting a tree of its own. The interval
     // epoch travels with the task so a secure prompt invalidates it.
     const epoch = this.secureEpoch;
-    this.scheduleSettle(() => this.settleWindow(binding, 0, epoch));
+    let done!: () => void;
+    const read = new Promise<void>(resolve => { done = resolve; });
+    this.settleReads.set(binding.key, read);
+    void Promise.resolve(this.scheduleSettle(async () => {
+      try {
+        await this.settleWindow(binding, 0, epoch);
+      } finally {
+        if (this.settleReads.get(binding.key) === read) this.settleReads.delete(binding.key);
+        done();
+      }
+    }));
+    return read;
+  }
+
+  /**
+   * Waits for the screen read of the window's last click, when it has landed
+   * by then. A press that could not be named at its own time is settled by
+   * the next event, and that read is the only screen that still describes
+   * where it landed.
+   */
+  private async settleReadLanded(binding: WindowBinding) {
+    const read = this.settleReads.get(binding.key);
+    if (!read) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      read,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, settledWaitMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
   }
 
   /**
@@ -3211,7 +3392,7 @@ export class GlobalRecording {
     // A late event from an older generation is never moved forward to a window
     // that later evidence already named.
     if (event.focusGeneration < last.generation) return undefined;
-    const claimed = this.generationWindow.get(event.focusGeneration);
+    const claimed = this.generationWindow.get(event.focusGeneration)?.id;
     if (claimed !== undefined && claimed !== this.bindingId(binding)) return undefined;
     return binding;
   }
@@ -3232,7 +3413,7 @@ export class GlobalRecording {
     const generation = event.focusGeneration;
     this.lastGeneration = Math.max(this.lastGeneration, generation);
     const id = this.bindingId(binding);
-    const used = this.generationWindow.get(generation);
+    const used = this.generationWindow.get(generation)?.id;
     if (used && used !== id) {
       if (!replace) {
         this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
@@ -3242,7 +3423,8 @@ export class GlobalRecording {
       // in the same generation was recorded first, the scroll's own window is
       // the stronger evidence; ensureScope below records the navigation.
     }
-    this.generationWindow.set(generation, id);
+    // A click proves the window it was delivered to, whatever the flow stands in.
+    this.generationWindow.set(generation, { id, clickWindow: event.kind === 'click' ? id : undefined, claimWindow: id });
     return true;
   }
 
@@ -3277,6 +3459,9 @@ export class GlobalRecording {
         kind: 'activate_app', scope: { kind: 'app', app: binding.app }, focusAfter: scope,
       });
     }
+    // The navigation's own focus is not input into the window it follows: it
+    // says nothing about the generation the flow's clicks were made in.
+    this.ownedGeneration = undefined;
     this.current = { app: binding.app, key: binding.key };
   }
 
@@ -3666,14 +3851,62 @@ export class GlobalRecording {
   }
 
   /**
-   * Whether this focus is the one the held press caused. Only the first focus
-   * after the press (the next generation) can be it: a later focus on the same
-   * window means the user left and came back — across another app, or across a
-   * capture boundary — and proves nothing about the press. A press into the
-   * window the flow already stood in can never be an activation press.
+   * Whether this generation was claimed by a click delivered to this very
+   * window, which is the evidence that it is the window a press on it
+   * activated. A focus — a title update included — is not that evidence, and a
+   * click in another window of the same app, even of the same process, shows
+   * the focus was elsewhere. A press that names no window of its own names no
+   * click either, so a generation already claimed for its window is none.
+   */
+  private ownWindowActivation(
+    event: Extract<CaptureEvent, { kind: 'click' }>, binding: WindowBinding,
+  ): boolean {
+    const clicked = this.generationWindow.get(event.focusGeneration)?.clickWindow;
+    if (clicked === undefined || clicked !== this.bindingId(binding)) return false;
+    // The flow's own click is the click that moves it into the window: any
+    // other click it kept there (a recovered press, a click after the flow
+    // already stood in it) proves the window was already focused, not that it
+    // claims the generation.
+    const at = this.steps.findIndex(step => step.kind === 'click' && 'atMs' in step &&
+      step.scope.kind === 'window' && step.scope.windowKey === binding.key &&
+      step.atMs === Math.round(event.t - (this.firstStepAt ?? event.t)));
+    if (at < 0) return false;
+    const before = this.steps[at - 1];
+    return before?.kind === 'focus_window' || before?.kind === 'activate_app';
+  }
+
+  /**
+   * Whether a press with a gap decision can be the press an activation
+   * swallowed. A window the stream already confirmed as focused for this
+   * generation needs no activation — unless the confirmation is the flow's own
+   * click in that very window in that generation, which then carries the
+   * generation of the press that follows it. Any other named window on this
+   * generation, another window of the same app included, shows the focus was
+   * elsewhere.
+   */
+  private pressCanActivate(event: Extract<CaptureEvent, { kind: 'click' }>, binding: WindowBinding) {
+    if (!this.ownWindowActivation(event, binding)) return true;
+    // The click that named it is the flow's own click in that very window: a
+    // press after it still carries the same generation.
+    return this.ownedGeneration === event.focusGeneration && this.current?.key === binding.key;
+  }
+
+  /**
+   * Whether this focus is the one the held press caused. It is the first focus
+   * after the press, which is not always the press's next generation: bringing
+   * a window forward is followed by a tree read, so the next generation is
+   * often a title update of the same, now focused window (an Electron window
+   * retitles itself when a folder is opened), and the activation reports the
+   * generation after it. Waiting only for the next generation left such a press
+   * held until a boundary or the end of the recording, where it became a gap.
+   * Only the window's own next focus can be the press's: any other focus while
+   * the press is held proves the press itself would have caused nothing, and a
+   * press into the window the flow already stands in is no activation at all.
    */
   private provesHeldActivation(pending: HeldClick, event: Extract<CaptureEvent, { kind: 'focus' }>) {
-    return pending.activation && event.focusGeneration === pending.generation + 1;
+    return pending.activation && event.focusGeneration > pending.generation &&
+      (pending.generation + 1 === event.focusGeneration ||
+        this.ownedGeneration === pending.generation - 1);
   }
 
   /** A press the window activation swallowed is not a step. */
@@ -3682,6 +3915,37 @@ export class GlobalRecording {
     this.pendingGapClick = undefined;
     this.warn('CLICK_ONLY_ACTIVATED_WINDOW',
       'A click landed on a window that was not focused yet; it only brought the window forward and was not recorded as a click');
+  }
+
+  /**
+   * Whether an event delivered input into the flow's own window while a press
+   * was held: a click proved to land in it, an activation it acts on, or a
+   * scroll or key it accepts. Such input shows the window was focused, so the
+   * press that preceded it was delivered, not swallowed by an activation.
+   */
+  private deliversInput(event: CaptureEvent): boolean {
+    if (!this.current || !this.pendingGapClick) return false;
+    const owner = event.kind === 'click' || event.kind === 'scroll' || event.kind === 'key' ? event.owner : undefined;
+    if (!owner?.app || owner.pid === undefined) return false;
+    if (owner.app !== this.current.app && event.kind !== 'click') return false;
+    return this.bindingFor(event)?.key === this.current.key;
+  }
+
+  /**
+   * A held first-mouse press waits for the proof of what it did: a focus over
+   * its own window proves the press only brought that window forward, and an
+   * event that delivers input settles it where it landed. A hover delivers no
+   * input and cannot prove either, so it leaves the press untouched (onHover).
+   * When the press's own read has not settled yet, the event is consumed only
+   * after it does: that read is the screen the press landed on.
+   */
+  private async flushBefore(event: CaptureEvent) {
+    const pending = this.pendingGapClick;
+    if (!pending || event.kind === 'focus' || event.kind === 'hover') return;
+    // The read of the window this press landed in is the one that describes
+    // the screen it landed on; older trees describe the screen before it.
+    await this.settleReadLanded(pending.binding);
+    this.flushPendingGap();
   }
 
   /**
@@ -3695,6 +3959,22 @@ export class GlobalRecording {
     const pending = this.pendingGapClick;
     if (!pending) return;
     this.pendingGapClick = undefined;
+    // A press into another window, or a step that acts on the press's own
+    // window, shows the window was already focused: nothing of this press
+    // brought it forward. A boundary or a press that names no other window
+    // proves neither; only the focus that follows can settle it.
+    this.heldDelivered = pending.delivered === true;
+    this.settleHeldPress(pending);
+  }
+
+  /**
+   * The next event settles a press whose own read named no control. The press's
+   * helper evidence comes first (a gap press was proven delivered); else a tree
+   * read after the press names the screen it landed on. A press that came back
+   * to a window clears its gap only with a control; one at a bare point stays
+   * a gap.
+   */
+  private settleHeldPress(pending: HeldClick) {
     if (!this.steps.length) {
       // Before the first step it names no window the flow could stand at.
       this.startupDropped += 1;
@@ -3722,37 +4002,66 @@ export class GlobalRecording {
       });
       return;
     }
-    // Without a native target, the trees already read are all this click can be
-    // named from; the click itself happened before any of them, and reading
-    // again now would describe the screen the following event changed.
-    const settled = pending.target
-      ? undefined
-      : this.settledLookup(pending.binding, {
-        point: pending.point, seen: pending.seen,
-      } as Extract<CaptureEvent, { kind: 'click' }>, { cache: false });
+    const click = {
+      point: pending.point, seen: pending.seen, t: pending.at,
+    } as Extract<CaptureEvent, { kind: 'click' }>;
     this.ensureScope(pending.binding);
-    if (settled?.nothing) {
-      this.warn('CLICK_UNPROVEN',
-        `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element and held nothing clickable, so it was not recorded`);
-      return;
-    }
-    let target: ClickTarget;
+    let target: ClickTarget | undefined;
     if (pending.target) {
       // The helper named the control before the window changed. A pre-click
       // tree may add the path or index the same control needs, but it never
       // replaces the identity the click itself proved.
-      const click = {
-        point: pending.point, seen: pending.seen, t: pending.at,
-      } as Extract<CaptureEvent, { kind: 'click' }>;
       target = this.completeHeldFromCache(pending.binding, click, pending.target) ?? pending.target;
       this.warn('CLICK_NAMED_FROM_NATIVE_HIT',
         'A click across a window change kept the control the helper hit at click time');
     } else {
-      target = settled?.target ?? { kind: 'point', point: pending.point };
-      if (!settled?.target) {
-        this.warn('CLICK_UNPROVEN',
-          `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element; it is kept at its screen point and must be edited into an element before replay`);
+      // Only a tree read after the press describes the screen it landed on.
+      const read = this.preClickTree(pending.binding, click, { cache: false });
+      if (read.source === 'settled') {
+        if (this.hit(read.snapshot!, pending.point)?.node.secure) {
+          // The press reached a protected control: no click may replay it.
+          this.enterSecure();
+          return;
+        }
+        target = this.settledLookup(pending.binding, click, { cache: false }).target;
+      } else if (pending.delivered) {
+        // The press reached a window that was already focused, so it was
+        // delivered rather than swallowed; naming it from the screen read for
+        // it cannot lose the press behind a bare point. A recovered press is
+        // different: nothing names where it landed until a read after it, so
+        // only a read that shows a control at the point may name it; blank
+        // space keeps it at its point.
+        const held = this.preClickTree(pending.binding, click);
+        const at = held.snapshot ? this.hit(held.snapshot, pending.point) : undefined;
+        if (at?.node.secure) {
+          this.enterSecure();
+          return;
+        } else if (pending.recovered) {
+          const content = held.snapshot ? this.contentHit(held.snapshot, pending.point) : undefined;
+          if (content?.node.secure) {
+            this.enterSecure();
+            return;
+          }
+          if (!content) {
+            target = { kind: 'point', point: pending.point };
+          }
+        }
+        if (!target && held.snapshot && at) {
+          target = this.settledLookup(pending.binding, click).target ??
+            this.pressableAncestorTarget(held.snapshot, at);
+          if (target && target.kind !== 'element') target = undefined;
+        }
       }
+    }
+    if (target && pending.recovered && !this.addressableForRecovery(target)) target = undefined;
+    if (!target) {
+      if (pending.recovered) {
+        this.warn('CLICK_RECOVERY_UNNAMED',
+          'A click was proven in another window but no addressable control names where it landed; it is kept at its screen point and must be edited into an element before replay');
+      }
+      target = { kind: 'point', point: pending.point };
+      this.warn('CLICK_UNPROVEN',
+        `A click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element; it is kept at its screen point and must be edited into an element before replay`);
     }
     const scope = this.windowScope(pending.binding);
     const before = this.steps.length;

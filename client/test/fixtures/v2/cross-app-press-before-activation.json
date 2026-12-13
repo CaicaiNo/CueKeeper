@@ -56,7 +56,7 @@
     },
     {
       "kind": "click", "t": 5435, "seen": 1700000000000, "point": [990, 112],
-      "count": 1, "focusGeneration": 1, "secure": false, "decision": "gap",
+      "count": 1, "focusGeneration": 2, "secure": false, "decision": "gap",
       "gapCode": "CAPTURE_SCOPE_UNVERIFIED",
       "owner": {
         "app": "com.electron.atrust", "pid": 200, "processInstance": 1700000000000,
@@ -65,7 +65,7 @@
       }
     },
     {
-      "kind": "focus", "t": 5544, "seen": 1700000000000, "focusGeneration": 2, "secure": false,
+      "kind": "focus", "t": 5544, "seen": 1700000000000, "focusGeneration": 3, "secure": false,
       "owner": {
         "app": "com.electron.atrust", "pid": 200, "processInstance": 1700000000000,
         "windowNumber": 21, "windowTitle": "aTrust"
@@ -73,7 +73,7 @@
     },
     {
       "kind": "hover", "t": 5600, "seen": 1700000000000, "point": [990, 112],
-      "dwellMs": 320, "focusGeneration": 2, "secure": false, "decision": "record",
+      "dwellMs": 320, "focusGeneration": 3, "secure": false, "decision": "record",
       "owner": {
         "app": "com.electron.atrust", "pid": 200, "processInstance": 1700000000000,
         "windowNumber": 21, "windowTitle": "aTrust",
