@@ -517,7 +517,11 @@ export class GlobalRecording {
   private apps = new Set<string>();
   private current?: { app: string; key: string };
   private lastGeneration = 0;
-  private generationWindow = new Map<number, string>();
+  /**
+   * The window events claimed per focus generation, and whether a click's own
+   * evidence claimed it (that click says which window it was delivered to).
+   */
+  private generationWindow = new Map<number, { id: string; byClick: boolean }>();
   private secureOpen = false;
   /** The trigger window a secure click is replayed in. */
   private secureScope?: WindowScope;
@@ -932,21 +936,22 @@ export class GlobalRecording {
       this.lastGeneration = Math.max(this.lastGeneration, event.focusGeneration);
       return;
     }
-    if (!this.claim(event, binding)) return;
     // The focus a Dock click was waiting for has arrived; the scope step below
     // (or the first-window branch) replaces the held gap.
     this.pendingDockGap = undefined;
     const pending = this.pendingGapClick;
-    if (pending) {
-      if (pending.key !== binding.key) {
-        // The focus left the window the press belongs to, so the press cannot be
-        // the press that brought it forward. It is recorded now, before this
-        // navigation, so the timeline keeps the order the user worked in.
-        this.flushPendingGap();
-      } else if (this.provesHeldActivation(pending, event)) {
+    // A focus on another window shows the press was delivered where it landed:
+    // it is recorded then and there, before the navigation that leaves.
+    if (pending && pending.key !== binding.key) this.flushPendingGap();
+    if (!this.claim(event, binding)) return;
+    if (pending && pending.key === binding.key) {
+      if (this.provesHeldActivation(pending, event)) {
         // This focus is the one the press caused: macOS swallowed the press to
-        // bring the window forward, so it is not a step.
+        // bring the window forward, so it is not a step. Settling it here rather
+        // than in the press's own next generation is what keeps a window that
+        // retitled in between (an extra generation) from turning it into a gap.
         this.dropHeldClick();
+        if (event.focusGeneration > this.lastGeneration) this.lastGeneration = event.focusGeneration;
       } else {
         // A focus on the press's own window that the press did not cause (the
         // user left and came back, possibly across a capture boundary). It
@@ -1075,6 +1080,13 @@ export class GlobalRecording {
       this.pendingDockGap = { at: event.t };
       return;
     }
+    if (event.decision === 'gap' && this.pendingGapClick && !this.steps.length) {
+      // The flow has no step to stand at yet, so this press could only be
+      // dropped as startup noise; keeping it held would let it swallow the
+      // focus generations that follow.
+      this.startupDropped += 1;
+      return;
+    }
     const owner = event.owner;
     const prior = owner?.pid !== undefined && owner.windowNumber !== undefined
       ? this.bindings.get(`${owner.pid}:${owner.processInstance ?? 0}:${owner.windowNumber}`)
@@ -1118,7 +1130,10 @@ export class GlobalRecording {
         // activation, so this press cannot have been the swallowed press that
         // brought it forward. A generation with no confirmed window (the focus
         // moved while paused and was never reported) leaves that open.
-        activation: this.generationWindow.get(event.focusGeneration) !== this.bindingId(binding),
+        // A generation that a click of this same window's process already
+        // claimed is that window's (a title update or a swallowed activation
+        // press may both be reported before the focus notification).
+        activation: !this.sameProcessActivation(event, binding),
         button: event.button ?? 'left',
         where: where || 'an unnamed control',
         point: event.point,
@@ -1138,13 +1153,22 @@ export class GlobalRecording {
       this.warn('CLICK_ACTIVATED_WINDOW',
         'The click activated its window and also landed on a named control in it; the step brings the window forward, then clicks the control');
     }
+    // A click while a press is still waiting for its first focus is a second
+    // press: the first one cannot be the activation any more, because the focus
+    // that would prove it has not arrived. It is recorded where it landed,
+    // before this one, so the timeline stays the user's.
+    if (this.pendingGapClick) this.flushPendingGap();
     // A click that did not name the flow's current window is a gap unless its
     // own evidence proves it was delivered to a window that was already
     // frontmost. That proof is what separates it from a first mouse-down on a
     // background window: the press reached the control, so it is navigation
     // first and then the click, never a lost step (see clickProvesOwnWindow).
+    // `firstFocus` is the window's first press since the flow stood in it: that
+    // press can be the swallowed activation even when the generation it carries
+    // was never confirmed.
     const recovering = this.current !== undefined && this.current.key !== binding.key;
-    if (recovering && !this.clickProvesOwnWindow(binding, event)) {
+    const firstFocus = recovering && this.windowFirstPress(binding);
+    if (recovering && !this.clickProvesOwnWindow(binding, event, firstFocus)) {
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
       return;
     }
@@ -1179,10 +1203,12 @@ export class GlobalRecording {
    * window and can never stand for this proof — and the process instance and
    * focus generation must still be current. A menu item also reports
    * `record`, but its window is the app window that opened the menu, so it is
-   * excluded here.
+   * excluded here. The first press on a window the flow left is the exception:
+   * the focus that would prove it is the one its activation swallowed, so the
+   * window the press names is its evidence instead.
    */
   private clickProvesOwnWindow(
-    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>,
+    binding: WindowBinding, event: Extract<CaptureEvent, { kind: 'click' }>, firstFocus: boolean,
   ): boolean {
     if (event.decision !== 'record') return false;
     if (event.focus?.secure) return false;
@@ -1199,8 +1225,28 @@ export class GlobalRecording {
     // A late generation has already been moved past; it must not navigate back.
     if (event.focusGeneration < this.lastGeneration) return false;
     const role = bareRole(nativeLabel(owner.role) ?? '');
+    // The first press on a window the flow left carries the generation of its
+    // activation, which no focus line confirms (macOS swallows that focus): the
+    // window it names is its evidence. Any later press had to be proven.
+    if (firstFocus && !this.generationWindow.has(event.focusGeneration) &&
+        !(this.lastWindow?.binding === binding && this.lastWindow.generation === event.focusGeneration) &&
+        role) return true;
     if (role === 'menuitem' || role === 'menubaritem' || role === 'menu' || role === 'menubar') return false;
     return true;
+  }
+
+  /**
+   * Whether the flow left `binding` without the window's own first press being
+   * recorded since: the user came back by pressing it, and that press was
+   * swallowed as the activation. Such a press is kept as the click it was —
+   * the window it named is its evidence — even when its control cannot be read
+   * from the screen, because nothing else in the flow stands for the input the
+   * user made. The flow's standing point is `current`, not the last event: an
+   * event into another app does not move it.
+   */
+  private windowFirstPress(binding: WindowBinding) {
+    return this.current?.key !== binding.key && !this.steps.some(step => 'scope' in step &&
+      step.scope.kind === 'window' && step.scope.windowKey === binding.key);
   }
 
   /**
@@ -3211,7 +3257,7 @@ export class GlobalRecording {
     // A late event from an older generation is never moved forward to a window
     // that later evidence already named.
     if (event.focusGeneration < last.generation) return undefined;
-    const claimed = this.generationWindow.get(event.focusGeneration);
+    const claimed = this.generationWindow.get(event.focusGeneration)?.id;
     if (claimed !== undefined && claimed !== this.bindingId(binding)) return undefined;
     return binding;
   }
@@ -3232,7 +3278,7 @@ export class GlobalRecording {
     const generation = event.focusGeneration;
     this.lastGeneration = Math.max(this.lastGeneration, generation);
     const id = this.bindingId(binding);
-    const used = this.generationWindow.get(generation);
+    const used = this.generationWindow.get(generation)?.id;
     if (used && used !== id) {
       if (!replace) {
         this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
@@ -3242,7 +3288,7 @@ export class GlobalRecording {
       // in the same generation was recorded first, the scroll's own window is
       // the stronger evidence; ensureScope below records the navigation.
     }
-    this.generationWindow.set(generation, id);
+    this.generationWindow.set(generation, { id, byClick: true });
     return true;
   }
 
@@ -3666,14 +3712,37 @@ export class GlobalRecording {
   }
 
   /**
-   * Whether this focus is the one the held press caused. Only the first focus
-   * after the press (the next generation) can be it: a later focus on the same
-   * window means the user left and came back — across another app, or across a
-   * capture boundary — and proves nothing about the press. A press into the
-   * window the flow already stood in can never be an activation press.
+   * Whether this generation was claimed by a click delivered to this window's
+   * own process, which is the evidence that it is the window a press on it
+   * activated. A focus decided for the same window is a title update, not the
+   * activation, even when it is reported first. A press that names no window
+   * of its own names no process either, so it keeps the older rule: a
+   * generation already claimed for its window is no activation.
+   */
+  private sameProcessActivation(
+    event: Extract<CaptureEvent, { kind: 'click' }>, binding: WindowBinding,
+  ): boolean {
+    if (!event.owner?.pid) return false;
+    const byClick = this.generationWindow.get(event.focusGeneration)?.byClick ?? false;
+    const same = event.owner?.app === binding.app && event.owner.pid === binding.pid &&
+      (event.owner.processInstance ?? 0) === (binding.processInstance ?? 0);
+    return byClick && same;
+  }
+
+  /**
+   * Whether this focus is the one the held press caused. It is the first focus
+   * after the press, which is not always the press's next generation: bringing
+   * a window forward is followed by a tree read, so the next generation is
+   * often a title update of the same, now focused window (an Electron window
+   * retitles itself when a folder is opened), and the activation reports the
+   * generation after it. Waiting only for the next generation left such a press
+   * held until a boundary or the end of the recording, where it became a gap.
+   * Only the window's own next focus can be the press's: any other focus while
+   * the press is held proves the press itself would have caused nothing, and a
+   * press into the window the flow already stands in is no activation at all.
    */
   private provesHeldActivation(pending: HeldClick, event: Extract<CaptureEvent, { kind: 'focus' }>) {
-    return pending.activation && event.focusGeneration === pending.generation + 1;
+    return pending.activation && event.focusGeneration > pending.generation;
   }
 
   /** A press the window activation swallowed is not a step. */

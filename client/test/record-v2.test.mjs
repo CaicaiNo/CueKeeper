@@ -2376,14 +2376,16 @@ test('a click on a window that is not focused yet becomes its activation, not a 
   }));
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false,
-    point: [500, 300], decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    // The first press on the window not focused yet carries the generation its
+    // activation reports, which no earlier event confirmed.
+    point: [500, 300], decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED', focusGeneration: 2,
     owner: {
       app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
       windowNumber: 12, windowTitle: '下载', role: 'AXRow', pressable: true,
     },
   }));
   await recording.add(parseCaptureEvent({
-    kind: 'focus', t: 260, seen: NOW, focusGeneration: 2, secure: false,
+    kind: 'focus', t: 260, seen: NOW, focusGeneration: 3, secure: false,
     owner: {
       app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
       windowNumber: 12, windowTitle: '下载',
@@ -2477,10 +2479,12 @@ test('a press, a hover, then the focus: one navigation, no invented click', asyn
   }));
   // Back to aTrust: the first press is swallowed by the window activation. The
   // helper proves the window but not the control under the pointer, so the press
-  // arrives with Quartz window identity only and a gap decision.
+  // arrives with Quartz window identity only and a gap decision. The press is
+  // what the activation reports, so it carries the unconfirmed generation after
+  // Finder's.
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 5435, seen: NOW, point: [990, 112], count: 1,
-    focusGeneration: 2, secure: false, decision: 'gap',
+    focusGeneration: 3, secure: false, decision: 'gap',
     gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     owner: owner('com.electron.atrust', 200, 21, 'aTrust'),
   }));
@@ -2494,13 +2498,13 @@ test('a press, a hover, then the focus: one navigation, no invented click', asyn
   }));
   // The focus that proves the press only brought aTrust forward.
   await recording.add(parseCaptureEvent({
-    kind: 'focus', t: 5900, seen: NOW, focusGeneration: 3, secure: false,
+    kind: 'focus', t: 5900, seen: NOW, focusGeneration: 4, secure: false,
     owner: owner('com.electron.atrust', 200, 21, 'aTrust'),
   }));
   // The hover the pointer settles on once aTrust is frontmost, a dwell later.
   await recording.add(parseCaptureEvent({
     kind: 'hover', t: 6300, seen: NOW, point: [990, 112], dwellMs: 400,
-    focusGeneration: 3, secure: false, decision: 'record',
+    focusGeneration: 4, secure: false, decision: 'record',
     owner: owner('com.electron.atrust', 200, 21, 'aTrust', { role: 'AXGroup', name: '设置' }),
   }));
 
@@ -3607,6 +3611,93 @@ test('a double click upgrades a held point click to the control it names', async
   assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
   assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'button', name: '刷新' });
   assert.equal(flow.steps[0].count, 2);
+});
+
+// The press at the end of global-6ab51025 (s11). After "打开" returned to the
+// VS Code window, that window retitled itself ("Welcome" → "Welcome —
+// Downloads"), which advanced the focus generation. The first press then
+// adopted that generation, and the activation's own focus line arrived as the
+// next one. Waiting for exactly that next generation left the press held until
+// the recording ended, where it became CAPTURE_SCOPE_UNVERIFIED. The press only
+// brought its window forward: it must leave no gap.
+test('the s11 press after its window retitled becomes only the activation, not a gap', async () => {
+  // The screen the flow's last step was made on. The press itself reads none.
+  const welcome = {
+    windowId: 'vscode-71',
+    tree: {
+      role: 'window', name: 'Welcome', ref: '@w71:e1',
+      bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], secure: false,
+      children: [{
+        role: 'row', name: '最近的项目', ref: '@w71:e2',
+        bounds: { x: 200, y: 180, width: 200, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const recording = new GlobalRecording(async () => structuredClone(welcome),
+    { now: () => NOW, scheduleSettle: task => { settles.push(task); } });
+  const settles = [];
+  const vscode = { app: 'com.microsoft.VSCode', pid: 400, processInstance: 1700000000000, windowNumber: 71 };
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false,
+    owner: { ...vscode, windowTitle: 'Welcome' },
+  }));
+  // The flow's first step, so the press names a window it can stand at.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 1200, seen: NOW, focusGeneration: 1, secure: false,
+    point: [250, 190], count: 1, decision: 'record',
+    owner: { ...vscode, windowTitle: 'Welcome', role: 'AXRow', pressable: true },
+  }));
+  // A click 1 s later is still a separate press, not part of the first one.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 2200, seen: NOW, focusGeneration: 1, secure: false,
+    point: [260, 190], count: 1, decision: 'record',
+    owner: { ...vscode, windowTitle: 'Welcome', role: 'AXRow', pressable: true },
+  }));
+  // A slow third event (the click's own tree read) is still being processed
+  // when the window retitles and the next press arrives: the retitle and the
+  // activation queued behind it are consumed after that event.
+  while (settles.length) await settles.shift()();
+  // The window the flow stands in retitled itself after the folder opened.
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 2900, seen: NOW, focusGeneration: 2, secure: false,
+    owner: { ...vscode, windowTitle: 'Welcome — Downloads' },
+  }));
+  // The user brings another app forward and comes back by pressing this
+  // window: that press is swallowed by the activation, and no focus ever
+  // confirms generation 3, so the next press arrives on an unconfirmed one. An
+  // older generation reported late is never moved to a window it did not name.
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 2950, seen: NOW, focusGeneration: 1, secure: false,
+    owner: { app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
+      windowNumber: 11, windowTitle: 'Downloads' },
+  }));
+  // First press in it, which the helper could not prove a control for: it is
+  // held until a focus proves it has not activated anything.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 3000, seen: NOW, focusGeneration: 3, secure: false,
+    point: [300, 200], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: { ...vscode, windowTitle: 'Welcome — Downloads', role: 'AXRow', pressable: true },
+  }));
+  assert.equal(recording.pendingGapClick?.at, 3000);
+  // The activation's focus reports the generation after the retitle's.
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 3060, seen: NOW, focusGeneration: 5, secure: false,
+    owner: { ...vscode, windowTitle: 'Welcome — Downloads' },
+  }));
+  // Settled as the activation, and its generation is the current one, so the
+  // flow does not later read that generation as a move to another window.
+  assert.equal(recording.pendingGapClick, undefined);
+  assert.equal(recording.lastGeneration, 5);
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'));
+  while (settles.length) await settles.shift()();
+  const flow = recording.finish();
+  // The press left no step of its own, and nothing blocked the flow.
+  assert.deepEqual(flow.steps.filter(step => step.kind === 'click')
+    .map(step => [step.target.kind, step.target.role, step.target.name]),
+  [['element', 'row', '最近的项目'], ['element', 'row', '最近的项目']]);
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.doesNotThrow(() => parseFlowV2(flow));
 });
 
 // Clicking the Dock icon of the app that is already frontmost changes nothing:
