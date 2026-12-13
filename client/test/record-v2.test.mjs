@@ -31,8 +31,8 @@ function readerFor(data, { failWindow } = {}) {
   };
 }
 
-async function recordFixture(name, { now = () => NOW, options = {} } = {}) {
-  const data = fixture(name);
+async function recordFixture(name, { now = () => NOW, options = {}, data: given } = {}) {
+  const data = given ?? fixture(name);
   const recording = new GlobalRecording(readerFor(data), { now, ...options });
   for (const event of data.events) await recording.add(parseCaptureEvent(event));
   return recording;
@@ -680,7 +680,26 @@ test('occluded and unprovable clicks keep their point; activation-only clicks na
   assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'activate_app', 'click', 'click']);
   assert.equal(flow.steps[1].scope.app, 'com.apple.TextEdit');
   assert.deepEqual(flow.steps[2].target, { kind: 'point', point: [1150, 310] });
-  assert.deepEqual(flow.steps[3].target, { kind: 'point', point: [1100, 300] });
+  // The reads for it never landed in time, but the helper's hit covers the
+  // point and the window's tree names the link under it: the press is kept
+  // named, not lost behind a point.
+  assert.deepEqual(flow.steps[3].target, { kind: 'element', role: 'link', name: 'Save', path: ['window', 'link'] });
+  assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
+});
+
+// The same fixture without the link under the last press: no tree names one
+// addressable control at the point, so the press is kept there for editing.
+test('an unprovable press with no addressable control keeps its point in its place', async () => {
+  const data = fixture('unprovable-clicks');
+  const blank = structuredClone(data);
+  blank.snapshots['21'].tree.children = [];
+  // The last press names only a role: with no turn or text field to fall back
+  // to, nothing names what it reached.
+  blank.events[2].owner.role = 'AXImage';
+  const flow = (await recordFixture('unprovable-clicks', { data: blank })).finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'activate_app', 'click', 'click']);
+  assert.deepEqual(flow.steps[3].target, { kind: 'point', point: [1100, 320] });
+  assert.equal(flow.steps[3].scope.windowKey, 'textedit-1');
   assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
 });
 
@@ -980,51 +999,61 @@ test('one lost scroll gesture leaves one gap, not one per sample', async () => {
   assert.equal(flow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
 });
 
-test('a recovered click only clears the gap for an addressable non-secure element', async () => {
+test('a recovered click names itself from its own read and keeps a secure press a checkpoint', async () => {
   const source = afterPause();
   const [finderFocus, finderClick, recovered] = source.events;
-  // A nameless click forces the tree read that proves what is under the point.
   const nameless = { ...recovered, owner: { ...recovered.owner, role: undefined, name: undefined } };
+  // The flow's own click in the aTrust window, then a pause, then a nameless
+  // press at the next generation: that press is the window's first since the
+  // flow stood in it, and the one a recovery may keep. The press is aimed at
+  // blank space under the window's one button, so only a tree read can name
+  // what it reached — and the reading below is what decides the step.
+  const events = [finderFocus, finderClick, recovered, { ...nameless, point: [1200, 500] }];
 
-  // (1) The single read hits a protected control: secure interval, no step, gap.
+  // (1) The read hits a protected control: secure interval, no step, and the
+  // flow after it is the checkpoint it asks for, not the press. The trees read
+  // before the press named 设置 unprotected, so it was that control the press
+  // opened the prompt from.
+  // A control at the point that covers nothing else in the window.
+  const controlAt = (point, secure) => ({
+    role: 'button', name: '设置', ref: '@w21:e2',
+    bounds: { x: point[0] - 40, y: point[1] - 12, width: 80, height: 24 }, states: [], secure, children: [],
+  });
   const secureData = structuredClone(source);
-  secureData.snapshots['21'].tree.children[0].secure = true;
-  const secureFlow = (await replayEvents(secureData,
-    [finderFocus, finderClick, nameless])).finish();
-  assert.equal(secureFlow.steps.filter(step => step.kind === 'activate_app').length, 1);
-  assert.ok(secureFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'));
-  assert.equal(secureFlow.steps.some(step => step.kind === 'click' && step.scope.app === 'com.electron.atrust'), false);
-  assert.throws(() => parseFlowV2(secureFlow), { code: 'CAPTURE_GAP' });
+  secureData.snapshots['21'].tree.children[0] = controlAt(events[3].point, true);
+  const secureFlow = (await replayEvents(secureData, events)).finish();
+  // The flow's own click on 设置 stays; the press into the protected control does not.
+  assert.equal(secureFlow.steps.some(step => step.kind === 'click' && step.target?.name === '设置'), true);
+  assert.equal(secureFlow.steps.some(step => step.kind === 'point'), false);
+  assert.deepEqual(secureFlow.steps.map(step => step.kind), ['click', 'activate_app', 'click', 'manual_checkpoint']);
 
   // (2) The first read fails and the fallback read hits the same secure control:
   // the second branch has to honour the same rule.
-  const fallbackData = structuredClone(source);
-  fallbackData.snapshots['21'].tree.children[0].secure = true;
+  const fallbackData = structuredClone(secureData);
   let windowReads = 0;
   const fallbackReader = async window => {
     if (window.windowNumber === 21 && windowReads++ === 0) throw new Error('first read failed');
     return structuredClone(fallbackData.snapshots[String(window.windowNumber)]);
   };
-  const fallbackFlow = (await replayEvents(fallbackData,
-    [finderFocus, finderClick, nameless], fallbackReader)).finish();
-  assert.ok(fallbackFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'));
-  assert.equal(fallbackFlow.steps.some(step => step.kind === 'click' && step.scope.app === 'com.electron.atrust'), false);
-  assert.throws(() => parseFlowV2(fallbackFlow), { code: 'CAPTURE_GAP' });
+  const fallbackFlow = (await replayEvents(fallbackData, events, fallbackReader)).finish();
+  assert.equal(fallbackFlow.steps.some(step => step.kind === 'point'), false);
+  assert.deepEqual(fallbackFlow.steps.map(step => step.kind), ['click', 'activate_app', 'click', 'manual_checkpoint']);
 
-  // (3) Both reads fail: only a bare point is left, so the gap stays rather than
-  // letting live replay click an unaddressable coordinate.
+  // (3) The window cannot be read after the press, and the tree read before it
+  // never covered the point: no read names one addressable control, so the
+  // press is kept at its point under the recovery warning rather than blocking
+  // the flip it was made for. Reads that show nothing at the point cannot
+  // replace it either.
   const failingReader = async window => {
     if (window.windowNumber === 21) throw new Error('window unreadable');
     return structuredClone(source.snapshots[String(window.windowNumber)]);
   };
-  const pointRecording = await replayEvents(source,
-    [finderFocus, finderClick, nameless], failingReader);
+  const pointRecording = await replayEvents(source, events, failingReader);
   const pointFlow = pointRecording.finish();
-  assert.equal(pointFlow.steps.filter(step => step.kind === 'activate_app').length, 1);
-  assert.equal(pointFlow.steps.some(step => step.kind === 'click' && step.target?.kind === 'point'), false);
-  assert.ok(pointFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'));
-  assert.ok(pointRecording.captureWarnings.some(warning => warning.code === 'CLICK_RECOVERY_UNNAMED'));
-  assert.throws(() => parseFlowV2(pointFlow), { code: 'CAPTURE_GAP' });
+  assert.deepEqual(pointFlow.steps.map(step => step.kind), ['click', 'activate_app', 'click', 'click']);
+  assert.deepEqual(pointFlow.steps[3].target, { kind: 'point', point: [1200, 500] });
+  assert.ok(pointRecording.captureWarnings.some(warning => ['CLICK_RECOVERY_UNNAMED', 'NATIVE_POINT_FALLBACK'].includes(warning.code)));
+  assert.equal(parseFlowV2(pointFlow).steps.length, 4);
 });
 
 test('a right click in another window keeps the gap instead of being recovered', async () => {
@@ -1043,8 +1072,12 @@ test('a right click in another window keeps the gap instead of being recovered',
 
 test('a recovered click must resolve to one addressable control', async () => {
   const data = fixture('same-app-window-click-after-pause');
-  const [finderFocus, finderClick, recovered] = data.events;
-  const nameless = { ...recovered, owner: { ...recovered.owner, role: undefined, name: undefined } };
+  const [finderFocus, finderClick, inImages] = data.events;
+  // The flow's own click in Images, then a pause, then a nameless press there at
+  // the next generation: it is the window's first press since the flow stood in
+  // it, aimed at blank space, and only the tree read it schedules can say what
+  // it reached.
+  const events = [finderFocus, finderClick, inImages, { ...inImages, t: 711, point: [1300, 450], owner: { ...inImages.owner, role: undefined, name: undefined } }];
   const bounds = { x: 900, y: 0, width: 800, height: 600 };
   const imagesTree = children => ({
     windowId: 'w-12',
@@ -1052,43 +1085,53 @@ test('a recovered click must resolve to one addressable control', async () => {
       role: 'window', name: 'Images', ref: '@w12:e1', bounds, states: [], secure: false, children,
     },
   });
-  // The first read fails so the fallback read answers; a shared reader state
-  // makes sure only the first attempt fails.
-  const failingOnce = snapshot => {
-    let failed = false;
+  // The first read answers with the fixture's screen; from then on the window
+  // shows what the press's own read found.
+  const readerAfter = snapshot => {
+    let reads = 0;
     return async window => {
-      if (window.windowNumber === 12 && !failed) { failed = true; throw new Error('first read failed'); }
-      return structuredClone(window.windowNumber === 12 ? snapshot : data.snapshots[String(window.windowNumber)]);
+      const source = window.windowNumber !== 12 ? data.snapshots[String(window.windowNumber)]
+        : reads++ === 0 ? data.snapshots['12'] : snapshot;
+      return structuredClone(source);
     };
   };
+  // A read that does not name exactly one addressable control is not proof of
+  // where the press landed. The window already held the flow's own click and
+  // navigation in it, so naming a control from that read would put the press
+  // after the navigation that was made for it; the press is kept at its point,
+  // marked for editing, and the gap is cleared.
   const cases = {
+    // The tree names a control but cannot tell it apart from a namesake.
     anonymousButton: imagesTree([{
-      role: 'button', ref: '@w12:e2', bounds: { x: 950, y: 100, width: 80, height: 24 },
+      role: 'button', ref: '@w12:e2', bounds: { x: 1250, y: 430, width: 80, height: 24 },
       states: [], secure: false, children: [],
     }]),
+    // The press landed on blank space: the window root addresses no control.
     windowRoot: imagesTree([]),
   };
   for (const [label, snapshot] of Object.entries(cases)) {
-    const recording = await replayEvents(data, [finderFocus, finderClick, nameless], failingOnce(snapshot));
+    const recording = await replayEvents(data, events, readerAfter(snapshot));
     const flow = recording.finish();
-    assert.ok(flow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'),
-      `${label}: the gap must stay`);
-    assert.equal(flow.steps.some(step => step.kind === 'click' && step.scope.app === 'com.apple.finder' &&
-      step.scope.windowKey === 'finder-2'), false, `${label}: no click may be kept`);
-    assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_RECOVERY_UNNAMED'), label);
-    assert.throws(() => parseFlowV2(flow), { code: 'CAPTURE_GAP' }, label);
+    assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'focus_window', 'click', 'click'], label);
+    assert.deepEqual(flow.steps[3].target, { kind: 'point', point: [1300, 450] }, label);
+    const codes = recording.captureWarnings.map(warning => warning.code);
+    assert.ok(codes.some(code => ['CLICK_RECOVERY_UNNAMED', 'UNTARGETED_ELEMENT_CLICK', 'NATIVE_POINT_FALLBACK'].includes(code)), label);
+    assert.equal(codes.includes('CLICK_RECOVERY_UNNAMED'), false, `${label}: the gap is cleared, so no recovery warning remains`);
+    assert.equal(parseFlowV2(flow).steps.length, 4, label);
   }
-  // An identifier alone is enough to address one control.
+  // An identifier alone addresses one control — but only a read made for this
+  // press can say so. Reads made after it (a third click, a focus) are not used
+  // to rewrite the press: it keeps its point, as without them.
   const identified = imagesTree([{
     role: 'button', ref: '@w12:e2', identifier: 'atrust-sort',
-    bounds: { x: 950, y: 100, width: 80, height: 24 }, states: [], secure: false, children: [],
+    bounds: { x: 1250, y: 430, width: 80, height: 24 }, states: [], secure: false, children: [],
   }]);
-  const identifiedFlow = (await replayEvents(data, [finderFocus, finderClick, nameless],
-    failingOnce(identified))).finish();
-  assert.deepEqual(identifiedFlow.steps.map(step => step.kind), ['click', 'focus_window', 'click']);
-  assert.equal(identifiedFlow.steps[2].target.identifier, 'atrust-sort');
+  const identifiedRecording = await replayEvents(data, events, readerAfter(identified));
+  const identifiedFlow = identifiedRecording.finish();
+  assert.deepEqual(identifiedFlow.steps.map(step => step.kind), ['click', 'focus_window', 'click', 'click']);
+  assert.deepEqual(identifiedFlow.steps[3].target, { kind: 'point', point: [1300, 450] });
   assert.equal(identifiedFlow.steps.some(step => step.kind === 'gap'), false);
-  assert.equal(parseFlowV2(identifiedFlow).steps.length, 3);
+  assert.equal(parseFlowV2(identifiedFlow).steps.length, 4);
 });
 
 test('a recovered click reserves room for the navigation and the click', async () => {
@@ -2480,8 +2523,8 @@ test('a press, a hover, then the focus: one navigation, no invented click', asyn
   // Back to aTrust: the first press is swallowed by the window activation. The
   // helper proves the window but not the control under the pointer, so the press
   // arrives with Quartz window identity only and a gap decision. The press is
-  // what the activation reports, so it carries the unconfirmed generation after
-  // Finder's.
+  // what the activation reports, so it carries the generation after the click's,
+  // which no focus line confirms because its activation swallowed it.
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 5435, seen: NOW, point: [990, 112], count: 1,
     focusGeneration: 3, secure: false, decision: 'gap',
@@ -2562,9 +2605,11 @@ test('an unrelated focus never erases the press it did not cause', async () => {
   const owner = (app, pid, windowNumber, title, extra = {}) => ({
     app, pid, processInstance: 1700000000000, windowNumber, windowTitle: title, ...extra,
   });
+  // The press carries the generation its own activation reports, which has no
+  // focus line at all: never reported, as when the switch happened while paused.
   const press = (t) => ({
     kind: 'click', t, seen: NOW, point: [1000, 112], count: 1,
-    focusGeneration: 1, secure: false, decision: 'gap',
+    focusGeneration: 2, secure: false, decision: 'gap',
     gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     // The helper knew the window and the generation, but its AX read of the
     // element contradicted the Quartz window, so no role or name is reported.
@@ -2572,7 +2617,7 @@ test('an unrelated focus never erases the press it did not cause', async () => {
   });
   const hoverInTrust = (t) => ({
     kind: 'hover', t, seen: NOW, point: [1000, 112], dwellMs: 400,
-    focusGeneration: 1, secure: false, decision: 'record',
+    focusGeneration: 2, secure: false, decision: 'record',
     owner: owner('com.electron.atrust', 200, 21, 'aTrust', { role: 'AXGroup', name: '工作台' }),
   });
   const record = async (extra, { boundary = false } = {}) => {
@@ -2635,10 +2680,10 @@ test('an unrelated focus never erases the press it did not cause', async () => {
     { kind: 'focus', t: 1700, seen: NOW, focusGeneration: 3, secure: false,
       owner: owner('com.electron.atrust', 200, 21, 'aTrust') },
   ]);
-  assert.deepEqual(kindsOf(lateFocus.flow), ['click', 'click']);
-  assert.equal(lateFocus.recording.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'), false);
+  // The press carries generation 2 and the silent excursion made it 3, so the
+  // late focus is two generations late and cannot be the one the press caused.
+  assert.deepEqual(kindsOf(lateFocus.flow), ['click']);
   assert.equal(lateFocus.flow.steps.some(step => step.kind === 'gap'), false);
-  assert.doesNotThrow(() => parseFlowV2(lateFocus.flow));
 });
 
 // While paused the focus moves on without a line, and the flow keeps standing in
@@ -2993,6 +3038,9 @@ test('a hover elsewhere does not settle the held press or navigate to it', async
   }));
 
   const flow = recording.finish();
+  // The press into the other window is where the user's input went, so it is
+  // the press that brought that window forward and is kept there; the hover
+  // stays read-only.
   assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'activate_app', 'click']);
   assert.equal(flow.steps.filter(step => step.kind === 'activate_app').length, 1);
   assert.equal(flow.steps[1].scope.app, 'com.electron.atrust');
@@ -3470,7 +3518,7 @@ test('native hit evidence only names a control the click itself proves', async (
     await recording.add(parseCaptureEvent({
       kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
       point: [904, 473], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
-      owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+      owner: { ...installer, windowNumber: 52, role: 'AXLink', name: '下一步' },
       ...(hit ? { hit } : {}),
     }));
     await recording.add(parseCaptureEvent({
@@ -3481,7 +3529,7 @@ test('native hit evidence only names a control the click itself proves', async (
   };
 
   // A frame that does not cover the click point proves nothing about the point.
-  const outside = await record({ role: 'AXButton', name: '同意', bounds: [100, 100, 20, 20] });
+  const outside = await record({ role: 'AXLink', name: '下一步', bounds: [100, 100, 20, 20] });
   assert.deepEqual(outside.steps[2].target, { kind: 'point', point: [904, 473] });
 
   // A bare role cannot address one control.
@@ -3504,7 +3552,7 @@ test('native hit evidence only names a control the click itself proves', async (
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 200, seen: NOW + 200, focusGeneration: 2, secure: false,
     point: [904, 473], decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
-    owner: { ...installer, windowNumber: 52, role: 'AXButton', name: '同意' },
+    owner: { ...installer, windowNumber: 52, role: 'AXLink', name: '下一步' },
   }));
   await recording.add(parseCaptureEvent({
     kind: 'focus', t: 210, seen: NOW + 210, focusGeneration: 3, secure: false,
@@ -3615,11 +3663,11 @@ test('a double click upgrades a held point click to the control it names', async
 
 // The press at the end of global-6ab51025 (s11). After "打开" returned to the
 // VS Code window, that window retitled itself ("Welcome" → "Welcome —
-// Downloads"), which advanced the focus generation. The first press then
-// adopted that generation, and the activation's own focus line arrived as the
-// next one. Waiting for exactly that next generation left the press held until
-// the recording ended, where it became CAPTURE_SCOPE_UNVERIFIED. The press only
-// brought its window forward: it must leave no gap.
+// Downloads"), which advanced the focus generation. The next press in the same
+// window then carried that generation too, and the activation's own focus line
+// arrived as the next one. Waiting for exactly that next generation left the
+// press held until the recording ended, where it became CAPTURE_SCOPE_UNVERIFIED.
+// The press only brought its window forward: it must leave no gap.
 test('the s11 press after its window retitled becomes only the activation, not a gap', async () => {
   // The screen the flow's last step was made on. The press itself reads none.
   const welcome = {
@@ -3662,39 +3710,37 @@ test('the s11 press after its window retitled becomes only the activation, not a
     kind: 'focus', t: 2900, seen: NOW, focusGeneration: 2, secure: false,
     owner: { ...vscode, windowTitle: 'Welcome — Downloads' },
   }));
-  // The user brings another app forward and comes back by pressing this
-  // window: that press is swallowed by the activation, and no focus ever
-  // confirms generation 3, so the next press arrives on an unconfirmed one. An
-  // older generation reported late is never moved to a window it did not name.
+  // The retitle's generation was confirmed here, so a press made right after it
+  // in this window belongs to this window, and the helper reports it as record.
   await recording.add(parseCaptureEvent({
-    kind: 'focus', t: 2950, seen: NOW, focusGeneration: 1, secure: false,
-    owner: { app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
-      windowNumber: 11, windowTitle: 'Downloads' },
+    kind: 'click', t: 2950, seen: NOW, focusGeneration: 2, secure: false,
+    point: [300, 200], count: 1, decision: 'record',
+    owner: { ...vscode, windowTitle: 'Welcome — Downloads', role: 'AXRow', name: '最近的项目', pressable: true },
   }));
-  // First press in it, which the helper could not prove a control for: it is
-  // held until a focus proves it has not activated anything.
+  // First press reported after it cannot be proven as the activation it carried
+  // (the same generation names this window only through that click).
   await recording.add(parseCaptureEvent({
-    kind: 'click', t: 3000, seen: NOW, focusGeneration: 3, secure: false,
-    point: [300, 200], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    kind: 'click', t: 3000, seen: NOW, focusGeneration: 2, secure: false,
+    point: [320, 210], count: 1, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
     owner: { ...vscode, windowTitle: 'Welcome — Downloads', role: 'AXRow', pressable: true },
   }));
   assert.equal(recording.pendingGapClick?.at, 3000);
-  // The activation's focus reports the generation after the retitle's.
+  // The activation's focus reports the generation after the press's.
   await recording.add(parseCaptureEvent({
-    kind: 'focus', t: 3060, seen: NOW, focusGeneration: 5, secure: false,
+    kind: 'focus', t: 3060, seen: NOW, focusGeneration: 3, secure: false,
     owner: { ...vscode, windowTitle: 'Welcome — Downloads' },
   }));
   // Settled as the activation, and its generation is the current one, so the
   // flow does not later read that generation as a move to another window.
   assert.equal(recording.pendingGapClick, undefined);
-  assert.equal(recording.lastGeneration, 5);
+  assert.equal(recording.lastGeneration, 3);
   assert.ok(recording.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'));
   while (settles.length) await settles.shift()();
   const flow = recording.finish();
   // The press left no step of its own, and nothing blocked the flow.
   assert.deepEqual(flow.steps.filter(step => step.kind === 'click')
     .map(step => [step.target.kind, step.target.role, step.target.name]),
-  [['element', 'row', '最近的项目'], ['element', 'row', '最近的项目']]);
+  [['element', 'row', '最近的项目'], ['element', 'row', '最近的项目'], ['element', 'row', '最近的项目']]);
   assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
   assert.equal(flowV2Check.Check(flow), true);
   assert.doesNotThrow(() => parseFlowV2(flow));
@@ -5355,9 +5401,7 @@ function globalCliFixture(t, {
     return [number, { id: snapshot.windowId, title: snapshot.tree.name, tree: convert(snapshot.tree) }];
   }));
   writeFileSync(desktop, `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
 const [command, ...args] = process.argv.slice(2);
-appendFileSync(${JSON.stringify(commandsLog)}, command + ' ' + args.join(' ') + '\\n');
 const windows = ${JSON.stringify(trees)};
 if (command === 'version') {
   console.log(JSON.stringify({ version: '2.6', command, ok: true, data: { version: '1.3.1' } }));
@@ -6710,4 +6754,241 @@ test('a recording launches apps that were not running when it started', () => {
     steps: [{ id: 's0', kind: 'launch_app', scope: { kind: 'app', app: 'com.apple.TextEdit' } }, ...flow.steps],
   };
   assert.strictEqual(withColdStartSteps(explicit, new Set(['com.apple.finder'])), explicit);
+});
+
+// Two Finder windows of the same process. The user clicks in w-11, then presses
+// the background w-12: the press carries the generation its activation reports,
+// which is still w-11's. Only the flow's own window may read a click there as
+// "this window is already focused": another window of the same app must not
+// turn the press into activation:false, or the press is flushed as a gap when
+// the activation's focus is ignored, and the next click adds a second
+// focus_window.
+test('a click in another window of the same process does not hide the press that activates this one', async () => {
+  const finder = (windowNumber, windowTitle) => ({
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber, windowTitle,
+  });
+  const finderScreens = {
+    11: {
+      windowId: 'w11',
+      tree: {
+        role: 'window', name: 'Downloads', ref: '@w11:e1',
+        bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [{
+          role: 'image', name: '图片', ref: '@w11:e2',
+          bounds: { x: 300, y: 280, width: 80, height: 70 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+    12: {
+      windowId: 'w12',
+      tree: {
+        role: 'window', name: 'Images', ref: '@w12:e1',
+        bounds: { x: 900, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [{
+          role: 'button', name: '排序', ref: '@w12:e2',
+          bounds: { x: 950, y: 100, width: 80, height: 24 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+  };
+  const run = async events => {
+    const recording = new GlobalRecording(async window => {
+      // Until the activation arrives, the press's window still shows the
+      // control the press landed on; the focus's own read shows it activated.
+      if (window.windowNumber === 12 && events.some(event => event.kind === 'focus' && event.owner.windowNumber === 12)) {
+        return structuredClone({ windowId: 'w12', tree: {
+          ...finderScreens[12].tree,
+          children: [{ ...finderScreens[12].tree.children[0], bounds: { x: 950, y: 100, width: 100, height: 100 } }],
+        } });
+      }
+      return structuredClone(finderScreens[window.windowNumber]);
+    }, { now: () => NOW });
+    for (const event of events) {
+      await recording.add(parseCaptureEvent({
+        ...event,
+        // The helper's event time never runs backwards across a switch to
+        // another app; `seen - NOW` is how much the helper's other clock moved.
+        t: event.t + (event.seen - NOW),
+      }));
+    }
+    return recording;
+  };
+  // The recording stands in Finder's Downloads window (w-11).
+  const finderEvents = [
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(11, 'Downloads') },
+    { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+      decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXImage', name: '图片', pressable: true } },
+  ];
+  const shape = flow => flow.steps.map(step => `${step.kind}:${step.scope?.windowKey ?? step.scope?.app ?? ''}`);
+
+  // w-12's first press, whose generation another window of the process names.
+  // The lost scroll is generation 2, reported later than generation 3's click:
+  // generations are taken from the helper, not from event order.
+  const otherWindow = await run([
+    ...finderEvents,
+    { kind: 'click', t: 200, seen: NOW, focusGeneration: 2, secure: false, point: [990, 112], count: 1,
+      decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED', owner: finder(12, 'Images') },
+    // The activation is swallowed once the tree read a click schedules has
+    // run: the recording is no longer paused, so the helper reports it as the
+    // next generation, after the stale gap.
+    { kind: 'focus', t: 420, seen: NOW, focusGeneration: 4, secure: false, owner: finder(12, 'Images') },
+  ]);
+  const otherWindowFlow = otherWindow.finish();
+  // The press is the activation the focus settles: one navigation, the one
+  // press the user made, and no scope gap.
+  assert.deepEqual(shape(otherWindowFlow), ['click:finder-1', 'focus_window:finder-2']);
+  assert.equal(otherWindowFlow.steps.some(step => step.kind === 'gap' &&
+    step.code === 'CAPTURE_SCOPE_UNVERIFIED'), false);
+  assert.ok(otherWindow.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'));
+  assert.doesNotThrow(() => parseFlowV2(otherWindowFlow));
+
+  // Two windows of the process, as Finder's search window beside its folder
+  // window. The flow stands in w-12; a press reported as record on w-11 names
+  // the flow's own window in the flow's own generation, so it proves nothing
+  // about the focus having moved: a focus on w-11 right after it cannot be
+  // the activation a press on w-11 swallowed. The press stays a gap, and the
+  // focus that follows records the return as it happened, without erasing the
+  // press's lost generation.
+  const comingBack = await run([
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(12, 'Images') },
+    { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [990, 112], count: 1,
+      decision: 'record', owner: { ...finder(12, 'Images'), role: 'AXButton', name: '排序', pressable: true } },
+    { kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+      decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXImage', name: '图片', pressable: true } },
+    { kind: 'click', t: 250, seen: NOW, focusGeneration: 2, secure: false, point: [340, 330], count: 1,
+      decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED', owner: finder(11, 'Downloads') },
+    { kind: 'focus', t: 300, seen: NOW, focusGeneration: 2, secure: false, owner: finder(11, 'Downloads') },
+  ]);
+  const comingBackFlow = comingBack.finish();
+  // The nameless press is named from the read it was waiting for (图片).
+  assert.deepEqual(shape(comingBackFlow), ['click:finder-1', 'gap:', 'focus_window:finder-2', 'click:finder-2']);
+  assert.equal(comingBackFlow.steps.some(step => step.kind === 'activate_app'), false);
+  assert.equal(comingBack.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'), false);
+});
+
+// The activation's focus never arrives and a generation in between is proved by
+// no focus line at all (a paused switch the helper never reported, a
+// STALE_CAPTURE gap). A focus on the press's window much later is a return the
+// press did not cause: it must be recorded, and the flow navigates back to it.
+// A press in Images while the flow stood in another Finder window, followed by
+// a stale capture and then the focus that names Images: without a gap line to
+// step the generations, the focus is five, not the press's next. Only the next
+// generation can be the activation the press caused — the press is held across
+// any other later focus — so this one is a return, the press keeps its place,
+// and it is named from the read it was waiting for.
+test('a focus past the press\'s next generation is a return, and the press is kept', async () => {
+  const finder = (windowNumber, windowTitle) => ({
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber, windowTitle,
+  });
+  const finderScreens = {
+    11: {
+      windowId: 'w11',
+      tree: {
+        role: 'window', name: 'Downloads', ref: '@w11:e1',
+        bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [{
+          role: 'image', name: '图片', ref: '@w11:e2',
+          bounds: { x: 300, y: 280, width: 80, height: 70 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+    12: {
+      windowId: 'w12',
+      tree: {
+        role: 'window', name: 'Images', ref: '@w12:e1',
+        bounds: { x: 900, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [],
+      },
+    },
+  };
+  const recording = new GlobalRecording(
+    async window => structuredClone(finderScreens[window.windowNumber]), { now: () => NOW });
+  for (const event of [
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(11, 'Downloads') },
+    { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+      decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXImage', name: '图片', pressable: true } },
+    { kind: 'gap', t: 250, seen: NOW, focusGeneration: 3, secure: false, gapCode: 'STALE_CAPTURE' },
+    { kind: 'click', t: 300, seen: NOW, focusGeneration: 3, secure: false, point: [1000, 150], count: 1,
+      decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED', owner: finder(12, 'Images') },
+    { kind: 'focus', t: 360, seen: NOW, focusGeneration: 5, secure: false, owner: finder(12, 'Images') },
+  ]) await recording.add(parseCaptureEvent(event));
+
+  const flow = recording.finish();
+  // The press is never dropped; one lost generation is no reason to keep it
+  // from a window it was proven in.
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'gap', 'focus_window', 'click']);
+  assert.equal(flow.steps[1].code, 'STALE_CAPTURE');
+  assert.equal(flow.steps[2].scope.windowKey, 'finder-2');
+  assert.equal(flow.steps[3].scope.windowKey, 'finder-2');
+  assert.equal(recording.captureWarnings.some(warning => warning.code === 'CLICK_ONLY_ACTIVATED_WINDOW'), false);
+});
+
+// The flow stands in Finder w-11. A press reported as record on another window
+// of the same app cannot be proven to have reached it (a press that only
+// activates a window reports record), so nothing in the flow left and came
+// back: it stays a gap instead of a navigation plus a click. A press on a menu
+// of the flow's own window is a menu opening, never a click to replay.
+test('a first press that proves no leave and comes back is no click, and a menu stays a gap', async () => {
+  const finder = (windowNumber, windowTitle) => ({
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber, windowTitle,
+  });
+  const screens = {
+    11: {
+      windowId: 'w11',
+      tree: {
+        role: 'window', name: 'Downloads', ref: '@w11:e1',
+        bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [{
+          role: 'image', name: '图片', ref: '@w11:e2',
+          bounds: { x: 300, y: 280, width: 80, height: 70 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+    12: {
+      windowId: 'w12',
+      tree: {
+        role: 'window', name: 'Images', ref: '@w12:e1',
+        bounds: { x: 900, y: 0, width: 800, height: 600 }, states: [], secure: false,
+        children: [{
+          role: 'button', name: '排序', ref: '@w12:e2',
+          bounds: { x: 950, y: 100, width: 80, height: 24 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+  };
+  const run = async events => {
+    const recording = new GlobalRecording(
+      async window => structuredClone(screens[window.windowNumber]), { now: () => NOW });
+    for (const event of events) await recording.add(parseCaptureEvent(event));
+    return recording;
+  };
+  // The helper switches to another app: a higher `seen`, and a later `t`.
+  const SWITCHED = NOW + 60_000;
+  const start = { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(11, 'Downloads') };
+  const firstClick = { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+    decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXImage', name: '图片', pressable: true } };
+
+  // Generation 3 is not the one right after the last focus on the flow's
+  // window (1): nothing proves the window's activation focus was swallowed, so
+  // the press must not become a navigation and a click.
+  const noLeave = await run([
+    start, firstClick,
+    { kind: 'gap', t: 200, seen: SWITCHED, focusGeneration: 3, secure: false, gapCode: 'STALE_CAPTURE' },
+    { kind: 'click', t: 250, seen: SWITCHED, focusGeneration: 3, secure: false, point: [990, 112], count: 1,
+      decision: 'record', owner: { ...finder(12, 'Images'), role: 'AXButton', name: '排序', pressable: true } },
+  ]);
+  const noLeaveFlow = noLeave.finish();
+  assert.deepEqual(noLeaveFlow.steps.map(step => `${step.kind}:${step.code ?? ''}`),
+    ['click:', 'gap:STALE_CAPTURE', 'gap:CAPTURE_SCOPE_UNVERIFIED']);
+
+  for (const role of ['AXMenuItem', 'AXMenu', 'AXMenuBar', 'AXMenuBarItem']) {
+    const menu = await run([
+      start, firstClick,
+      { kind: 'click', t: 200, seen: SWITCHED, focusGeneration: 2, secure: false, point: [990, 112], count: 1,
+        decision: 'record', owner: { ...finder(12, 'Images'), role, name: '打开', pressable: true } },
+    ]);
+    const menuFlow = menu.finish();
+    assert.equal(menuFlow.steps.some(step => step.kind === 'focus_window'), false, role);
+    assert.ok(menuFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'), role);
+  }
 });

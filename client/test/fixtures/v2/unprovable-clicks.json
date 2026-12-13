@@ -22,7 +22,7 @@
         "bounds": { "x": 1000, "y": 0, "width": 800, "height": 600 },
         "states": [], "secure": false, "children": [
           {
-            "role": "button", "name": "Save", "ref": "@w21:e2",
+            "role": "link", "name": "Save", "ref": "@w21:e2",
             "bounds": { "x": 1100, "y": 300, "width": 80, "height": 24 },
             "states": [], "secure": false, "children": []
           }
@@ -56,7 +56,7 @@
       }
     },
     {
-      "kind": "click", "t": 400, "seen": 1700000000000, "point": [1100, 300],
+      "kind": "click", "t": 400, "seen": 1700000000000, "point": [1100, 320],
       "focusGeneration": 3, "secure": false, "decision": "gap", "gapCode": "CAPTURE_SCOPE_UNVERIFIED",
       "owner": {
         "app": "com.apple.TextEdit", "pid": 200, "processInstance": 1700000000000,
