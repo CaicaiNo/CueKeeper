@@ -16,15 +16,27 @@ import Foundation
 ///   boundary, stamped with the active time of the transition that saw the
 ///   input:
 ///   - Pausing with a press or drag still open cuts the gesture short: its
-///     release arrives while paused or is lost with the paused input. The
-///     pause emits a `pause_gesture` gap. A pause over a settled pointer emits
-///     no gap by itself.
+///     release, whether it arrives while paused or after the resume, is lost
+///     with the paused input. The pause emits one `pause_gesture` gap and
+///     records that it did (`gestureGapEmitted`); the resume never emits a
+///     second `pause_gesture` for the same cut. A pause over a settled pointer
+///     emits no gap by itself.
 ///   - Input that arrives while paused (a click, scroll, a hover sample, a new
 ///     press) is ignored; the resume emits a `pause_input` gap (unless the pause
 ///     already opened a `pause_gesture` gap for the interval). A release that
 ///     joins the press from before the pause is that one click pressed across
 ///     the pause, not paused input: the engine sees its press `t` and its
-///     `seen`, apart, and the pause already named the gesture it cut.
+///     `seen`, apart, and the pause already named the gesture it cut. A late
+///     release after the resume is the same joined release: the helper resets
+///     the pointer at the pause, so it reaches the engine as an unmatched
+///     release that is dropped, and the resume adds no gap because the pause
+///     already named that gesture.
+///   - System-dialog state is read once at the resume (`system_dialog` when the
+///     visibility changed). A dialog that opened and closed entirely during the
+///     pause has the same visibility before and after it, so no `system_dialog`
+///     event is emitted and no manual checkpoint is added; the `pause_input`
+///     gap still records that input arrived while paused. This is the documented
+///     degradation: only a net dialog change at the resume is reported.
 ///
 /// The gap is stamped when it is emitted, on the active clock: a
 /// `pause_gesture` gap at the pause (the active time of the pause, where the
@@ -37,6 +49,9 @@ struct RecordingPause: Equatable {
     var totalPaused: TimeInterval = 0
     /// A press or drag was still open when the pause began.
     private(set) var openGestureCutAtPause = false
+    /// The current pause already emitted the `pause_gesture` gap for the
+    /// gesture it cut; the resume must not emit it again.
+    private(set) var gestureGapEmitted = false
     /// Ordinary pointer/drag/scroll/hover input arrived while paused.
     private(set) var pausedInput = false
 
@@ -75,7 +90,10 @@ struct RecordingPause: Equatable {
     /// skipped, drops the stale `targetIsFrontmost`, and refreshes the focus
     /// (which proves it again when it can) — the pause skipped both, so the
     /// resume cannot let the first event after it be judged on state the pause
-    /// left behind.
+    /// left behind. The system-dialog read is a `system_dialog` event only when
+    /// the dialog's visibility at the resume differs from what the stream last
+    /// saw: a dialog that opened and closed inside the pause is not reported
+    /// (the `pause_input` gap still names that input).
     enum Step: Equatable {
         case boundary
         case gap(String)
@@ -111,6 +129,7 @@ struct RecordingPause: Equatable {
         guard pausedAt == nil else { return Transition(boundary: false, gap: nil) }
         pausedAt = now
         openGestureCutAtPause = hasOpenGesture
+        gestureGapEmitted = hasOpenGesture
         pausedInput = false
         return Transition(boundary: true, gap: hasOpenGesture ? "pause_gesture" : nil)
     }
@@ -122,11 +141,14 @@ struct RecordingPause: Equatable {
         totalPaused += max(0, now - pausedAt)
         self.pausedAt = nil
         let gesture = openGestureCutAtPause
+        let gestureGap = gestureGapEmitted
         let input = pausedInput
         openGestureCutAtPause = false
+        gestureGapEmitted = false
         pausedInput = false
-        if gesture { return Transition(boundary: true, gap: "pause_gesture") }
-        if input { return Transition(boundary: true, gap: "pause_input") }
+        // The pause already named the gesture it cut; a resume never repeats
+        // that gap. Only paused input that has no gesture gap yet is named here.
+        if input && !(gesture && gestureGap) { return Transition(boundary: true, gap: "pause_input") }
         return Transition(boundary: true, gap: nil)
     }
 

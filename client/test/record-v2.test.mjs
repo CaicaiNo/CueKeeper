@@ -7044,6 +7044,72 @@ test('a pause boundary and its gaps land in stream order with their own reasons'
   assert.equal(unknown.detail, undefined);
 });
 
+test('a pause with an open gesture names it once; the resume marks only paused input and the dialog is read at resume', async () => {
+  const data = fixture('two-apps-three-windows');
+  const [click] = data.events;
+  const gap = (t, detail) => ({
+    kind: 'gap', gapCode: 'CAPTURE_GAP', detail, t, seen: NOW, focusGeneration: 1, secure: false,
+  });
+  const recording = new GlobalRecording(readerFor(data), { now: () => NOW });
+  // click@100 → pause boundary + pause_gesture → resume boundary (refresh
+  // dialog/focus happens before the next event; a net-unchanged dialog adds
+  // no system_dialog) → click@600. No duplicate pause_gesture at the resume.
+  await recording.add(parseCaptureEvent(click));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent(gap(100, 'pause_gesture')));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent({ ...click, t: 600, seen: NOW }));
+  const flow = recording.finish();
+  const kinds = flow.steps.map(step => `${step.kind}:${step.code ?? ''}`);
+  assert.deepEqual(kinds, ['click:', 'gap:CAPTURE_GAP', 'click:']);
+  const codes = recording.captureWarnings.map(warning => warning.code);
+  assert.equal(codes.filter(code => code === 'PAUSE_GESTURE_CUT').length, 1, codes.join(','));
+
+  // Paused input only (no gesture cut at the pause): the resume names it once.
+  const paused = new GlobalRecording(readerFor(data), { now: () => NOW });
+  await paused.add(parseCaptureEvent(click));
+  paused.noteBoundary();
+  paused.noteBoundary();
+  await paused.add(parseCaptureEvent(gap(350, 'pause_input')));
+  await paused.add(parseCaptureEvent({ ...click, t: 600, seen: NOW }));
+  const pausedFlow = paused.finish();
+  assert.deepEqual(pausedFlow.steps.map(step => `${step.kind}:${step.code ?? ''}`),
+    ['click:', 'gap:CAPTURE_GAP', 'click:']);
+  assert.ok(paused.captureWarnings.some(warning => warning.code === 'PAUSE_INPUT_IGNORED'));
+  assert.ok(!paused.captureWarnings.some(warning => warning.code === 'PAUSE_GESTURE_CUT'));
+});
+
+test('a system dialog that opens and closes inside a pause adds no checkpoint; its paused input is still gapped', async () => {
+  const data = fixture('finder-downloads-pkg-click');
+  const owner = data.events[0].owner;
+  const recording = new GlobalRecording(readerFor(data), { now: () => NOW });
+  const dialog = (visible, t) => ({
+    kind: 'system_dialog', visible, t, seen: NOW, focusGeneration: 1, secure: false,
+  });
+  // click → pause → click on the dialog while paused (pause_input) → resume →
+  // the dialog opened and closed during the pause, so the stream never saw a
+  // net visibility change and no manual checkpoint is added.
+  for (const event of data.events) await recording.add(parseCaptureEvent(event));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent({ kind: 'gap', gapCode: 'CAPTURE_GAP', detail: 'pause_input', t: 350, seen: NOW, focusGeneration: 1, secure: false }));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent({ ...data.events[0], t: 600, seen: NOW, owner }));
+  const flow = recording.finish();
+  assert.equal(flow.steps.some(step => step.kind === 'manual_checkpoint'), false);
+  assert.equal(flow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_GAP'), true);
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'PAUSE_INPUT_IGNORED'));
+  // A dialog that opened during the pause and is still visible at resume is
+  // reported once and becomes a checkpoint.
+  const still = new GlobalRecording(readerFor(data), { now: () => NOW });
+  for (const event of data.events) await still.add(parseCaptureEvent(event));
+  still.noteBoundary();
+  await still.add(parseCaptureEvent(dialog(true, 350)));
+  still.noteBoundary();
+  await still.add(parseCaptureEvent({ ...data.events[0], t: 600, seen: NOW, owner }));
+  const stillFlow = still.finish();
+  assert.equal(stillFlow.steps.filter(step => step.kind === 'manual_checkpoint').length, 1);
+});
+
 test('a pause inside the tick does not settle a held press before the resume boundary', async () => {
   // A held press (decision: gap with a window) is settled by the first event
   // that follows: boundary, focus, or a click. The pause boundary comes first

@@ -26,7 +26,7 @@ test('the capture helper stores no keyboard content; Escape and the pause chord 
   // never registered, so another app keeps ⌃⌥P while a replay runs.
   assert.match(recorder, /SessionHotKeys\(onStop: cancel, onTogglePause: nil\)/,
     'replay cancels on Escape and passes no pause handler');
-  assert.match(recorder, /let pauseWanted = onTogglePause != nil[\s\S]*?let pauseOK = pauseWanted \? register\(SessionHotkey\.pause/,
+  assert.match(recorder, /let pauseWanted = SessionHotKeys\.pauseWanted\(hasTogglePause: onTogglePause != nil\)[\s\S]*?let pauseOK = pauseWanted \? register\(SessionHotkey\.pause/,
     'replay must not register the pause chord');
   assert.doesNotMatch(recorder, /onTogglePause: \{\s*\}/,
     'replay must not pass a no-op pause handler that still registers the chord');
@@ -91,10 +91,15 @@ test('a pause boundary is emitted at the transition and a resume refreshes dialo
   // transition now runs the steps RecordingPause lists, in order, at once.
   assert.doesNotMatch(recorder, /pauseBoundaryPending|flushPauseBoundary/,
     'the pause boundary must not wait behind a flag for the next event');
-  assert.match(recorder, /let transition = pauseState\.resume\(at: now\)\s*\n\s*applyPauseSteps\(transition, resuming: true\)/,
-    'the resume applies its own steps at the transition');
-  assert.match(recorder, /let transition = pauseState\.pause\(at: now, hasOpenGesture: open\)\s*\n\s*applyPauseSteps\(transition, resuming: false\)/,
-    'the pause applies its own steps at the transition');
+  // The transition itself is PauseToggle.run (the seam the offline integration
+  // test also drives); togglePause must apply its steps at once rather than
+  // keeping a pending flag.
+  assert.match(recorder, /let outcome = PauseToggle\.run\(state: pauseState, pointer: pointer, at: at,/,
+    'the pause toggle computes its transition through the PauseToggle seam');
+  assert.match(recorder, /applyPauseSteps\(outcome\.steps\)/,
+    'the pause toggle applies its own steps at the transition');
+  assert.match(recorder, /func togglePauseForTest\(at now: TimeInterval, dialogVisible: Bool\)/,
+    'the offline integration seam drives the same togglePause');
   assert.match(recorder, /case \.refreshSystemDialog:\s*\n\s*refreshSystemDialog\(whilePaused: true\)/,
     'the resume reads the system dialog while paused, without the paused guard that skips it');
   assert.match(recorder, /case \.refreshFocus:\s*\n\s*refreshFocus\(\)/,
@@ -106,12 +111,14 @@ test('a pause boundary is emitted at the transition and a resume refreshes dialo
   assert.match(recorder, /guard pauseState\.pausedAt == nil, pendingPointEvidence == nil else \{ return false \}/,
     'the ordinary dialog read is still skipped while paused');
   // Paused input is noted, not silently dropped: pointer, scroll and hover.
-  assert.match(recorder, /notePausedInput\(isJoinedRelease: eventKind == \.up && pauseState\.openGestureCutAtPause\)/,
-    'pointer input while paused is noted, with a joined release told apart');
+  assert.match(recorder, /notePausedInput\(isJoinedRelease: PausePointer\.pausedNote\(eventKind: eventKind, state: pauseState\)\)/,
+    'pointer input while paused is noted, with a joined release told apart through the PausePointer seam');
+  assert.match(recorder, /static func pausedNote\(eventKind: PointerObservation\.Event, state: RecordingPause\) -> Bool \{\s*\n\s*eventKind == \.up && state\.openGestureCutAtPause/,
+    'a release joins only a gesture the pause cut');
   assert.match(recorder, /private func receiveScroll\(_ event: CGEvent\) \{\s*\n\s*guard started != nil, !stopped else \{ return \}\s*\n\s*guard pauseState\.pausedAt == nil else \{\s*\n\s*notePausedInput\(\)\s*\n\s*return/,
     'scroll input while paused is noted');
   assert.match(recorder, /private func receiveHover\(_ event: CGEvent\) \{\s*\n\s*guard started != nil, !stopped else \{ return \}\s*\n\s*guard pauseState\.pausedAt == nil else \{\s*\n\s*notePausedInput\(\)\s*\n\s*hover\.reset\(\)/,
     'hover input while paused is noted');
-  assert.match(recorder, /let open = pointer\.hasOpenGesture/,
+  assert.match(recorder, /let open = nextPointer\.hasOpenGesture/,
     'a pause checks whether a press or drag is still open before cutting it');
 });

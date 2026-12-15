@@ -76,6 +76,9 @@ final class Capture {
     private var pendingPointEvidence: GlobalPointerEvidence?
     private var tapGuard = TapGuard()
     private let writer = LineWriter()
+    /// The stream's reader: the pipe in a real session, or the injected sink
+    /// in an offline test. `emit` hands every row here.
+    private let output: (@Sendable ([String: Any]) -> Void)?
     private var systemDialogVisible = false
     private var stopHotKeyAvailable = true
     private var pauseHotKeyAvailable = true
@@ -86,7 +89,7 @@ final class Capture {
 
     init(app: String, window: Int, pid: Int32?, bundlePath: String?, global: Bool = false,
          exclude: Set<String> = [], showIndicator: Bool, sound: Bool, traceClicks: Bool,
-         physicalOnly: Bool = false) {
+         physicalOnly: Bool = false, output: (@Sendable ([String: Any]) -> Void)? = nil) {
         self.app = app
         self.window = window
         self.pid = pid
@@ -97,6 +100,7 @@ final class Capture {
         self.sound = sound
         self.traceClicks = traceClicks
         self.physicalOnly = physicalOnly
+        self.output = output
     }
 
     /**
@@ -930,7 +934,9 @@ final class Capture {
 
     /// Queues one line for the engine. The callback never waits on the reader:
     /// a blocked `write` inside a tap callback is a tap the system disables.
+    /// An injected offline sink receives the row instead of the pipe.
     func emit(_ object: [String: Any]) {
+        if let output { output(object); return }
         do {
             var line = try JSONSerialization.data(withJSONObject: object)
             line.append(0x0A)
@@ -1111,6 +1117,53 @@ final class Capture {
         updateIndicator()
     }
 
+    /// Offline test seam: makes the helper look like a running global session
+    /// without opening a tap, a run loop or a panel. It sets the same fields
+    /// `begin` sets at the ready moment; nothing else in production calls it
+    /// (only the pause integration test does).
+    func startForTest(now: TimeInterval) {
+        started = now
+        startedUptimeNs = DispatchTime.now().uptimeNanoseconds
+        targetWasFrontmost = false
+        targetIsFrontmost = false
+        systemDialogVisible = false
+        stopHotKeyAvailable = true
+        pauseHotKeyAvailable = true
+        readyNotBefore = 0
+    }
+
+    /// The helper fields the pause integration test reads and the pause state
+    /// it drives while paused.
+    var testPointer: RecordingPointer {
+        get { pointer }
+        set { pointer = newValue }
+    }
+    var testPauseState: RecordingPause { pauseState }
+
+    /// Offline test seam: one pointer observation through the helper's own
+    /// paused branch, without a real CGEvent or a screen. The paused branch is
+    /// the same expression `receivePointer` uses (through PausePointer); while
+    /// recording it drives the helper's own `pointer` so a press before a pause
+    /// opens the gesture the pause then cuts.
+    func pausedPointerForTest(eventKind: PointerObservation.Event, sample: PointerSample) {
+        if pauseState.pausedAt != nil {
+            notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: eventKind, state: pauseState))
+            return
+        }
+        switch eventKind {
+        case .down: _ = pointer.press(sample, button: 0, modifiers: [])
+        case .drag: _ = pointer.drag(sample, modifiers: [])
+        case .up: _ = pointer.release(sample, modifiers: [])
+        }
+    }
+
+    /// Offline test seam: scroll or hover input while paused goes through the
+    /// same notePausedInput the helper's receiveScroll/receiveHover call.
+    func notePausedScrollOrHoverForTest() {
+        guard pauseState.pausedAt != nil else { return }
+        notePausedInput()
+    }
+
     private func updateIndicator() {
         guard let started else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1200,30 +1253,37 @@ final class Capture {
         updateIndicator()
     }
 
-    private func togglePause() {
-        let now = ProcessInfo.processInfo.systemUptime
+    /// Offline test seam: the pause chord's handler, without the indicator
+    /// repaint or the Carbon registration; it calls the same `togglePause`.
+    func togglePauseForTest(at now: TimeInterval, dialogVisible: Bool) {
+        guard started != nil, !stopped else { return }
+        togglePause(now: now, dialogVisible: dialogVisible)
+    }
+
+    private func togglePause(now: TimeInterval? = nil, dialogVisible: Bool? = nil) {
+        let at = now ?? ProcessInfo.processInfo.systemUptime
+        // A resume closes the pause: its boundary and, if input arrived while
+        // paused, the pause_input gap first, then the dialog and the focus are
+        // read again — the pause skipped both, so the resume does them here,
+        // before any event after it is judged. A pause cuts any open press or
+        // drag short: the pointer state is reset by the transition, and the
+        // gap says a gesture was cut. The transition itself comes from
+        // PauseToggle, the same seam the offline integration test drives.
+        let visible = dialogVisible ?? (global && started != nil && !stopped ? SystemDialog.isVisible() : nil)
+        let outcome = PauseToggle.run(state: pauseState, pointer: pointer, at: at,
+                                      visible: visible, reading: systemDialogVisible)
+        pauseState = outcome.state
+        pointer = outcome.pointer
         if pauseState.pausedAt != nil {
-            // A resume closes the pause: its boundary and, if input arrived
-            // while paused, the pause_input gap first, then the dialog and the
-            // focus are read again. The pause skipped both, so the resume does
-            // them here, before any event after it is judged.
-            let transition = pauseState.resume(at: now)
-            applyPauseSteps(transition, resuming: true)
-        } else {
-            // A pause cuts any open press or drag short; the pointer state is
-            // reset by the transition, and the gap says a gesture was cut.
-            let open = pointer.hasOpenGesture
-            pointer = RecordingPointer()
             pendingPointEvidence = nil
             hover.reset()
-            let transition = pauseState.pause(at: now, hasOpenGesture: open)
-            applyPauseSteps(transition, resuming: false)
         }
+        applyPauseSteps(outcome.steps)
     }
 
     /// Runs the steps `RecordingPause` lists for one transition, in that order.
-    private func applyPauseSteps(_ transition: RecordingPause.Transition, resuming: Bool) {
-        for step in RecordingPause.steps(transition, resuming: resuming) {
+    private func applyPauseSteps(_ steps: [RecordingPause.Step]) {
+        for step in steps {
             switch step {
             case .boundary:
                 emit(["kind": "boundary"])
@@ -1413,7 +1473,7 @@ final class Capture {
                 // A release that joins the press from before the pause is the
                 // one click pressed across the pause, not recorded and not
                 // paused input; anything else here was ignored by the pause.
-                notePausedInput(isJoinedRelease: eventKind == .up && pauseState.openGestureCutAtPause)
+                notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: eventKind, state: pauseState))
             }
             return
         }
@@ -1721,6 +1781,63 @@ final class Capture {
     }
 }
 
+/// The pause toggle as one pure step: the transition the helper emits, the
+/// state it carries away, and the answer to `RecordingPause`'s resume steps.
+/// `togglePause` and the offline integration test both use this, so the test
+/// exercises the helper's own pause path rather than a copy of it.
+struct PauseToggleOutcome {
+    let state: RecordingPause
+    let pointer: RecordingPointer
+    let steps: [RecordingPause.Step]
+}
+
+enum PauseToggle {
+    /// `visible` is the system dialog's visibility at this moment (nil when the
+    /// dialogs can be read, or the last known state when it cannot), and
+    /// `reading` is the last visibility the stream reported. The caller
+    /// already decided the transition is taken while recording.
+    static func run(state: RecordingPause, pointer: RecordingPointer,
+                    at now: TimeInterval, visible: Bool?, reading: Bool,
+                    refreshDialog: Bool = true) -> PauseToggleOutcome {
+        var next = state
+        var nextPointer = pointer
+        let transition: RecordingPause.Transition
+        let resuming = state.pausedAt != nil
+        if resuming {
+            transition = next.resume(at: now)
+        } else {
+            let open = nextPointer.hasOpenGesture
+            nextPointer = RecordingPointer()
+            transition = next.pause(at: now, hasOpenGesture: open)
+        }
+        var steps: [RecordingPause.Step] = []
+        for step in RecordingPause.steps(transition, resuming: resuming) {
+            switch step {
+            case .refreshSystemDialog:
+                // A dialog that opened and closed inside the pause is net
+                // unchanged: no system_dialog event is added (see RecordingPause).
+                // `refreshDialog` false is the seam's test hook for the helper's
+                // global-only dialog read; the helper always asks.
+                if refreshDialog, let visible, visible != reading { steps.append(step) }
+            default:
+                steps.append(step)
+            }
+        }
+        return PauseToggleOutcome(state: next, pointer: nextPointer, steps: steps)
+    }
+}
+
+/// What a pause would do to the pointer and the stream right now, and how a
+/// pointer input while paused is named.
+enum PausePointer {
+    /// A release that joins the press from before the pause is the one click
+    /// pressed across the pause, not recorded and not paused input; anything
+    /// else while paused was ignored by the pause.
+    static func pausedNote(eventKind: PointerObservation.Event, state: RecordingPause) -> Bool {
+        eventKind == .up && state.openGestureCutAtPause
+    }
+}
+
 private let scrollDeltaLimit: Int64 = 1000
 
 private extension Int64 {
@@ -1856,6 +1973,14 @@ final class SessionHotKeys {
         self.onTogglePause = onTogglePause
     }
 
+    /// Whether a session with this pause handler registers the pause chord:
+    /// only a session that gave one wants it. Replay passes nil, so it
+    /// neither holds ⌃⌥P nor handles it. A pure decision so the offline test
+    /// can check it without Carbon.
+    static func pauseWanted(hasTogglePause: Bool) -> Bool {
+        hasTogglePause
+    }
+
     /// Registers Escape and, when a pause handler was given, the pause chord.
     /// Each answer is returned so the caller can warn about the one that could
     /// not be registered without losing the other.
@@ -1872,7 +1997,7 @@ final class SessionHotKeys {
         guard installed == noErr else { return (false, false) }
         // A chord is registered only for a handler that will act on it. An
         // unregistered chord stays available to other applications.
-        let pauseWanted = onTogglePause != nil
+        let pauseWanted = SessionHotKeys.pauseWanted(hasTogglePause: onTogglePause != nil)
         let stopOK = register(SessionHotkey.stop, ref: &stopRef)
         let pauseOK = pauseWanted ? register(SessionHotkey.pause, ref: &pauseRef) : false
         if !stopOK && !pauseOK {
@@ -1949,6 +2074,10 @@ enum SessionHotkey {
 }
 
 
+// The offline pause integration test compiles recorder.swift with
+// -D CUEKEEPER_PAUSE_TESTS so only the test's own @main runs; nothing in the
+// helper's command main (tap, run loop, panel) is reachable from the test.
+#if !CUEKEEPER_PAUSE_TESTS
 @main
 struct RecorderCommand {
     @MainActor
@@ -2154,3 +2283,4 @@ struct RecorderCommand {
         exit(capture.failed ? 1 : 0)
     }
 }
+#endif

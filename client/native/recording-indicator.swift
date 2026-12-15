@@ -160,7 +160,9 @@ enum IndicatorControlsLayout {
     /// frames of the views it draws, in the strip window's AppKit (bottom-up)
     /// coordinates. The panel and the offline tests share this one calculation.
     struct Placement: Equatable {
-        /// The strip's frame in the plate window's content coordinates.
+        /// The strip's frame in the plate window's coordinates (the same
+        /// top-down space as `plate`, which IndicatorPanel passes as the
+        /// plate's frame inside the parent window's content view).
         let window: CGRect
         let pause: CGRect?
         let pauseHint: CGRect?
@@ -173,7 +175,8 @@ enum IndicatorControlsLayout {
     /// The strip's window has the plate window as its parent (in plate
     /// coordinates the plate is `plate(minX:minY:)` inside the parent's
     /// content view), and the strip is the union of everything it draws:
-    /// `leading` is the leftmost button, `top` the top of the button row. The
+    /// `stripLeft` is the leftmost button (the pause button in recording, the
+    /// stop button in replay), `stripTop` the top of the button row. The
     /// views live in the strip window, whose origin is its bottom-left corner
     /// with y running up, so a frame's top-down offset from the strip's top
     /// becomes `rowHeight - offset - height`.
