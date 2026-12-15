@@ -100,7 +100,7 @@ cuekeeper doctor
 
 ## 权限、签名与首次引导
 
-录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 返回每个事件、不做修改，只需要辅助功能，不需要输入监控。产品不采集键盘内容，只把 Esc 作为停止录制/回放的快捷键。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
+录制只需要 **辅助功能**（读取 AX 树、点击、聚焦和粘贴）；鼠标/滚轮事件 tap 返回每个事件、不做修改，只需要辅助功能，不需要输入监控。产品不采集键盘内容，只用两个 Carbon 全局热键：Esc 停止录制/回放，⌃⌥P 暂停/继续。权限归属是发起请求的二进制，也就是包内的 `lib/dist/cuekeeper-capture`：
 
 - 授权入口：辅助功能 `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
 - 截图断言（窗口区域比对）额外需要 **屏幕录制**：`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`。它只影响 `assert` 的截图比对，不影响录制与普通回放；驱动用 `CGPreflightScreenCaptureAccess()` 只读预检，捕获时未授权返回 `PERM_DENIED`，不会自行弹框。引导页在环境就绪后会单独列出这一行，可「请求授权」或打开系统设置。

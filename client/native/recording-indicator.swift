@@ -70,6 +70,93 @@ enum IndicatorLayout {
     }
 }
 
+/// Placement of the clickable controls in the plate's right-hand corner.
+///
+/// The pause and stop buttons sit side by side on one row with a fixed gap.
+/// Every button has a shortcut hint directly underneath it, so the two icons
+/// share one centre line: they are the row, not two separate toggles. The row
+/// and the hint row are centred vertically on the plate together, which is
+/// what keeps the earlier layout from drifting: both icons were once drawn in
+/// boxes that started at the same y while the stop icon was placed lower and
+/// the pause icon had no hint of its own.
+///
+/// Kept as plain functions like `IndicatorLayout` so the offline tests compile
+/// this file directly and assert the same frames the panel uses.
+enum IndicatorControlsLayout {
+    struct Frames: Equatable {
+        let pause: CGRect?
+        let pauseHint: CGRect?
+        let stop: CGRect
+        let stopHint: CGRect
+    }
+
+    /// Edge length of one icon button.
+    static let buttonSize: CGFloat = 24
+    /// Distance between the two icon buttons.
+    static let gap: CGFloat = 6
+    /// Distance between the button row and the hint row beneath it.
+    static let hintGap: CGFloat = 2
+    /// Height of one hint label.
+    static let hintHeight: CGFloat = 9
+    /// The control strip's distance from the plate's trailing edge.
+    static let trailingPadding: CGFloat = 8
+    /// Total height of a button plus its hint and the gap between them.
+    static let rowHeight: CGFloat = buttonSize + hintGap + hintHeight
+    static let hintFont = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
+
+    /// Width of the strip itself: two buttons plus the gap for a recording,
+    /// one button for replay.
+    static func width(recording: Bool) -> CGFloat {
+        recording ? 2 * buttonSize + gap : buttonSize
+    }
+
+    /// The chord each control answers to, as drawn under its button. The pause
+    /// hint names the same chord the helper registers: `SessionHotkeyShortcut.text`
+    /// (in `recording-label.swift`) renders `SessionHotkey.pause` from
+    /// `recorder.swift`, so the hint and the hot key cannot drift.
+    static let pauseChord: String = SessionHotkeyShortcut.text
+    static let stopChord = "esc"
+
+    static func makeHintLabel() -> NSTextField {
+        let label = NSTextField(labelWithString: "")
+        label.font = hintFont
+        label.textColor = NSColor.white.withAlphaComponent(0.62)
+        label.alignment = .center
+        label.lineBreakMode = .byClipping
+        return label
+    }
+
+    /// Frames are relative to the control strip's own origin.
+    ///
+    /// The strip is the plate's trailing corner, inset by `trailingPadding`.
+    /// The button row is centred vertically together with the hint row inside
+    /// the plate: the pair spans `rowHeight`, so its top sits at plate centre
+    /// minus half that height. Both buttons and both hints share the same top
+    /// line, so neither icon can look more pressed or more raised than the
+    /// other.
+    static func frames(plate: CGRect, recording: Bool) -> Frames {
+        let totalHeight = rowHeight
+        let top = plate.midY - totalHeight / 2
+        let buttonY = top
+        let hintY = top + buttonSize + hintGap
+        let stripWidth = width(recording: recording)
+        let trailing = plate.maxX - trailingPadding - stripWidth
+        func frame(_ x: CGFloat, _ y: CGFloat) -> CGRect {
+            CGRect(x: x, y: y, width: buttonSize, height: buttonSize)
+        }
+        func hint(_ x: CGFloat, _ y: CGFloat) -> CGRect {
+            CGRect(x: x, y: y, width: buttonSize, height: hintHeight)
+        }
+        let stopX = recording ? trailing + buttonSize + gap : trailing
+        return Frames(
+            pause: recording ? frame(trailing, buttonY) : nil,
+            pauseHint: recording ? hint(trailing, hintY) : nil,
+            stop: frame(stopX, buttonY),
+            stopHint: hint(stopX, hintY)
+        )
+    }
+}
+
 @MainActor
 final class RecordingIndicator {
     enum Visibility {
@@ -250,14 +337,27 @@ private final class IndicatorPanel: NSPanel {
 
         // The plate stays a mouse-transparent full-screen glow; only this small
         // child window over the plate accepts clicks. That keeps the rest of the
-        // desktop clickable while the pause/stop icons remain real buttons.
-        let controlsWidth: CGFloat = mode == .replay ? 24 : 54
-        let controlsHeight: CGFloat = 34
-        let controlsFrame = NSRect(
-            x: frame.minX + hud.maxX - controlsWidth - 8,
-            y: frame.minY + hud.minY + (hud.height - controlsHeight) / 2,
-            width: controlsWidth, height: controlsHeight)
+        // desktop clickable while the pause/stop icons remain real buttons. Its
+        // frame is the button+hint column itself, so the control strip can sit
+        // wherever `IndicatorControlsLayout` puts it and the icons and hints
+        // share one placement rule.
+        let recording = mode == .recording
+        let controlsFrames = IndicatorControlsLayout.frames(
+            plate: CGRect(x: 0, y: 0, width: hud.width, height: hud.height),
+            recording: recording)
+        // The strip's frame is the union of everything it draws, in plate
+        // coordinates, translated to screen coordinates.
+        let stripLeft = min(controlsFrames.pause?.minX ?? controlsFrames.stop.minX,
+                            controlsFrames.stop.minX)
+        let stripWidth = IndicatorControlsLayout.width(recording: recording)
+        let stripHeight = IndicatorControlsLayout.rowHeight
+        let controlsOrigin = NSPoint(
+            x: frame.minX + hud.minX + stripLeft,
+            y: frame.minY + hud.minY + controlsFrames.stop.minY)
+        let controlsFrame = NSRect(x: controlsOrigin.x, y: controlsOrigin.y,
+                                   width: stripWidth, height: stripHeight)
         controls = IndicatorControlPanel(mode: mode, accent: accent, frame: controlsFrame,
+                                         plate: CGRect(origin: .zero, size: hud.size),
                                          onPause: onPause, onStop: onStop)
     }
 
@@ -351,7 +451,7 @@ private final class IndicatorControlPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init(mode: RecordingIndicator.Mode, accent: NSColor, frame: NSRect,
-         onPause: (() -> Void)?, onStop: (() -> Void)?) {
+         plate: CGRect, onPause: (() -> Void)?, onStop: (() -> Void)?) {
         self.mode = mode
         self.accent = accent
         self.onPause = onPause
@@ -374,32 +474,52 @@ private final class IndicatorControlPanel: NSPanel {
         view.layer?.backgroundColor = NSColor.clear.cgColor
         contentView = view
 
-        let buttonY: CGFloat = 10
-        if mode == .recording {
+        // The strip's window is the button+hint column itself; the frames are
+        // laid out in plate coordinates and then translated into this window's
+        // own coordinates (the window origin is the strip's top-left corner).
+        let recording = mode == .recording
+        let frames = IndicatorControlsLayout.frames(plate: plate, recording: recording)
+        let stripLeft = min(frames.pause?.minX ?? frames.stop.minX, frames.stop.minX)
+        let stripTop = frames.stop.minY
+        // The layout frames run top-down; AppKit views run bottom-up. A frame's
+        // y inside the strip is its offset from the strip's top, so its view
+        // y is the strip height minus that offset minus its own height.
+        func viewFrame(_ rect: CGRect) -> NSRect {
+            let yInStrip = rect.minY - stripTop
+            return NSRect(x: rect.minX - stripLeft,
+                          y: IndicatorControlsLayout.rowHeight - yInStrip - rect.height,
+                          width: rect.width, height: rect.height)
+        }
+
+        if recording, let pauseFrame = frames.pause {
             let pause = makeButton(symbol: "pause.fill", tint: .white,
-                                   tooltip: "暂停", action: #selector(pausePressed))
-            pause.frame = NSRect(x: 0, y: buttonY, width: 24, height: 24)
+                                   tooltip: "暂停（\(IndicatorControlsLayout.pauseChord)）",
+                                   action: #selector(pausePressed))
+            pause.frame = viewFrame(pauseFrame)
             view.addSubview(pause)
             pauseButton = pause
         }
         let stop = makeButton(symbol: "stop.fill", tint: accent,
                               tooltip: mode == .replay ? "结束回放（Esc）" : "停止录制（Esc）",
                               action: #selector(stopPressed))
-        let stopX: CGFloat = mode == .recording ? 30 : 0
-        stop.frame = NSRect(x: stopX, y: buttonY, width: 24, height: 24)
+        stop.frame = viewFrame(frames.stop)
         view.addSubview(stop)
-        view.addSubview(shortcutLabel("esc", x: stopX, width: 24))
         stopButton = stop
-    }
 
-    private func shortcutLabel(_ text: String, x: CGFloat, width: CGFloat) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
-        label.textColor = NSColor.white.withAlphaComponent(0.62)
-        label.alignment = .center
-        label.lineBreakMode = .byClipping
-        label.frame = NSRect(x: x, y: 0, width: width, height: 9)
-        return label
+        // Each button carries its own hint directly underneath it. The stop
+        // button's hint is `esc`; the pause button's hint names the global
+        // hot key that toggles pause. Both hints share one row and one label
+        // factory, so neither can fall out of line with its button.
+        let stopHint = IndicatorControlsLayout.makeHintLabel()
+        stopHint.stringValue = IndicatorControlsLayout.stopChord
+        stopHint.frame = viewFrame(frames.stopHint)
+        view.addSubview(stopHint)
+        if recording, let pauseHintFrame = frames.pauseHint {
+            let pauseHint = IndicatorControlsLayout.makeHintLabel()
+            pauseHint.stringValue = IndicatorControlsLayout.pauseChord
+            pauseHint.frame = viewFrame(pauseHintFrame)
+            view.addSubview(pauseHint)
+        }
     }
 
     private func makeButton(symbol: String, tint: NSColor, tooltip: String,
@@ -421,7 +541,8 @@ private final class IndicatorControlPanel: NSPanel {
     func update(paused: Bool) {
         guard let pauseButton else { return }
         let symbol = paused ? "play.fill" : "pause.fill"
-        let tooltip = paused ? "继续" : "暂停"
+        let tooltip = paused ? "继续（\(IndicatorControlsLayout.pauseChord)）"
+            : "暂停（\(IndicatorControlsLayout.pauseChord)）"
         pauseButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
         pauseButton.toolTip = tooltip
     }

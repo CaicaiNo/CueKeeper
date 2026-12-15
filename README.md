@@ -52,7 +52,7 @@ npm run quickstart
 - 辅助功能权限（读取窗口、点击、聚焦和粘贴需要）；
 - 内置 Swift 桌面驱动（随 `cuekeeper-capture --driver` 打包，无需另外安装）。
 
-CueKeeper 不采集键盘内容，只把 **Esc** 作为停止录制/回放的快捷键（其他按键不记录），因此**不需要输入监控权限**。授权后重新执行 `npm run quickstart` 即可。
+CueKeeper 不采集键盘内容，只用两个全局热键：**Esc** 停止录制/回放，录制中 **⌃⌥P** 暂停/继续（其他按键不记录，也不经过 helper），因此**不需要输入监控权限**。授权后重新执行 `npm run quickstart` 即可。
 
 ### 第一次录制与回放
 
@@ -330,7 +330,7 @@ flow 里写作 `{{url}}`。变量名以字母开头，只含字母、数字与�
 | `--version` | 打印版本，发布包还带构建提交 |
 | `flow validate <flow.json\|test.json>` | 检查 v1 结构、ID、行为引用和参数绑定；v2 则校验每步 scope、windowKey 绑定、appPaths/inputs/intent 引用，含缺口时拒绝 |
 | `record [--app <bundle-id>] [--window <精确标题>] [--out <flow.json>] [--app-path <路径>] [--countdown 3]` | 默认倒计时后录制当前前台窗口，流程写入 `~/.cuekeeper/recordings`；显式参数优先。显示计时 HUD，支持 `--no-indicator`、`--sound`。单窗口录制只采集指针动作；需要文本参数时用 `record --global` |
-| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--physical-only] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；不采集键盘内容，Esc 停止；点击真正可编辑的控件时生成一个 `paste` 占位步骤和输入参数，录制后在工作台填写文字；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；`--physical-only` 忽略其他自动化进程发送的合成键鼠事件，工作台录制默认开启；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭） |
+| `record --global [--max-seconds 600] [--out <flow.json>] [--exclude <bundle-ids>] [--physical-only] [--no-lifecycle] [--no-input-values]` | 跨 App 全局录制，生成 v2 flow；不采集键盘内容，Esc 停止，⌃⌥P 暂停/继续；点击真正可编辑的控件时生成一个 `paste` 占位步骤和输入参数，录制后在工作台填写文字；开始前自动把中文输入法切到 ABC/U.S.、结束后恢复原输入源（工作台走同一条路径）；`--physical-only` 忽略其他自动化进程发送的合成键鼠事件，工作台录制默认开启；录制期间只读观察下载与安装，把生命周期事件写入 flow 同目录的 `lifecycle.json`（`--no-lifecycle` 关闭） |
 | `pick --app <bundle-id> --window <精确标题> [--app-path <路径>] [--select <ref>] [--snapshot <snapshot.json>]` | 只读快照，按可交互元素优先列出候选，或输出可写入 flow 的定位器 |
 | `run <flow.json> --dry-run` | 用当前窗口解析定位器；纯 Shell 流程无需快照 |
 | `run <flow-v2.json> --dry-run [--report <report-v2.json>]` | 输出 v2 结构计划：按步骤 scope 标记 `resolved`，坐标点击标 `blocked`/`UNSAFE_POINT` 并让整体为 `blocked`（退出码非 0）；不启动、聚焦或输入 |
@@ -357,7 +357,7 @@ v2 实时回放需要显式 `--foreground`，因为它会跨 App 抢前台并注
 
 macOS 全局录制也会把 `CoreServicesUIAgent` 的可见弹框（包括由该系统进程显示的 Gatekeeper 安全提示）保存为人工检查点，原因是 `system_dialog`。例如从 Finder 双击 `.pkg` 后，录制会把弹框检查点放在该双击之后。回放先等待检测到弹框，操作者处理后在运行终端输入 `continue`，CueKeeper 确认弹框关闭、secure 状态清除且恢复条件成立后才继续。只记录弹框的出现与消失，弹框的文案和操作留在桌面界面。使用此功能需要重新构建录制 helper。
 
-默认在主屏显示边框和 HUD。HUD 只在真正开始采集的那一刻出现，第一帧就显示「录制中 00:00」，窗口服务器同时确认面板，终端在标准错误输出 `INDICATOR_READY`。录制时可切到飞书等其他应用，返回目标窗口后继续，已捕获的动作会保留。HUD 上有暂停/继续和停止按钮；也可从工作台停止。可用 `--no-indicator` 关闭边框和 HUD。
+默认在主屏显示边框和 HUD。HUD 只在真正开始采集的那一刻出现，第一帧就显示「录制中 00:00」，窗口服务器同时确认面板，终端在标准错误输出 `INDICATOR_READY`。录制时可切到飞书等其他应用，返回目标窗口后继续，已捕获的动作会保留。HUD 上有暂停/继续和停止按钮，按钮下方分别标着快捷键 `⌃⌥P`（暂停/继续）和 `esc`（停止）；键盘同样可用这两个全局热键，也可从工作台停止。HUD 只注册这两个组合，不监听其他按键，不采集键盘内容。想改默认的暂停键：改 `client/native/recorder.swift` 里 `SessionHotkey.pause` 的键码和修饰键，再同步 `client/native/recording-indicator.swift` 里 `IndicatorControlsLayout.pauseChord` 的提示文字，重新 `npm run build:recorder`。可用 `--no-indicator` 关闭边框和 HUD。
 
 批量执行用 `--data <rows.json>` 一次跑多行数据，格式见[参数化批量执行设计](docs/batch-run.md)。每行只覆盖列名指向的调用参数，其余沿用测试项；`--report <batch.json>` 写汇总，并在同级 `<batch.json>.rows/row-NNNNNN/` 保存逐行 v1 报告与绑定后的 flow，可直接用 `report pack` 单独打包：
 

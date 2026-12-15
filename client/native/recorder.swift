@@ -79,7 +79,8 @@ final class Capture {
     private var tapGuard = TapGuard()
     private let writer = LineWriter()
     private var systemDialogVisible = false
-    private var escapeTapAvailable = true
+    private var stopHotKeyAvailable = true
+    private var pauseHotKeyAvailable = true
     private var automationDropped = 0
     private var systemDialogDropped = 0
 
@@ -969,8 +970,9 @@ final class Capture {
         }
     }
 
-    func noteEscapeTap(available: Bool) {
-        escapeTapAvailable = available
+    func noteHotKeys(stop: Bool, pause: Bool) {
+        stopHotKeyAvailable = stop
+        pauseHotKeyAvailable = pause
     }
 
     func prepare(tap: CFMachPort, seconds: TimeInterval) {
@@ -1019,13 +1021,10 @@ final class Capture {
         }
         var indicatorEvidence: Any = false
         if let indicator {
-            // The plate's icon buttons are real controls. They are the only
-            // pause/stop control; the helper listens to no keyboard.
-            indicator.onPause = { [weak self] in
-                guard let self else { return }
-                self.togglePause()
-                self.updateIndicator()
-            }
+            // The plate's icon buttons are real controls for pause/stop; the
+            // two Carbon global hot keys (Esc stop, ⌃⌥P pause) call the same
+            // two actions, so clicking and the chord always land in one place.
+            indicator.onPause = { [weak self] in self?.togglePauseFromControl() }
             indicator.onStop = { [weak self] in self?.stop() }
             if let detail = indicator.show() {
                 stop("INDICATOR_NOT_VISIBLE", detail: detail)
@@ -1070,9 +1069,13 @@ final class Capture {
                                     "keyboardCaptured": false, "global": global, "readyAt": readyAt]
         ready["identity"] = identity
         emit(ready)
-        if !escapeTapAvailable {
+        if !stopHotKeyAvailable {
             warn("ESCAPE_KEY_UNAVAILABLE",
                  detail: "Escape could not be registered; use the HUD stop button")
+        }
+        if !pauseHotKeyAvailable {
+            warn("PAUSE_KEY_UNAVAILABLE",
+                 detail: "The pause chord \(IndicatorControlsLayout.pauseChord) could not be registered; use the HUD pause button")
         }
         refreshSystemDialog()
         refreshFocus()
@@ -1183,6 +1186,15 @@ final class Capture {
         var row: [String: Any] = ["kind": "warning", "code": code]
         if let detail { row["detail"] = detail }
         emit(row)
+    }
+
+    /// Toggles pause from either the HUD button or the pause hot key and
+    /// repaints the plate in the same turn, so the label, dot and icon all
+    /// read the same state.
+    func togglePauseFromControl() {
+        guard started != nil, !stopped else { return }
+        togglePause()
+        updateIndicator()
     }
 
     private func togglePause() {
@@ -1695,8 +1707,9 @@ private enum ReplayIndicatorMode {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
         indicator.update(elapsed: 0, paused: false, starting: false)
-        let escapeTap = EscapeHotKey(onEscape: cancel)
-        if !escapeTap.start() {
+        let hotKeys = SessionHotKeys(onStop: cancel, onTogglePause: {})
+        let started = hotKeys.start()
+        if !started.stop {
             FileHandle.standardError.write(Data("replay indicator: Escape could not be registered\n".utf8))
         }
         FileHandle.standardOutput.write(Data("{\"event\":\"ready\"}\n".utf8))
@@ -1712,7 +1725,7 @@ private enum ReplayIndicatorMode {
         }
         timer.resume()
         application.run()
-        escapeTap.stop()
+        hotKeys.stop()
     }
 
 }
@@ -1773,53 +1786,113 @@ final class EventTapBridge: @unchecked Sendable {
     }
 }
 
-/// The one keyboard key this product observes: Escape stops recording or
-/// replay. This is a Carbon global hot key, not an event tap: macOS sends only
-/// the registered chord to the helper, other keys never enter the process, and
-/// no Input Monitoring permission is involved.
-final class EscapeHotKey {
-    private let onEscape: () -> Void
-    private var hotKey: EventHotKeyRef?
+/// The keyboard chords this product observes: Escape stops recording or
+/// replay, and the pause chord toggles the recording's pause. Both are Carbon
+/// global hot keys, not event taps: macOS sends only the registered chords to
+/// the helper, other keys never enter the process, and no Input Monitoring
+/// permission is involved.
+///
+/// The pause chord's key code and modifiers come from `SessionHotkey`, which
+/// the offline tests also compile. Only the two registered chords can ever be
+/// delivered to this handler; the handler reads the hot key ID back and
+/// dispatches, it never opens a keyboard event stream.
+final class SessionHotKeys {
+    private let onStop: () -> Void
+    private let onTogglePause: () -> Void
+    private var stopRef: EventHotKeyRef?
+    private var pauseRef: EventHotKeyRef?
     private var handler: EventHandlerRef?
 
-    init(onEscape: @escaping () -> Void) {
-        self.onEscape = onEscape
+    init(onStop: @escaping () -> Void, onTogglePause: @escaping () -> Void) {
+        self.onStop = onStop
+        self.onTogglePause = onTogglePause
     }
 
-    func start() -> Bool {
+    /// Registers Escape and the pause chord. Each answer is returned so the
+    /// caller can warn about the one that could not be registered without
+    /// losing the other.
+    func start() -> (stop: Bool, pause: Bool) {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             guard let userData else { return noErr }
-            let hotKey = Unmanaged<EscapeHotKey>.fromOpaque(userData).takeUnretainedValue()
-            hotKey.fire()
+            let hotKeys = Unmanaged<SessionHotKeys>.fromOpaque(userData).takeUnretainedValue()
+            hotKeys.handle(event)
             return noErr
         }, 1, &eventType, context, &handler)
-        guard installed == noErr else { return false }
-        let id = EventHotKeyID(signature: OSType(0x43554B45), id: 1) // "CUKE"
-        let registered = RegisterEventHotKey(UInt32(kVK_Escape), 0, id,
-                                             GetApplicationEventTarget(), 0, &hotKey)
-        if registered != noErr {
+        guard installed == noErr else { return (false, false) }
+        let stopOK = register(SessionHotkey.stop, ref: &stopRef)
+        let pauseOK = register(SessionHotkey.pause, ref: &pauseRef)
+        if !stopOK && !pauseOK {
             stop()
-            return false
         }
-        return true
+        return (stopOK, pauseOK)
     }
 
-    private func fire() {
-        DispatchQueue.main.async { [onEscape] in onEscape() }
+    private func register(_ chord: SessionHotkey.Chord, ref: inout EventHotKeyRef?) -> Bool {
+        let id = EventHotKeyID(signature: SessionHotkey.signature, id: chord.id)
+        let status = RegisterEventHotKey(chord.keyCode, chord.modifiers, id,
+                                         GetApplicationEventTarget(), 0, &ref)
+        return status == noErr
+    }
+
+    /// The handler receives only `kEventHotKeyPressed`: a chord this session
+    /// registered and nothing else. The hot key ID is the dispatch key.
+    private func handle(_ event: EventRef?) {
+        guard let event else { return }
+        var id = EventHotKeyID(signature: 0, id: 0)
+        var size = MemoryLayout<EventHotKeyID>.size
+        let status = withUnsafeMutablePointer(to: &id) { pointer in
+            GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                              EventParamType(typeEventHotKeyID), nil,
+                              size, &size, pointer)
+        }
+        guard status == noErr else { return }
+        switch id.id {
+        case SessionHotkey.stop.id:
+            DispatchQueue.main.async { [onStop] in onStop() }
+        case SessionHotkey.pause.id:
+            DispatchQueue.main.async { [onTogglePause] in onTogglePause() }
+        default:
+            break
+        }
     }
 
     func stop() {
-        if let hotKey {
-            UnregisterEventHotKey(hotKey)
-            self.hotKey = nil
+        if let stopRef {
+            UnregisterEventHotKey(stopRef)
+            self.stopRef = nil
+        }
+        if let pauseRef {
+            UnregisterEventHotKey(pauseRef)
+            self.pauseRef = nil
         }
         if let handler {
             RemoveEventHandler(handler)
             self.handler = nil
         }
+    }
+}
+
+/// The chord definitions shared by the hot key registration and the offline
+/// tests. A chord here is the whole keyboard surface of the recorder: both
+/// are registered with `RegisterEventHotKey`, which delivers only the chord
+/// itself and never exposes other keystrokes to the helper.
+enum SessionHotkey {
+    static let signature = OSType(0x43554B45) // "CUKE"
+    static let stop = Chord(id: 1, keyCode: UInt32(kVK_Escape), modifiers: 0)
+    /// ⌃⌥P: the default pause chord. It sits next to the control modifiers a
+    /// recording shortcut is expected to use, and unlike ⌘ shortcuts it is
+    /// not claimed by most apps. Change the two constants here to move it; the
+    /// HUD hint and the tooltip read them from the same place.
+    static let pause = Chord(id: 2, keyCode: UInt32(kVK_ANSI_P),
+                             modifiers: UInt32(controlKey | optionKey))
+
+    struct Chord {
+        let id: UInt32
+        let keyCode: UInt32
+        let modifiers: UInt32
     }
 }
 
@@ -1993,10 +2066,11 @@ struct RecorderCommand {
             CFMachPortInvalidate(tap)
             exit(2)
         }
-        let escapeTap = EscapeHotKey {
-            MainActor.assumeIsolated { capture.stop() }
-        }
-        capture.noteEscapeTap(available: escapeTap.start())
+        let hotKeys = SessionHotKeys(
+            onStop: { MainActor.assumeIsolated { capture.stop() } },
+            onTogglePause: { MainActor.assumeIsolated { capture.togglePauseFromControl() } })
+        let hotKeyStatus = hotKeys.start()
+        capture.noteHotKeys(stop: hotKeyStatus.stop, pause: hotKeyStatus.pause)
         NSWindow.allowsAutomaticWindowTabbing = false
         let workspace = NSWorkspace.shared.notificationCenter
         let screens = NotificationCenter.default
@@ -2019,7 +2093,7 @@ struct RecorderCommand {
         tick.invalidate()
         workspace.removeObserver(focusObserver)
         screens.removeObserver(screenObserver)
-        escapeTap.stop()
+        hotKeys.stop()
         tapBridge.stop()
         CGEvent.tapEnable(tap: tap, enable: false)
         CFMachPortInvalidate(tap)

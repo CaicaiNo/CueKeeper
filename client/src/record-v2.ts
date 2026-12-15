@@ -4423,7 +4423,8 @@ export async function recordGlobal(
         await startWatcher();
         process.stderr.write(
           `Recording globally for up to ${options.seconds} seconds. Keyboard content is not read; ` +
-          'clicking a text field adds an input parameter. Press Escape or use the HUD to stop.\n');
+          'clicking a text field adds an input parameter. Press Escape or use the HUD to stop; ' +
+          'Ctrl+Option+P pauses and resumes.\n');
         continue;
       }
       if (!ready) throw new Fault('CAPTURE_PROTOCOL', 'Input arrived before the helper was ready');
