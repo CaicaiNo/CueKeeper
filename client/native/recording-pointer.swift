@@ -547,6 +547,10 @@ struct RecordingPointer {
     private var pending: Press?
     private var dragState: DragState?
 
+    /// A press or drag is still waiting for its release: the pause cuts it
+    /// short when it resets the pointer state.
+    var hasOpenGesture: Bool { pending != nil || dragState != nil }
+
     mutating func press(_ sample: PointerSample, button: Int64, modifiers: [String] = []) -> Reason {
         dragState = nil
         let rawCount = button == 0 ? max(sample.clickState, 1) : 1

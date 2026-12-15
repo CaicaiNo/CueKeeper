@@ -192,6 +192,8 @@ Shell 的完整约束见 [Shell 步骤设计](shell-steps.md) 与 [Root 步骤�
 | `SNAPSHOT_SLOW_READ` | 第一次读用尽驱动观测预算（`complete:false`，窗口在改标题/加载目录/重绘），重试读到完整树且仍覆盖该手势的点位；步骤保留，不产生缺口 | 是（录制警告） |
 | `ESCAPE_KEY_UNAVAILABLE` | Esc 全局热键未能注册（例如被其他应用占用）；录制/回放继续，可用 HUD 按钮停止 | 是（录制警告） |
 | `PAUSE_KEY_UNAVAILABLE` | ⌃⌥P 暂停/继续全局热键未能注册（例如被其他应用占用）；录制继续，可用 HUD 暂停按钮切换 | 是（录制警告） |
+| `PAUSE_GESTURE_CUT` | 暂停切换时有一个按下或拖拽还没松开，被暂停切断；helper 记 `CAPTURE_GAP`（`detail: pause_gesture`），缺口保留 | 是（录制警告 + 阻断回放的缺口） |
+| `PAUSE_INPUT_IGNORED` | 暂停期间有点击/滚动/悬停被忽略；恢复时 helper 记 `CAPTURE_GAP`（`detail: pause_input`），缺口保留 | 是（录制警告 + 阻断回放的缺口） |
 | `TAP_SLOW_CALLBACK` | 主线程处理一条事件耗时 ≥250 ms。系统 tap 回调本身已移到独立线程并立即返回；指针类 AX 工作受 120 ms 总预算约束，单次读取上限 0.1 s；只是诊断，不产生缺口 | 是（录制警告，前 3 次） |
 | `KEYBOARD_IGNORED` | 旧 helper 仍送来键盘事件；新录制忽略其内容和步骤，可编辑点击生成的占位步骤负责文本 | 是（录制警告，一次） |
 | `TAP_INTERRUPTED` | 系统禁用了 tap（回调过慢或用户态禁用）：立刻重新启用，间隔内输入无法证明未丢，因此保留 `STALE_CAPTURE` 缺口；detail 带原因、上一次回调耗时与在处理什么 | 是（录制警告 + 缺口） |

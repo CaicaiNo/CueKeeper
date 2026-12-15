@@ -22,8 +22,14 @@ test('the capture helper stores no keyboard content; Escape and the pause chord 
     'the default pause chord is ⌃⌥P');
   assert.match(recorder, /RegisterEventHotKey\(chord\.keyCode, chord\.modifiers, id,/,
     'chords are registered with the Carbon global hot key API, never an event tap');
-  assert.match(recorder, /SessionHotKeys\(onStop: cancel, onTogglePause: \{\}\)/,
-    'replay cancels on Escape');
+  // Replay registers Escape only: no pause handler means the pause chord is
+  // never registered, so another app keeps ⌃⌥P while a replay runs.
+  assert.match(recorder, /SessionHotKeys\(onStop: cancel, onTogglePause: nil\)/,
+    'replay cancels on Escape and passes no pause handler');
+  assert.match(recorder, /let pauseWanted = onTogglePause != nil[\s\S]*?let pauseOK = pauseWanted \? register\(SessionHotkey\.pause/,
+    'replay must not register the pause chord');
+  assert.doesNotMatch(recorder, /onTogglePause: \{\s*\}/,
+    'replay must not pass a no-op pause handler that still registers the chord');
   assert.match(recorder, /SessionHotKeys\(/,
     'recording registers the session chords');
   assert.match(recorder, /onStop: \{ MainActor\.assumeIsolated \{ capture\.stop\(\) \} \}/,
@@ -77,4 +83,35 @@ test('the product asks only for Accessibility, never Input Monitoring', () => {
     'the doctor never links to the Input Monitoring pane');
   assert.doesNotMatch(guide, /输入监控/,
     'the first-run guide does not ask for Input Monitoring');
+});
+
+test('a pause boundary is emitted at the transition and a resume refreshes dialog and focus', () => {
+  // The pause boundary used to wait in a flag until the next input or the
+  // session tick, so a resume inside the tick had no boundary of its own. The
+  // transition now runs the steps RecordingPause lists, in order, at once.
+  assert.doesNotMatch(recorder, /pauseBoundaryPending|flushPauseBoundary/,
+    'the pause boundary must not wait behind a flag for the next event');
+  assert.match(recorder, /let transition = pauseState\.resume\(at: now\)\s*\n\s*applyPauseSteps\(transition, resuming: true\)/,
+    'the resume applies its own steps at the transition');
+  assert.match(recorder, /let transition = pauseState\.pause\(at: now, hasOpenGesture: open\)\s*\n\s*applyPauseSteps\(transition, resuming: false\)/,
+    'the pause applies its own steps at the transition');
+  assert.match(recorder, /case \.refreshSystemDialog:\s*\n\s*refreshSystemDialog\(whilePaused: true\)/,
+    'the resume reads the system dialog while paused, without the paused guard that skips it');
+  assert.match(recorder, /case \.refreshFocus:\s*\n\s*refreshFocus\(\)/,
+    'the resume refreshes the focus');
+  assert.match(recorder, /case \.clearTargetFrontmost:\s*\n\s*targetIsFrontmost = false/,
+    'the resume makes the focus fresh, so hover and scroll wait for a refreshed proof');
+  // The pause side of the dialog read stays skipped during the pause itself;
+  // only the resume asks whilePaused.
+  assert.match(recorder, /guard pauseState\.pausedAt == nil, pendingPointEvidence == nil else \{ return false \}/,
+    'the ordinary dialog read is still skipped while paused');
+  // Paused input is noted, not silently dropped: pointer, scroll and hover.
+  assert.match(recorder, /notePausedInput\(isJoinedRelease: eventKind == \.up && pauseState\.openGestureCutAtPause\)/,
+    'pointer input while paused is noted, with a joined release told apart');
+  assert.match(recorder, /private func receiveScroll\(_ event: CGEvent\) \{\s*\n\s*guard started != nil, !stopped else \{ return \}\s*\n\s*guard pauseState\.pausedAt == nil else \{\s*\n\s*notePausedInput\(\)\s*\n\s*return/,
+    'scroll input while paused is noted');
+  assert.match(recorder, /private func receiveHover\(_ event: CGEvent\) \{\s*\n\s*guard started != nil, !stopped else \{ return \}\s*\n\s*guard pauseState\.pausedAt == nil else \{\s*\n\s*notePausedInput\(\)\s*\n\s*hover\.reset\(\)/,
+    'hover input while paused is noted');
+  assert.match(recorder, /let open = pointer\.hasOpenGesture/,
+    'a pause checks whether a press or drag is still open before cutting it');
 });

@@ -126,7 +126,7 @@ enum IndicatorControlsLayout {
         return label
     }
 
-    /// Frames are relative to the control strip's own origin.
+    /// Frames are in plate coordinates, in the same top-down space as `plate`.
     ///
     /// The strip is the plate's trailing corner, inset by `trailingPadding`.
     /// The button row is centred vertically together with the hint row inside
@@ -153,6 +153,48 @@ enum IndicatorControlsLayout {
             pauseHint: recording ? hint(trailing, hintY) : nil,
             stop: frame(stopX, buttonY),
             stopHint: hint(stopX, hintY)
+        )
+    }
+
+    /// Where the control strip's own window sits in the parent window, and the
+    /// frames of the views it draws, in the strip window's AppKit (bottom-up)
+    /// coordinates. The panel and the offline tests share this one calculation.
+    struct Placement: Equatable {
+        /// The strip's frame in the plate window's content coordinates.
+        let window: CGRect
+        let pause: CGRect?
+        let pauseHint: CGRect?
+        let stop: CGRect
+        let stopHint: CGRect
+    }
+
+    /// Translates the plate-coordinate frames into the strip window.
+    ///
+    /// The strip's window has the plate window as its parent (in plate
+    /// coordinates the plate is `plate(minX:minY:)` inside the parent's
+    /// content view), and the strip is the union of everything it draws:
+    /// `leading` is the leftmost button, `top` the top of the button row. The
+    /// views live in the strip window, whose origin is its bottom-left corner
+    /// with y running up, so a frame's top-down offset from the strip's top
+    /// becomes `rowHeight - offset - height`.
+    static func placement(plate: CGRect, recording: Bool) -> Placement {
+        let frames = frames(plate: plate, recording: recording)
+        let stripLeft = min(frames.pause?.minX ?? frames.stop.minX, frames.stop.minX)
+        let stripTop = frames.stop.minY
+        let stripWidth = width(recording: recording)
+        let window = CGRect(x: stripLeft, y: stripTop, width: stripWidth, height: rowHeight)
+        func viewFrame(_ rect: CGRect) -> CGRect {
+            let yInStrip = rect.minY - stripTop
+            return CGRect(x: rect.minX - stripLeft,
+                          y: rowHeight - yInStrip - rect.height,
+                          width: rect.width, height: rect.height)
+        }
+        return Placement(
+            window: window,
+            pause: frames.pause.map(viewFrame),
+            pauseHint: frames.pauseHint.map(viewFrame),
+            stop: viewFrame(frames.stop),
+            stopHint: viewFrame(frames.stopHint)
         )
     }
 }
@@ -342,22 +384,18 @@ private final class IndicatorPanel: NSPanel {
         // wherever `IndicatorControlsLayout` puts it and the icons and hints
         // share one placement rule.
         let recording = mode == .recording
-        let controlsFrames = IndicatorControlsLayout.frames(
-            plate: CGRect(x: 0, y: 0, width: hud.width, height: hud.height),
+        // The plate sits at `hud` in the screen-filling parent window, whose
+        // origin is `frame`'s; the strip's window is placed at the same
+        // translation of its plate-coordinate frame.
+        let placement = IndicatorControlsLayout.placement(
+            plate: CGRect(x: hud.minX, y: hud.minY, width: hud.width, height: hud.height),
             recording: recording)
-        // The strip's frame is the union of everything it draws, in plate
-        // coordinates, translated to screen coordinates.
-        let stripLeft = min(controlsFrames.pause?.minX ?? controlsFrames.stop.minX,
-                            controlsFrames.stop.minX)
-        let stripWidth = IndicatorControlsLayout.width(recording: recording)
-        let stripHeight = IndicatorControlsLayout.rowHeight
-        let controlsOrigin = NSPoint(
-            x: frame.minX + hud.minX + stripLeft,
-            y: frame.minY + hud.minY + controlsFrames.stop.minY)
-        let controlsFrame = NSRect(x: controlsOrigin.x, y: controlsOrigin.y,
-                                   width: stripWidth, height: stripHeight)
+        let controlsFrame = NSRect(x: frame.minX + placement.window.minX,
+                                   y: frame.minY + placement.window.minY,
+                                   width: placement.window.width,
+                                   height: placement.window.height)
         controls = IndicatorControlPanel(mode: mode, accent: accent, frame: controlsFrame,
-                                         plate: CGRect(origin: .zero, size: hud.size),
+                                         placement: placement,
                                          onPause: onPause, onStop: onStop)
     }
 
@@ -451,7 +489,8 @@ private final class IndicatorControlPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init(mode: RecordingIndicator.Mode, accent: NSColor, frame: NSRect,
-         plate: CGRect, onPause: (() -> Void)?, onStop: (() -> Void)?) {
+         placement: IndicatorControlsLayout.Placement,
+         onPause: (() -> Void)?, onStop: (() -> Void)?) {
         self.mode = mode
         self.accent = accent
         self.onPause = onPause
@@ -474,35 +513,21 @@ private final class IndicatorControlPanel: NSPanel {
         view.layer?.backgroundColor = NSColor.clear.cgColor
         contentView = view
 
-        // The strip's window is the button+hint column itself; the frames are
-        // laid out in plate coordinates and then translated into this window's
-        // own coordinates (the window origin is the strip's top-left corner).
-        let recording = mode == .recording
-        let frames = IndicatorControlsLayout.frames(plate: plate, recording: recording)
-        let stripLeft = min(frames.pause?.minX ?? frames.stop.minX, frames.stop.minX)
-        let stripTop = frames.stop.minY
-        // The layout frames run top-down; AppKit views run bottom-up. A frame's
-        // y inside the strip is its offset from the strip's top, so its view
-        // y is the strip height minus that offset minus its own height.
-        func viewFrame(_ rect: CGRect) -> NSRect {
-            let yInStrip = rect.minY - stripTop
-            return NSRect(x: rect.minX - stripLeft,
-                          y: IndicatorControlsLayout.rowHeight - yInStrip - rect.height,
-                          width: rect.width, height: rect.height)
-        }
-
-        if recording, let pauseFrame = frames.pause {
+        // The strip's window is the button+hint column itself; `placement`
+        // holds every view's frame in this window's own bottom-up coordinates,
+        // translated from the plate-coordinate layout.
+        if let pauseFrame = placement.pause {
             let pause = makeButton(symbol: "pause.fill", tint: .white,
                                    tooltip: "暂停（\(IndicatorControlsLayout.pauseChord)）",
                                    action: #selector(pausePressed))
-            pause.frame = viewFrame(pauseFrame)
+            pause.frame = pauseFrame
             view.addSubview(pause)
             pauseButton = pause
         }
         let stop = makeButton(symbol: "stop.fill", tint: accent,
                               tooltip: mode == .replay ? "结束回放（Esc）" : "停止录制（Esc）",
                               action: #selector(stopPressed))
-        stop.frame = viewFrame(frames.stop)
+        stop.frame = placement.stop
         view.addSubview(stop)
         stopButton = stop
 
@@ -512,12 +537,12 @@ private final class IndicatorControlPanel: NSPanel {
         // factory, so neither can fall out of line with its button.
         let stopHint = IndicatorControlsLayout.makeHintLabel()
         stopHint.stringValue = IndicatorControlsLayout.stopChord
-        stopHint.frame = viewFrame(frames.stopHint)
+        stopHint.frame = placement.stopHint
         view.addSubview(stopHint)
-        if recording, let pauseHintFrame = frames.pauseHint {
+        if let pauseHintFrame = placement.pauseHint {
             let pauseHint = IndicatorControlsLayout.makeHintLabel()
             pauseHint.stringValue = IndicatorControlsLayout.pauseChord
-            pauseHint.frame = viewFrame(pauseHintFrame)
+            pauseHint.frame = pauseHintFrame
             view.addSubview(pauseHint)
         }
     }

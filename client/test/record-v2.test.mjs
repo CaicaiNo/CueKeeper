@@ -7004,3 +7004,114 @@ test('a first press that proves no leave and comes back is no click, and a menu 
     assert.ok(menuFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'), role);
   }
 });
+
+// Pause is a stream event, not a silent filter. The helper emits a boundary
+// at each transition and a CAPTURE_GAP (pause_gesture / pause_input) for an
+// interval that ignored input; the engine keeps both in order and names them.
+test('a pause boundary and its gaps land in stream order with their own reasons', async () => {
+  const data = fixture('two-apps-three-windows');
+  const [click, , , focus] = data.events;
+  const gap = (t, detail) => ({
+    kind: 'gap', gapCode: 'CAPTURE_GAP', detail, t, seen: NOW, focusGeneration: 1, secure: false,
+  });
+  const laterClick = { ...click, t: 600, seen: NOW };
+  const recording = new GlobalRecording(readerFor(data), { now: () => NOW });
+  // click@100 → pause (boundary + pause_gesture at 100) → resume (boundary +
+  // pause_input at 350) → click@600 → focus.
+  await recording.add(parseCaptureEvent(click));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent(gap(100, 'pause_gesture')));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent(gap(350, 'pause_input')));
+  await recording.add(parseCaptureEvent(laterClick));
+  await recording.add(parseCaptureEvent(focus));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => `${step.kind}:${step.code ?? ''}`),
+    ['click:', 'gap:CAPTURE_GAP', 'gap:CAPTURE_GAP', 'click:', 'activate_app:']);
+  const codes = recording.captureWarnings.map(warning => warning.code);
+  assert.ok(codes.includes('PAUSE_GESTURE_CUT'), codes.join(','));
+  assert.ok(codes.includes('PAUSE_INPUT_IGNORED'), codes.join(','));
+  // A pause gap blocks replay like any capture gap: it stands for input that
+  // was not recorded.
+  assert.throws(() => parseFlowV2(flow), { code: 'CAPTURE_GAP' });
+
+  // The protocol keeps the pause reasons but treats an unknown detail as no
+  // reason rather than rejecting the gap.
+  assert.equal(parseCaptureEvent(gap(10, 'pause_gesture')).detail, 'pause_gesture');
+  assert.equal(parseCaptureEvent(gap(10, 'pause_input')).detail, 'pause_input');
+  const unknown = parseCaptureEvent(gap(10, 'something_else'));
+  assert.equal(unknown.kind, 'gap');
+  assert.equal(unknown.detail, undefined);
+});
+
+test('a pause inside the tick does not settle a held press before the resume boundary', async () => {
+  // A held press (decision: gap with a window) is settled by the first event
+  // that follows: boundary, focus, or a click. The pause boundary comes first
+  // and settles it there; the resume's boundary and gap come after, and the
+  // click after the resume is a fresh step, not a settlement of the old press.
+  const windows = {
+    21: {
+      windowId: 'w21',
+      tree: {
+        role: 'window', name: 'aTrust', ref: '@w21:e1',
+        bounds: { x: 900, y: 0, width: 400, height: 300 }, states: [], secure: false, children: [{
+          role: 'group', name: '工作台', ref: '@w21:e2',
+          bounds: { x: 950, y: 80, width: 200, height: 40 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+  };
+  const owner = (app, pid, windowNumber, windowTitle, extra = {}) => ({
+    app, pid, processInstance: 1700000000000, windowNumber, windowTitle, ...extra,
+  });
+  const settles = [];
+  const recording = new GlobalRecording(
+    async window => structuredClone(windows[window.windowNumber]),
+    { now: () => NOW, scheduleSettle: task => { settles.push(task); } },
+  );
+  await recording.add(parseCaptureEvent({
+    kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false,
+    owner: owner('com.electron.atrust', 200, 21, 'aTrust'),
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, point: [1000, 100], count: 1,
+    focusGeneration: 1, secure: false, decision: 'record',
+    owner: owner('com.electron.atrust', 200, 21, 'aTrust', { role: 'AXGroup', name: '工作台', pressable: false }),
+  }));
+  while (settles.length) await settles.shift()();
+  // The user presses (still held) at 200, then pauses at 250: the pause cuts
+  // the gesture and emits a boundary and a pause_gesture gap at the frozen
+  // active clock. The resume 50 ms later (inside the 250 ms tick) emits its
+  // boundary and the pause_input gap; the click at 400 after the resume is its
+  // own click in the already-focused window.
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 200, seen: NOW, point: [1000, 100], count: 1,
+    focusGeneration: 1, secure: false, decision: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED',
+    owner: owner('com.electron.atrust', 200, 21, 'aTrust'),
+  }));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent({
+    kind: 'gap', gapCode: 'CAPTURE_GAP', detail: 'pause_gesture', t: 250, seen: NOW, focusGeneration: 1, secure: false,
+  }));
+  recording.noteBoundary();
+  await recording.add(parseCaptureEvent({
+    kind: 'gap', gapCode: 'CAPTURE_GAP', detail: 'pause_input', t: 300, seen: NOW, focusGeneration: 1, secure: false,
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 400, seen: NOW, point: [1000, 100], count: 1,
+    focusGeneration: 1, secure: false, decision: 'record',
+    owner: owner('com.electron.atrust', 200, 21, 'aTrust', { role: 'AXGroup', name: '工作台', pressable: false }),
+  }));
+  while (settles.length) await settles.shift()();
+  const flow = recording.finish();
+  // The held press settled at the pause boundary as a click at 200; the resume
+  // gap follows; the click at 400 is a new click.
+  const kinds = flow.steps.map(step => `${step.kind}:${step.code ?? ''}`);
+  assert.equal(kinds[0], 'click:');
+  assert.ok(kinds.includes('gap:CAPTURE_GAP'));
+  assert.equal(kinds[kinds.length - 1], 'click:', kinds.join(' '));
+  assert.equal(flow.steps.filter(step => step.kind === 'click').length, 3, kinds.join(' '));
+  // The flow carries when the recording began and how long it was paused.
+  recording.notePausedMs(1800);
+  assert.equal(recording.finish().pausedMs, 1800);
+});

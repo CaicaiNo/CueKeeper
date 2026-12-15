@@ -1,0 +1,149 @@
+import Foundation
+
+/// The boundary a pause and its resume leave in the capture stream.
+///
+/// Pause is a session control, not a silent filter. Every transition emits
+/// what it does to the stream at the moment of the transition — never queued
+/// behind the next pointer, hover or wheel event — so a resume inside the
+/// 250 ms session tick still begins with its own boundary and the first event
+/// after it is judged against the state refreshed at the resume:
+///
+/// * A `boundary` closes the chunk before the transition and opens the one
+///   after it. It is the same event the helper already emits when input leaves
+///   the recorded scope, so an old engine that does not know gaps still sees a
+///   clean cut.
+/// * A paused interval that held input carries a `CAPTURE_GAP` right after its
+///   boundary, stamped with the active time of the transition that saw the
+///   input:
+///   - Pausing with a press or drag still open cuts the gesture short: its
+///     release arrives while paused or is lost with the paused input. The
+///     pause emits a `pause_gesture` gap. A pause over a settled pointer emits
+///     no gap by itself.
+///   - Input that arrives while paused (a click, scroll, a hover sample, a new
+///     press) is ignored; the resume emits a `pause_input` gap (unless the pause
+///     already opened a `pause_gesture` gap for the interval). A release that
+///     joins the press from before the pause is that one click pressed across
+///     the pause, not paused input: the engine sees its press `t` and its
+///     `seen`, apart, and the pause already named the gesture it cut.
+///
+/// The gap is stamped when it is emitted, on the active clock: a
+/// `pause_gesture` gap at the pause (the active time of the pause, where the
+/// open gesture was cut), and a `pause_input` gap at the resume, where the
+/// paused time has been removed from the clock so the resume continues from
+/// the same active time the pause began at. Events before and after the pause
+/// use `RecordingClock.activeMs`, so the timeline stays contiguous.
+struct RecordingPause: Equatable {
+    var pausedAt: TimeInterval?
+    var totalPaused: TimeInterval = 0
+    /// A press or drag was still open when the pause began.
+    private(set) var openGestureCutAtPause = false
+    /// Ordinary pointer/drag/scroll/hover input arrived while paused.
+    private(set) var pausedInput = false
+
+    var paused: Bool { pausedAt != nil }
+
+    init(pausedAt: TimeInterval? = nil, totalPaused: TimeInterval = 0) {
+        self.pausedAt = pausedAt
+        self.totalPaused = totalPaused
+    }
+
+    /// What one transition puts in the stream, in order. `gap` is the detail
+    /// of the `CAPTURE_GAP` emitted after the boundary, or nil when the
+    /// transition cut nothing short.
+    struct Transition: Equatable {
+        let boundary: Bool
+        let gap: String?
+    }
+
+    /// One line the transition emits. The helper turns each case into the JSON
+    /// row of the same name (`boundary` is `{"kind":"boundary"}`, `gap` is
+    /// `emitGap("CAPTURE_GAP", detail:)`); tests assert this list in order.
+    enum Emission: Equatable {
+        case boundary
+        case gap(String)
+    }
+
+    static func emissions(_ transition: Transition) -> [Emission] {
+        guard transition.boundary else { return [] }
+        if let gap = transition.gap { return [.boundary, .gap(gap)] }
+        return [.boundary]
+    }
+
+    /// What the helper does, in order, for one transition as a whole. A pause
+    /// only cuts the chunk and notes whether a gesture was open. A resume
+    /// emits its boundary and gap, then makes the system-dialog read the pause
+    /// skipped, drops the stale `targetIsFrontmost`, and refreshes the focus
+    /// (which proves it again when it can) — the pause skipped both, so the
+    /// resume cannot let the first event after it be judged on state the pause
+    /// left behind.
+    enum Step: Equatable {
+        case boundary
+        case gap(String)
+        case refreshSystemDialog
+        case refreshFocus
+        case clearTargetFrontmost
+    }
+
+    static func steps(_ transition: Transition, resuming: Bool) -> [Step] {
+        var steps: [Step] = []
+        for emission in emissions(transition) {
+            switch emission {
+            case .boundary: steps.append(.boundary)
+            case .gap(let detail): steps.append(.gap(detail))
+            }
+        }
+        guard resuming, transition.boundary else { return steps }
+        steps.append(.refreshSystemDialog)
+        steps.append(.clearTargetFrontmost)
+        steps.append(.refreshFocus)
+        return steps
+    }
+
+    struct Sample: Equatable {
+        let activeMs: Int
+        let pausedMs: Int
+        let paused: Bool
+    }
+
+    /// Pauses the recording at `now`. `hasOpenGesture` says whether a press or
+    /// drag was still waiting for its release.
+    mutating func pause(at now: TimeInterval, hasOpenGesture: Bool) -> Transition {
+        guard pausedAt == nil else { return Transition(boundary: false, gap: nil) }
+        pausedAt = now
+        openGestureCutAtPause = hasOpenGesture
+        pausedInput = false
+        return Transition(boundary: true, gap: hasOpenGesture ? "pause_gesture" : nil)
+    }
+
+    /// Resumes the recording at `now`; the boundary closes the chunk before the
+    /// resume first.
+    mutating func resume(at now: TimeInterval) -> Transition {
+        guard let pausedAt else { return Transition(boundary: false, gap: nil) }
+        totalPaused += max(0, now - pausedAt)
+        self.pausedAt = nil
+        let gesture = openGestureCutAtPause
+        let input = pausedInput
+        openGestureCutAtPause = false
+        pausedInput = false
+        if gesture { return Transition(boundary: true, gap: "pause_gesture") }
+        if input { return Transition(boundary: true, gap: "pause_input") }
+        return Transition(boundary: true, gap: nil)
+    }
+
+    /// One pointer, drag, scroll or hover event arrived while paused. A release
+    /// that joined a press from before the pause is only the gesture the pause
+    /// already named; anything else is input the pause ignored.
+    mutating func notePausedInput(isJoinedRelease: Bool) {
+        guard pausedAt != nil, !isJoinedRelease else { return }
+        pausedInput = true
+    }
+
+    /// The recording's active clock at `now`. Both values are milliseconds.
+    func sample(now: TimeInterval, started: TimeInterval) -> Sample {
+        let active = RecordingClock.activeMs(now: now, started: started,
+                                             pausedAt: pausedAt, totalPaused: totalPaused)
+        let pausedMs = RecordingClock.pausedMs(now: now, started: started,
+                                               pausedAt: pausedAt, totalPaused: totalPaused)
+        return Sample(activeMs: active, pausedMs: pausedMs, paused: pausedAt != nil)
+    }
+}

@@ -14,6 +14,7 @@ swiftc -O -parse-as-library client/native/recorder.swift client/native/capture-o
   client/native/recording-pointer.swift client/native/pointer-identity.swift \
   client/native/focus-evidence.swift \
   client/native/recording-clock.swift \
+  client/native/recording-pause.swift \
   client/native/driver/Accessibility.swift client/native/driver/Input.swift \
   client/native/driver/Screenshot.swift client/native/driver/Driver.swift \
   -o client/dist/cuekeeper-capture

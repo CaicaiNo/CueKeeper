@@ -3776,6 +3776,18 @@ export class GlobalRecording {
    * stream there is no proof that the interruption lost nothing.
    */
   private noteGapReason(event: Extract<CaptureEvent, { kind: 'gap' }>) {
+    // The helper names paused input so the gap says the operator paused, not
+    // that the recording lost track of the screen.
+    if (event.gapCode === 'CAPTURE_GAP' && event.detail === 'pause_gesture') {
+      this.warn('PAUSE_GESTURE_CUT',
+        '录制暂停时有一个按下或拖拽还没松开；那一笔被暂停切断，没有记入流程。缺口保留，暂停后的记录从暂停继续处开始');
+      return;
+    }
+    if (event.gapCode === 'CAPTURE_GAP' && event.detail === 'pause_input') {
+      this.warn('PAUSE_INPUT_IGNORED',
+        '暂停期间有点击、滚动或悬停没有记入流程；缺口保留，这些操作需要恢复后重新录制');
+      return;
+    }
     if (event.gapCode !== 'STALE_CAPTURE') return;
     if (event.detail === 'tap_interrupted') {
       this.warn('STALE_CAPTURE_TAP_INTERRUPTED',
