@@ -207,32 +207,37 @@ struct RecordingHudLayoutTests {
         CGRect(x: 0, y: 0, width: width, height: height)
     }
 
-    /// The original misalignment: the pause glyph sat higher than the stop
-    /// glyph because the two icons were drawn in boxes that started at an
-    /// offset from the plate's centre while the hint row pushed the row up.
-    /// Every button must now share one top edge and one centre line.
+    /// One row, left to right: the pause button, then `⌃⌥P`, then a gap,
+    /// then the stop button, then `esc`. Every piece shares the plate's
+    /// midline, and nothing overlaps anything.
     static func thePauseAndStopButtonsShareOneRow() {
         let frames = IndicatorControlsLayout.frames(plate: plate(), recording: true)
-        guard let pause = frames.pause else {
-            check(false, "recording has no pause button frame")
+        guard let pause = frames.pause, let pauseHint = frames.pauseHint else {
+            check(false, "recording has no pause button or hint frame")
             return
         }
         check(pause.minY == frames.stop.minY,
               "pause top \(pause.minY) vs stop top \(frames.stop.minY): icons are not aligned")
         check(pause.midY == frames.stop.midY,
               "pause midY \(pause.midY) vs stop midY \(frames.stop.midY): icons are not on one line")
+        check(abs(pause.midY - plate().midY) <= 0.001,
+              "pose button midY \(pause.midY) vs plate midY \(plate().midY)")
         check(pause.width == frames.stop.width && pause.height == frames.stop.height,
               "pause \(fps(pause)) and stop \(fps(frames.stop)) have different sizes")
         check(pause.width == IndicatorControlsLayout.buttonSize,
               "pause width \(pause.width) is not the button size")
-        check(abs(frames.stop.minX - pause.maxX - IndicatorControlsLayout.gap) <= 0.001,
-              "gap between pause and stop is \(frames.stop.minX - pause.maxX), expected \(IndicatorControlsLayout.gap)")
-        check(frames.stop.minX > pause.maxX, "the stop button covers the pause button")
+        // pause → pause hint → gap → stop → stop hint
+        check(pause.maxX <= pauseHint.minX,
+              "pause hint starts \(pauseHint.minX) before pause ends \(pause.maxX)")
+        check(pauseHint.maxX <= frames.stop.minX,
+              "stop starts \(frames.stop.minX) before the pause hint ends \(pauseHint.maxX)")
+        check(frames.stop.maxX <= frames.stopHint.minX,
+              "stop hint starts \(frames.stopHint.minX) before stop ends \(frames.stop.maxX)")
     }
 
-    /// Each button has a hint underneath: the stop button draws `esc`, and
-    /// the pause button draws the chord that toggles pause. The two hints
-    /// share one row and are centred under their own button.
+    /// Each button's hint sits to the right of its icon on the same line:
+    /// `⌃⌥P` beside the pause button, `esc` beside the stop button. Both
+    /// hints are the same height and vertically centred on the icons' line.
     static func bothButtonsCarryTheirHintUnderneath() {
         let frames = IndicatorControlsLayout.frames(plate: plate(), recording: true)
         guard let pause = frames.pause, let pauseHint = frames.pauseHint else {
@@ -249,31 +254,26 @@ struct RecordingHudLayoutTests {
               "a custom pause chord does not render as ⌃⌥X")
         check(SessionHotkeyShortcut.describe(SessionHotkey.Chord(id: 2, keyCode: 35, modifiers: SessionHotkeyShortcut.commandMask | SessionHotkeyShortcut.shiftMask)) == "⇧⌘P",
               "modifier order is not ⌃⌥⇧⌘")
-        check(pauseHint.minY == frames.stopHint.minY,
-              "pause hint top \(pauseHint.minY) vs stop hint top \(frames.stopHint.minY)")
-        check(pauseHint.size == frames.stopHint.size,
-              "pause hint \(fps(pauseHint)) and stop hint \(fps(frames.stopHint)) differ in size")
-        check(pauseHint.minY >= pause.maxY + IndicatorControlsLayout.hintGap - 0.001,
-              "pause hint overlaps its button: \(fps(pauseHint)) vs \(fps(pause))")
-        check(frames.stopHint.minY >= frames.stop.maxY + IndicatorControlsLayout.hintGap - 0.001,
-              "stop hint overlaps its button: \(fps(frames.stopHint)) vs \(fps(frames.stop))")
-        check(abs(pauseHint.midX - pause.midX) <= 0.001,
-              "pause hint centre \(pauseHint.midX) vs button centre \(pause.midX)")
-        check(abs(frames.stopHint.midX - frames.stop.midX) <= 0.001,
-              "stop hint centre \(frames.stopHint.midX) vs button centre \(frames.stop.midX)")
-        // The hint's own label must fit inside the 24 pt hint frame.
-        for chord in [IndicatorControlsLayout.pauseChord, IndicatorControlsLayout.stopChord] {
-            let label = IndicatorControlsLayout.makeHintLabel()
-            label.stringValue = chord
-            let fitted = label.fittingSize
-            check(fitted.width <= IndicatorControlsLayout.buttonSize,
-                  "hint \(chord) measures \(fitted.width) wider than the \(IndicatorControlsLayout.buttonSize) pt frame")
+
+        for (hint, button, label) in [(pauseHint, pause, "pause"), (frames.stopHint, frames.stop, "stop")] {
+            check(hint.minX >= button.maxX + IndicatorControlsLayout.hintGap - 0.001,
+                  "\(label) hint \(fps(hint)) overlaps its button \(fps(button))")
+            check(abs(hint.midY - plate().midY) <= 0.5,
+                  "\(label) hint midY \(hint.midY) vs plate midY \(plate().midY)")
         }
+        check(abs(pauseHint.midY - frames.stopHint.midY) <= 0.001,
+              "pause hint midY \(pauseHint.midY) vs stop hint \(frames.stopHint.midY)")
+        check(pauseHint.height == IndicatorControlsLayout.hintLineHeight
+                  && frames.stopHint.height == IndicatorControlsLayout.hintLineHeight,
+              "hint height \(pauseHint.height)/\(frames.stopHint.height) vs \(IndicatorControlsLayout.hintLineHeight)")
+        // The hint text uses the recording label's system font, just smaller.
+        check(IndicatorControlsLayout.hintFont.familyName == IndicatorLayout.font.familyName,
+              "hint font \(IndicatorControlsLayout.hintFont.fontName) vs label \(IndicatorLayout.font.fontName)")
     }
 
-    /// The whole strip (buttons + hints) sits inside the plate and is centred
-    /// vertically as one piece, so neither the icons nor the hint row hug the
-    /// plate's top or bottom edge.
+    /// The whole strip (buttons + hints beside them) sits inside the plate,
+    /// vertically centred on the plate midline, and ends at the trailing
+    /// padding.
     static func theControlStripSitsInsideThePlateAndCentresAsARow() {
         for width in [CGFloat(240), 200, 320, 520] {
             let hud = plate(width, 44)
@@ -294,8 +294,8 @@ struct RecordingHudLayoutTests {
         }
     }
 
-    /// Replay has no pause button, so the stop button keeps the right-hand
-    /// column the recording's stop button uses and the hint stays under it.
+    /// Replay has no pause button, so it draws only the stop button with
+    /// `esc` beside it, at the same trailing position recording uses.
     static func replayKeepsTheStopButtonWhereRecordingDrawsIt() {
         let recording = IndicatorControlsLayout.frames(plate: plate(), recording: true)
         let replay = IndicatorControlsLayout.frames(plate: plate(), recording: false)
@@ -305,9 +305,11 @@ struct RecordingHudLayoutTests {
               "replay stop \(fps(replay.stop)) moved from recording stop \(fps(recording.stop))")
         check(replay.stopHint == recording.stopHint,
               "replay stop hint \(fps(replay.stopHint)) moved from \(fps(recording.stopHint))")
-        check(IndicatorControlsLayout.width(recording: true) == 2 * IndicatorControlsLayout.buttonSize + IndicatorControlsLayout.gap,
+        let pausePart = IndicatorControlsLayout.buttonSize + IndicatorControlsLayout.hintGap + IndicatorControlsLayout.hintWidth(IndicatorControlsLayout.pauseChord)
+        let stopPart = IndicatorControlsLayout.buttonSize + IndicatorControlsLayout.hintGap + IndicatorControlsLayout.hintWidth(IndicatorControlsLayout.stopChord)
+        check(IndicatorControlsLayout.width(recording: true) == pausePart + IndicatorControlsLayout.gap + stopPart,
               "recording strip width is \(IndicatorControlsLayout.width(recording: true))")
-        check(IndicatorControlsLayout.width(recording: false) == IndicatorControlsLayout.buttonSize,
+        check(IndicatorControlsLayout.width(recording: false) == stopPart,
               "replay strip width is \(IndicatorControlsLayout.width(recording: false))")
     }
 
@@ -323,10 +325,10 @@ struct RecordingHudLayoutTests {
                 let frames = IndicatorControlsLayout.frames(plate: hud, recording: recording)
                 let p = IndicatorControlsLayout.placement(plate: hud, recording: recording)
                 // The strip window covers everything it draws, in plate space.
-                let stripWidth = IndicatorControlsLayout.width(recording: recording)
-                check(p.window.width == stripWidth, "\(name): strip window is \(p.window.width) wide, expected \(stripWidth)")
-                check(p.window.height == IndicatorControlsLayout.rowHeight,
-                      "\(name): strip window is \(p.window.height) high, expected \(IndicatorControlsLayout.rowHeight)")
+                let strip = IndicatorControlsLayout.stripWindow(frames: frames, recording: recording)
+                check(p.window.width == strip.size.width, "\(name): strip window is \(p.window.width) wide, expected \(strip.size.width)")
+                check(p.window.height == strip.size.height,
+                      "\(name): strip window is \(p.window.height) high, expected \(strip.size.height)")
                 let drawn = frames.stop.union(frames.stopHint)
                     .union(frames.pause ?? .null).union(frames.pauseHint ?? .null)
                 check(p.pause == nil && p.pauseHint == nil || recording,
@@ -335,11 +337,9 @@ struct RecordingHudLayoutTests {
                       "\(name): strip window x \(fps(p.window)) does not cover \(fps(drawn))")
                 check(p.window.minY == drawn.minY && p.window.maxY == drawn.maxY,
                       "\(name): strip window y \(fps(p.window)) does not cover \(fps(drawn))")
-                // The strip window sits inside the plate and is vertically
-                // centred on the plate's midline.
                 check(p.window.minX >= hud.minX && p.window.maxX <= hud.maxX,
                       "\(name): strip window \(fps(p.window)) leaves the plate \(fps(hud))")
-                check(abs(p.window.midY - hud.midY) <= 0.001,
+                check(abs(p.window.midY - hud.midY) <= 0.5,
                       "\(name): strip midY \(p.window.midY) vs plate midY \(hud.midY)")
                 check(abs((hud.maxX - p.window.maxX) - IndicatorControlsLayout.trailingPadding) <= 0.001,
                       "\(name): strip window is \(hud.maxX - p.window.maxX) from the plate's trailing edge")
@@ -365,27 +365,22 @@ struct RecordingHudLayoutTests {
                 expect(frames.pauseHint, p.pauseHint, "pause hint")
                 expect(frames.stop, p.stop, "stop button")
                 expect(frames.stopHint, p.stopHint, "stop hint")
-                // The real view frames share one button row and one hint row,
-                // and no pair of them overlaps: buttons side by side with the
-                // gap, hints under their own buttons with the gap.
-                check(p.stop.minY == (p.pause?.minY ?? p.stop.minY),
-                      "\(name): stop button y \(p.stop.minY) vs pause \(String(describing: p.pause?.minY))")
-                check(p.stopHint.minY == (p.pauseHint?.minY ?? p.stopHint.minY),
-                      "\(name): stop hint y \(p.stopHint.minY) vs pause hint \(String(describing: p.pauseHint?.minY))")
+                // Everything in the strip sits on one line: the buttons share
+                // one centre line, each hint sits to the right of its button,
+                // nothing overlaps.
                 check(p.stop.midY == (p.pause?.midY ?? p.stop.midY),
                       "\(name): the buttons are not on one centre line")
-                check(p.stopHint.maxY <= p.stop.minY - IndicatorControlsLayout.hintGap + 0.001,
-                      "\(name): stop hint \(fps(p.stopHint)) overlaps its button \(fps(p.stop))")
-                check(p.stopHint.midX == p.stop.midX, "\(name): stop hint is not centred on its button")
+                check(abs(p.stopHint.midY - p.stop.midY) <= 1,
+                      "\(name): stop hint \(fps(p.stopHint)) is not on the button line \(fps(p.stop))")
                 if let pause = p.pause, let pauseHint = p.pauseHint {
-                    check(pauseHint.maxY <= pause.minY - IndicatorControlsLayout.hintGap + 0.001,
+                    check(abs(pauseHint.midY - pause.midY) <= 1,
+                          "\(name): pause hint \(fps(pauseHint)) is not on the button line \(fps(pause))")
+                    check(pauseHint.minX >= pause.maxX + IndicatorControlsLayout.hintGap - 0.001,
                           "\(name): pause hint \(fps(pauseHint)) overlaps its button \(fps(pause))")
-                    check(pauseHint.midX == pause.midX, "\(name): pause hint is not centred on its button")
-                    check(p.stop.minX - pause.maxX >= IndicatorControlsLayout.gap - 0.001,
-                          "\(name): buttons overlap or lost their gap: \(fps(pause)) vs \(fps(p.stop))")
-                    check(p.stopHint.minX - pauseHint.maxX >= 0, "\(name): hints overlap")
-                    check(!pause.intersects(p.stopHint) && !p.stop.intersects(pauseHint),
-                          "\(name): a button overlaps the other column's hint")
+                    check(p.stop.minX >= pauseHint.maxX + IndicatorControlsLayout.gap - 0.001,
+                          "\(name): stop \(fps(p.stop)) overlaps the pause hint \(fps(pauseHint))")
+                    check(p.stopHint.minX >= p.stop.maxX + IndicatorControlsLayout.hintGap - 0.001,
+                          "\(name): stop hint \(fps(p.stopHint)) overlaps its button \(fps(p.stop))")
                 } else {
                     check(recording == false, "\(name): recording lost its pause button or hint")
                 }
@@ -393,19 +388,24 @@ struct RecordingHudLayoutTests {
         }
     }
 
-    /// The plate's own text group (dot and label) is centred too: the strip
-    /// keeps its distance from a plate only 240 pt wide as it is, and the
-    /// controls never overlap the label's frame, so nothing drawn in the plate
-    /// sits under a control.
+    /// Left/right layout: dot + label are pinned to the leading edge, the
+    /// button strip is pinned to the trailing edge, and the label clamps so
+    /// the controls never overlap the label's frame.
     static func thePlateKeepsTheStripClearOfTheLabel() {
         for (text, width) in [(running, CGFloat(240)), (paused, 240), (running, 320)] {
             let hud = plate(width, 44)
-            let label = IndicatorLayout.frames(hud: hud, text: size(text))
+            let label = IndicatorLayout.frames(hud: hud, text: size(text), recording: true)
             let p = IndicatorControlsLayout.placement(plate: hud, recording: true)
             guard let pause = p.pause, let pauseHint = p.pauseHint else {
                 check(false, "w=\(width) \(text): missing pause frames")
                 continue
             }
+            check(label.dot.minX == hud.minX + IndicatorLayout.padding,
+                  "w=\(width) \(text): dot starts at \(label.dot.minX), not the leading padding")
+            check(abs(label.dot.midY - hud.midY) <= 1,
+                  "w=\(width) \(text): dot midY \(label.dot.midY) vs plate midY \(hud.midY)")
+            check(abs(label.label.midY - hud.midY) <= 1,
+                  "w=\(width) \(text): label midY \(label.label.midY) vs plate midY \(hud.midY)")
             // Translate the view frames back into plate space.
             func back(_ view: CGRect) -> CGRect {
                 CGRect(x: view.minX + p.window.minX, y: p.window.maxY - view.maxY,
