@@ -183,7 +183,8 @@ enum IndicatorControlsLayout {
     static let hintLineHeight: CGFloat = ceil(hintFont.ascender - hintFont.descender + hintFont.leading)
 
     /// Width of the strip: each part is `[icon][gap][hint]`, parts separated
-    /// by `gap`. Replay has only the stop button.
+    /// by `gap`. Recording draws pause (`⌃⌥P`) then stop (`esc`); replay draws
+    /// only the stop part (`esc`).
     static func width(recording: Bool) -> CGFloat { width(pauseHint: pauseChord, stopHint: stopChord, recording: recording) }
 
     static func width(pauseHint: String, stopHint: String, recording: Bool) -> CGFloat {
@@ -239,7 +240,10 @@ enum IndicatorControlsLayout {
     ///
     /// The strip is the plate's trailing corner, inset by `trailingPadding`.
     /// Every icon and its hint share one vertical centre: the plate's midline.
-    /// Pause (icon then `⌃⌥P`), a gap, then stop (icon then `esc`).
+    /// Recording draws pause (icon then `⌃⌥P`), a gap, then stop (icon then
+    /// `esc`); replay draws only stop (icon then `esc`) at the same trailing
+    /// position. The dot and label are leading-aligned by `IndicatorLayout`,
+    /// so replay's dot, label and stop button also share one row.
     static func frames(plate: CGRect, recording: Bool) -> Frames {
         let buttonY = plate.midY - buttonSize / 2
         // The label's ascender/descender are not centred on its box: a hint is
