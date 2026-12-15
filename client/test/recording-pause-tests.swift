@@ -21,11 +21,13 @@ struct RecordingPauseTests {
         theHelperPausePathCoversPressAcrossResume()
         theHelperPausePathNamesClickScrollAndHover()
         theHelperPausePathIsCleanWithoutGestureOrInput()
+        aGestureCutPlusPausedInputEmitsBothGapsOnce()
+        aGesturePauseFollowedByAnotherPauseIsClean()
         aDialogThatOpensAndClosesInsideThePauseIsNotReported()
         aDialogChangeAtResumeIsReportedOnceBeforeFocus()
         replayRegistersNoPauseChord()
         let helperCount = HelperPausePathIntegration.run()
-        print("Recording pause: \(16 + helperCount)/\(16 + helperCount) passed")
+        print("Recording pause: \(18 + helperCount)/\(18 + helperCount) passed")
     }
 
     static func emissions(_ transition: RecordingPause.Transition) -> [RecordingPause.Emission] {
@@ -161,7 +163,7 @@ struct RecordingPauseTests {
         pause.notePausedInput(isJoinedRelease: false)
         let resumed = pause.resume(at: 13.0)
         check(RecordingPause.steps(resumed, resuming: true) ==
-              [.boundary, .refreshSystemDialog, .clearTargetFrontmost, .refreshFocus],
+              [.boundary, .gap("pause_input"), .refreshSystemDialog, .clearTargetFrontmost, .refreshFocus],
               "resume steps \(RecordingPause.steps(resumed, resuming: true))")
         // A clean pause over a settled pointer: still both refreshes on resume.
         var clean = RecordingPause()
@@ -196,15 +198,17 @@ struct RecordingPauseTests {
     /// helper's `togglePause` calls: the state, pointer reset and the steps
     /// the helper applies, in order.
     static func toggle(_ state: inout RecordingPause, _ pointer: inout RecordingPointer,
-                       at now: TimeInterval, visible: Bool? = false, reading: Bool = true,
-                       refreshDialog: Bool = false)
+                       at now: TimeInterval, dialog: PauseToggle.DialogStep = .none)
         -> [RecordingPause.Step] {
-        let outcome = PauseToggle.run(state: state, pointer: pointer, at: now,
-                                      visible: visible, reading: reading,
-                                      refreshDialog: refreshDialog)
+        let outcome = PauseToggle.run(state: state, pointer: pointer, at: now, dialogStep: dialog)
         state = outcome.state
         pointer = outcome.pointer
         return outcome.steps
+    }
+
+    /// The resume's dialog answer from one reading, as the helper computes it.
+    static func resumeDialog(visible: Bool?, reading: Bool) -> PauseToggle.DialogStep {
+        PauseToggle.dialogStep(visible: visible, reading: reading)
     }
 
     static func sample(_ ms: UInt64, _ x: CGFloat, number: Int64 = 1) -> PointerSample {
@@ -328,14 +332,59 @@ struct RecordingPauseTests {
         var state = RecordingPause()
         var pointer = RecordingPointer()
         check(toggle(&state, &pointer, at: 10.0) == [.boundary])
-        let steps = toggle(&state, &pointer, at: 12.0, refreshDialog: false)
+        let steps = toggle(&state, &pointer, at: 12.0)
         check(steps == [.boundary, .clearTargetFrontmost, .refreshFocus],
               "clean resume steps \(steps)")
     }
 
+    /// A gesture cut at the pause plus extra input during the pause is two
+    /// facts: the pause names the cut gesture once (`pause_gesture`), the
+    /// resume names the ignored input (`pause_input`), and neither is
+    /// repeated. A release that joins the cut gesture is not paused input.
+    static func aGestureCutPlusPausedInputEmitsBothGapsOnce() {
+        var state = RecordingPause()
+        var pointer = RecordingPointer()
+        check(pointer.press(sample(0, 135), button: 0) == .awaitingRelease)
+        check(toggle(&state, &pointer, at: 10.0) == [.boundary, .gap("pause_gesture")])
+        // A separate click during the pause (not the cut press's release) is
+        // ordinary paused input.
+        state.notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: .down, state: state))
+        state.notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: .up, state: state))
+        check(state.pausedInput, "a separate paused click was dropped")
+        let resumed = toggle(&state, &pointer, at: 12.0)
+        check(resumed == [.boundary, .gap("pause_input"), .clearTargetFrontmost, .refreshFocus],
+              "gesture plus paused input resume steps \(resumed)")
+        check(!state.paused && !state.pausedInput && !state.openGestureCutAtPause && !state.gestureGapEmitted,
+              "pause state survived the resume")
+
+        // The joined release alone stays one gap (the gesture gap): no input gap.
+        var joined = RecordingPause()
+        var joinedPointer = RecordingPointer()
+        check(joinedPointer.press(sample(0, 135), button: 0) == .awaitingRelease)
+        check(toggle(&joined, &joinedPointer, at: 10.0) == [.boundary, .gap("pause_gesture")])
+        joined.notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: .up, state: joined))
+        check(toggle(&joined, &joinedPointer, at: 11.0) == [.boundary, .clearTargetFrontmost, .refreshFocus],
+              "a joined release was named as paused input too")
+    }
+
+    /// A gesture pause followed by a second pause with paused input: the
+    /// first pause's `pause_gesture` is not carried into the second pause.
+    static func aGesturePauseFollowedByAnotherPauseIsClean() {
+        var state = RecordingPause()
+        var pointer = RecordingPointer()
+        check(pointer.press(sample(0, 135), button: 0) == .awaitingRelease)
+        check(toggle(&state, &pointer, at: 10.0) == [.boundary, .gap("pause_gesture")])
+        check(toggle(&state, &pointer, at: 10.5) == [.boundary, .clearTargetFrontmost, .refreshFocus])
+        check(toggle(&state, &pointer, at: 11.0) == [.boundary])
+        state.notePausedInput(isJoinedRelease: false)
+        let resumed = toggle(&state, &pointer, at: 12.0)
+        check(resumed == [.boundary, .gap("pause_input"), .clearTargetFrontmost, .refreshFocus],
+              "second pause steps \(resumed)")
+    }
+
     /// A system dialog that opens and closes entirely inside the pause is net
     /// unchanged at the resume: the pause itself never reads the dialog (the
-    /// transition only cuts the chunk), so the resume asks once with
+    /// transition only cuts the chunk), so the resume reads once with
     /// `visible == reading` (both false) and PauseToggle drops the dialog step:
     /// no system_dialog event and no manual checkpoint. The paused input is
     /// still named by the pause_input gap.
@@ -344,39 +393,47 @@ struct RecordingPauseTests {
         var pointer = RecordingPointer()
         check(toggle(&state, &pointer, at: 10.0) == [.boundary])
         state.notePausedInput(isJoinedRelease: false)
-        // At resume the dialog is false again, same as the last reading.
-        let steps = toggle(&state, &pointer, at: 12.0, refreshDialog: false)
+        // At resume the dialog is false again, same as the last reading:
+        // one read, dialogStep says none.
+        let dialog = resumeDialog(visible: false, reading: false)
+        check(dialog == .none, "net-unchanged dialog produced \(dialog)")
+        let steps = toggle(&state, &pointer, at: 12.0, dialog: dialog)
         check(!steps.contains(.refreshSystemDialog), "net-unchanged dialog must not emit: \(steps)")
         check(steps == [.boundary, .gap("pause_input"), .clearTargetFrontmost, .refreshFocus],
               "net-unchanged dialog resume steps \(steps)")
     }
 
     /// A dialog whose visibility changed during the pause is reported once at
-    /// the resume, after the boundary/gap and before the focus refresh.
+    /// the resume, after the boundary/gap and before the focus refresh. The
+    /// same reading PauseToggle compared is the one refreshSystemDialog
+    /// reuses, so the two cannot disagree.
     static func aDialogChangeAtResumeIsReportedOnceBeforeFocus() {
         var state = RecordingPause()
         var pointer = RecordingPointer()
         check(toggle(&state, &pointer, at: 10.0) == [.boundary])
         // Opened during the pause and still visible at resume: false → true.
-        // (reading is the last value the stream saw, false.)
-        let opened = toggle(&state, &pointer, at: 12.0, visible: true, reading: false, refreshDialog: true)
+        let openedDialog = resumeDialog(visible: true, reading: false)
+        check(openedDialog == .refresh(visible: true), "opened dialog answer \(openedDialog)")
+        let opened = toggle(&state, &pointer, at: 12.0, dialog: openedDialog)
         check(opened == [.boundary, .refreshSystemDialog, .clearTargetFrontmost, .refreshFocus],
               "opened dialog steps \(opened)")
-        // Unreadable at resume: the step stays, and refreshSystemDialog itself
-        // decides from its read (it cannot know a change, so it is a no-op).
+        // Unreadable at resume (visible nil): no step; the helper cannot know a
+        // change, so refreshSystemDialog emits nothing.
         var again = RecordingPause()
         var p2 = RecordingPointer()
         _ = toggle(&again, &p2, at: 20.0)
-        // Unreadable at resume (visible nil): the step is skipped here; the
-        // helper's refreshSystemDialog itself sees nil and changes nothing.
-        let unknown = toggle(&again, &p2, at: 21.0, visible: nil, refreshDialog: true)
+        let unknownDialog = resumeDialog(visible: nil, reading: false)
+        check(unknownDialog == .none, "unreadable dialog answer \(unknownDialog)")
+        let unknown = toggle(&again, &p2, at: 21.0, dialog: unknownDialog)
         check(unknown == [.boundary, .clearTargetFrontmost, .refreshFocus],
               "unreadable dialog steps \(unknown)")
         // Dialog closed while paused and gone at resume: true → false.
         var closing = RecordingPause()
         var p3 = RecordingPointer()
-        _ = toggle(&closing, &p3, at: 30.0, visible: true, reading: false, refreshDialog: true)
-        let closed = toggle(&closing, &p3, at: 32.0, visible: false, reading: true, refreshDialog: true)
+        _ = toggle(&closing, &p3, at: 30.0)
+        let closedDialog = resumeDialog(visible: false, reading: true)
+        check(closedDialog == .refresh(visible: false), "closed dialog answer \(closedDialog)")
+        let closed = toggle(&closing, &p3, at: 32.0, dialog: closedDialog)
         check(closed == [.boundary, .refreshSystemDialog, .clearTargetFrontmost, .refreshFocus],
               "closed dialog steps \(closed)")
     }
@@ -425,16 +482,20 @@ final class HelperPausePathIntegration {
         return helper.pauseInputResumeInput() + helper.pressThenLateRelease() + helper.cleanPause()
     }
 
-    /// pause → input while paused → resume → input after resume.
+    /// pause → input while paused → resume → input after resume, all pointer
+    /// input through the helper's real `receive(_:)`/`receivePointer` path.
     func pauseInputResumeInput() -> Int {
         capture.startForTest(now: 10.0)
         capture.togglePauseForTest(at: 10.0, dialogVisible: false)
         check(rowKinds() == ["boundary"], "pause rows \(rowKinds())")
         check(capture.testPauseState.paused, "pause did not take")
-        // Click (down, up), a scroll/hover note while paused: all paused input.
-        capture.pausedPointerForTest(eventKind: .down, sample: sample(1, 100))
-        capture.pausedPointerForTest(eventKind: .up, sample: sample(2, 100))
-        capture.notePausedScrollOrHoverForTest()
+        // Click (down, up) while paused through the real receive path: both are
+        // paused input, named once at the resume; no row while paused.
+        rowsCleanup()
+        let pausedDown = capture.receivePointerForTest(eventKind: .down, sample: sample(1, 100, number: 1))
+        let pausedUp = capture.receivePointerForTest(eventKind: .up, sample: sample(2, 100, number: 1))
+        check(pausedDown == .paused && pausedUp == .paused, "paused click reasons \(pausedDown) \(pausedUp)")
+        check(rowKinds().isEmpty, "paused click emitted rows: \(rowKinds())")
         check(!capture.testPointer.hasOpenGesture, "paused pointer input touched the pointer state")
         // A dialog read while paused (the session timer does not ask) is
         // skipped; the resume asks once, net unchanged → no system_dialog row.
@@ -447,21 +508,29 @@ final class HelperPausePathIntegration {
         check(!afterResume.contains("system_dialog"), "net-unchanged dialog reported: \(afterResume)")
         check(!capture.testPauseState.paused, "resume did not take")
         // Input after the resume: a fresh press/release is accepted.
-        capture.pausedPointerForTest(eventKind: .down, sample: sample(3, 100, number: 3))
+        rowsCleanup()
+        let freshDown = capture.receivePointerForTest(eventKind: .down, sample: sample(3, 100, number: 3))
+        check(freshDown == .awaitingRelease, "press after resume reason \(freshDown)")
         check(capture.testPointer.hasOpenGesture, "press after resume not open")
-        capture.pausedPointerForTest(eventKind: .up, sample: sample(4, 100, number: 3))
+        let freshUp = capture.receivePointerForTest(eventKind: .up, sample: sample(4, 100, number: 3))
+        check(freshUp == .accepted, "release after resume reason \(freshUp)")
         check(!capture.testPointer.hasOpenGesture, "release after resume did not close")
+        let afterClick = rowKinds()
+        check(afterClick.contains("click"), "press/release after resume did not emit a click: \(afterClick)")
         return 1
     }
 
     /// Press before pause, released only after resume: the pause names the
-    /// gesture once, the late release is an unmatched one, the resume does
-    /// not repeat the gesture gap.
+    /// gesture once, the late release goes through the helper's real
+    /// `receivePointer`, is an unmatched release (dropped: no rows, no gap, no
+    /// pointer change), and the resume does not repeat the gesture gap.
     func pressThenLateRelease() -> Int {
         let h = HelperPausePathIntegration()
         h.capture.startForTest(now: 10.0)
-        h.capture.pausedPointerForTest(eventKind: .down, sample: sample(5, 100))
+        let down = h.capture.receivePointerForTest(eventKind: .down, sample: sample(5, 100, number: 5))
+        check(down == .awaitingRelease, "press before pause reason \(down)")
         check(h.capture.testPointer.hasOpenGesture, "press not open")
+        h.rowsCleanup()
         h.capture.togglePauseForTest(at: 10.2, dialogVisible: false)
         check(h.rowKinds() == ["boundary", "gap:pause_gesture"], "pause rows \(h.rowKinds())")
         check(!h.capture.testPointer.hasOpenGesture, "pointer not reset at pause")
@@ -471,9 +540,23 @@ final class HelperPausePathIntegration {
         check(resume.first == "boundary", "resume first \(resume)")
         check(!resume.contains("gap:pause_gesture"), "resume repeated gesture gap: \(resume)")
         check(!resume.contains("gap:pause_input"), "late release counted as paused input: \(resume)")
-        // The late release arrives as an unmatched release and is dropped.
-        h.capture.pausedPointerForTest(eventKind: .up, sample: sample(6, 100))
+        // The late release arrives through receivePointer (unmatched up): it
+        // emits nothing at all, including no gap and no system_dialog row.
+        let before = h.box.rows.count
+        let late = h.capture.receivePointerForTest(eventKind: .up, sample: sample(6, 100, number: 5))
+        check(late == .unmatchedUp, "late release went through \(late), not the unmatched-up drop")
+        check(h.box.rows.count == before, "late release emitted rows: \(h.rowKinds())")
         check(!h.capture.testPointer.hasOpenGesture, "late release changed pointer")
+        // A later pause with no input is clean again: the late release did not
+        // leave paused input behind.
+        h.rowsCleanup()
+        h.capture.togglePauseForTest(at: 11.0, dialogVisible: false)
+        check(h.rowKinds() == ["boundary"], "pause after late release: \(h.rowKinds())")
+        h.rowsCleanup()
+        h.capture.togglePauseForTest(at: 11.2, dialogVisible: false)
+        let secondResume = h.rowKinds()
+        check(secondResume.first == "boundary" && !secondResume.contains("gap:pause_input") &&
+              !secondResume.contains("gap:pause_gesture"), "second resume rows \(secondResume)")
         return 1
     }
 

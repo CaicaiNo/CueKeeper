@@ -94,14 +94,18 @@ test('a pause boundary is emitted at the transition and a resume refreshes dialo
   // The transition itself is PauseToggle.run (the seam the offline integration
   // test also drives); togglePause must apply its steps at once rather than
   // keeping a pending flag.
-  assert.match(recorder, /let outcome = PauseToggle\.run\(state: pauseState, pointer: pointer, at: at,/,
+  assert.match(recorder, /let outcome = PauseToggle\.run\(state: pauseState, pointer: pointer, at: at, dialogStep: dialogStep\)/,
     'the pause toggle computes its transition through the PauseToggle seam');
-  assert.match(recorder, /applyPauseSteps\(outcome\.steps\)/,
+  assert.match(recorder, /applyPauseSteps\(outcome\.steps, dialogVisible: visible\)/,
     'the pause toggle applies its own steps at the transition');
   assert.match(recorder, /func togglePauseForTest\(at now: TimeInterval, dialogVisible: Bool\)/,
     'the offline integration seam drives the same togglePause');
-  assert.match(recorder, /case \.refreshSystemDialog:\s*\n\s*refreshSystemDialog\(whilePaused: true\)/,
-    'the resume reads the system dialog while paused, without the paused guard that skips it');
+  assert.match(recorder, /func receivePointerForTest\(eventKind: PointerObservation\.Event,\s*\n\s*sample: PointerSample\) -> PointerObservation\.Reason/,
+    'the offline integration seam drives the real receive/receivePointer path');
+  assert.match(recorder, /PauseToggle\.dialogStep\(visible: visible, reading: systemDialogVisible\)/,
+    'the resume reads the dialog once and reuses that reading for the step and the emit');
+  assert.match(recorder, /case \.refreshSystemDialog:\s*\n\s*refreshSystemDialog\(whilePaused: true, visible: dialogVisible\)/,
+    'the resume reads the system dialog while paused, without the paused guard that skips it, reusing its one reading');
   assert.match(recorder, /case \.refreshFocus:\s*\n\s*refreshFocus\(\)/,
     'the resume refreshes the focus');
   assert.match(recorder, /case \.clearTargetFrontmost:\s*\n\s*targetIsFrontmost = false/,

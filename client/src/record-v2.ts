@@ -3780,7 +3780,7 @@ export class GlobalRecording {
     // that the recording lost track of the screen.
     if (event.gapCode === 'CAPTURE_GAP' && event.detail === 'pause_gesture') {
       this.warn('PAUSE_GESTURE_CUT',
-        '录制暂停时有一个按下或拖拽还没松开；那一笔被暂停切断，只会记这一条缺口，恢复时不会重复；没有记入流程。缺口保留，暂停后的记录从暂停继续处开始');
+        '录制暂停时有一个按下或拖拽还没松开；那一笔被暂停切断，只会记这一条缺口，恢复时不会重复；没有记入流程。缺口保留，暂停后的记录从暂停继续处开始。暂停期间若另有输入，恢复时还会再记一条暂停输入缺口');
       return;
     }
     if (event.gapCode === 'CAPTURE_GAP' && event.detail === 'pause_input') {

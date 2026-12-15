@@ -22,8 +22,11 @@ import Foundation
 ///     second `pause_gesture` for the same cut. A pause over a settled pointer
 ///     emits no gap by itself.
 ///   - Input that arrives while paused (a click, scroll, a hover sample, a new
-///     press) is ignored; the resume emits a `pause_input` gap (unless the pause
-///     already opened a `pause_gesture` gap for the interval). A release that
+///     press) is ignored; the resume emits a `pause_input` gap right after its
+///     boundary. When the pause already opened a `pause_gesture` gap and more
+///     input arrived while paused, the resume emits `pause_input` too: the
+///     gesture gap names the cut press/drag, the input gap names the other
+///     input that was ignored, and they are separate facts. A release that
 ///     joins the press from before the pause is that one click pressed across
 ///     the pause, not paused input: the engine sees its press `t` and its
 ///     `seen`, apart, and the pause already named the gesture it cut. A late
@@ -135,20 +138,21 @@ struct RecordingPause: Equatable {
     }
 
     /// Resumes the recording at `now`; the boundary closes the chunk before the
-    /// resume first.
+    /// resume first. A `pause_input` gap follows when input arrived while
+    /// paused (even if the pause already emitted a `pause_gesture` for the
+    /// cut gesture); `pause_gesture` is never emitted again.
     mutating func resume(at now: TimeInterval) -> Transition {
         guard let pausedAt else { return Transition(boundary: false, gap: nil) }
         totalPaused += max(0, now - pausedAt)
         self.pausedAt = nil
-        let gesture = openGestureCutAtPause
-        let gestureGap = gestureGapEmitted
         let input = pausedInput
         openGestureCutAtPause = false
         gestureGapEmitted = false
         pausedInput = false
         // The pause already named the gesture it cut; a resume never repeats
-        // that gap. Only paused input that has no gesture gap yet is named here.
-        if input && !(gesture && gestureGap) { return Transition(boundary: true, gap: "pause_input") }
+        // that gap. Paused input is named here even when a gesture gap was
+        // emitted at the pause: the two gaps name different input.
+        if input { return Transition(boundary: true, gap: "pause_input") }
         return Transition(boundary: true, gap: nil)
     }
 

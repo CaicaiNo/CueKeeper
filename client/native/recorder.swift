@@ -447,14 +447,19 @@ final class Capture {
     /// during the pause, when the session never asked, so the resume asks
     /// before its first event is judged.
     @discardableResult
-    private func refreshSystemDialog(whilePaused: Bool = false) -> Bool {
+    private func refreshSystemDialog(whilePaused: Bool = false, visible preset: Bool? = nil) -> Bool {
         if !whilePaused {
             // Finish an in-flight pointer action first. It may be what opened
             // the dialog, even if its button-up is still in the event queue.
             guard pauseState.pausedAt == nil, pendingPointEvidence == nil else { return false }
         }
-        guard global, started != nil, !stopped,
-              let visible = SystemDialog.isVisible(), visible != systemDialogVisible else { return false }
+        guard global, started != nil, !stopped else { return false }
+        // One read per transition: the resume's PauseToggle already read the
+        // dialog to decide whether its step runs; that reading is reused here
+        // so the comparison and the emitted change never disagree (TOCTOU).
+        let visible: Bool
+        if let preset { visible = preset } else if let read = SystemDialog.isVisible() { visible = read } else { return false }
+        guard visible != systemDialogVisible else { return false }
         systemDialogVisible = visible
         hover.reset()
         emit([
@@ -1157,13 +1162,6 @@ final class Capture {
         }
     }
 
-    /// Offline test seam: scroll or hover input while paused goes through the
-    /// same notePausedInput the helper's receiveScroll/receiveHover call.
-    func notePausedScrollOrHoverForTest() {
-        guard pauseState.pausedAt != nil else { return }
-        notePausedInput()
-    }
-
     private func updateIndicator() {
         guard let started else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1260,6 +1258,43 @@ final class Capture {
         togglePause(now: now, dialogVisible: dialogVisible)
     }
 
+    /// Offline test seam: the helper's real `receive(_:_:)` pointer path
+    /// without a tap or a screen. Builds a synthetic pointer event of the
+    /// given kind (mouse down/up/drag) and passes it through the helper's own
+    /// `receive` (which is where the paused branch and the late release's
+    /// unmatched-up drop live). The event carries no posting process, so the
+    /// physical-only filter treats it as hardware input.
+    func receivePointerForTest(eventKind: PointerObservation.Event,
+                               sample: PointerSample) -> PointerObservation.Reason {
+        let type: CGEventType
+        switch eventKind {
+        case .down: type = .leftMouseDown
+        case .up: type = .leftMouseUp
+        case .drag: type = .leftMouseDragged
+        }
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                  mouseCursorPosition: sample.location,
+                                  mouseButton: .left) else { return .beforeReady }
+        event.timestamp = sample.timestamp
+        event.setIntegerValueField(.mouseEventNumber, value: sample.eventNumber)
+        event.setIntegerValueField(.mouseEventClickState, value: sample.clickState)
+        // Synthetic events get a source/target PID (the test process, which
+        // owns neither ownPID... actually ownPID is the test process): clear the
+        // posting/target process fields so the event classifies as hardware.
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        event.setIntegerValueField(.eventTargetUnixProcessID, value: 0)
+        event.flags = []
+        // The CGEvent reports its own location/timestamp fields; the sample
+        // passed in is authoritative for the event number/click state too.
+        lastPointerReason = nil
+        receive(type, event)
+        return lastPointerReason ?? .beforeReady
+    }
+
+    /// The reason `receivePointer` last classified (for the offline test to
+    /// assert the path a pointer event actually took: e.g. `.unmatchedUp`).
+    private var lastPointerReason: PointerObservation.Reason?
+
     private func togglePause(now: TimeInterval? = nil, dialogVisible: Bool? = nil) {
         let at = now ?? ProcessInfo.processInfo.systemUptime
         // A resume closes the pause: its boundary and, if input arrived while
@@ -1269,20 +1304,29 @@ final class Capture {
         // drag short: the pointer state is reset by the transition, and the
         // gap says a gesture was cut. The transition itself comes from
         // PauseToggle, the same seam the offline integration test drives.
-        let visible = dialogVisible ?? (global && started != nil && !stopped ? SystemDialog.isVisible() : nil)
-        let outcome = PauseToggle.run(state: pauseState, pointer: pointer, at: at,
-                                      visible: visible, reading: systemDialogVisible)
+        let resuming = pauseState.pausedAt != nil
+        // The dialog is read once, only for a resume: a pause never reads it
+        // (the stream's dialog state keeps what it last saw). PauseToggle decides
+        // from this same reading whether the resume's refresh step runs, and
+        // refreshSystemDialog reuses it rather than reading again.
+        var dialogStep: PauseToggle.DialogStep = .none
+        var visible: Bool?
+        if resuming {
+            visible = dialogVisible ?? (global && started != nil && !stopped ? SystemDialog.isVisible() : nil)
+            dialogStep = PauseToggle.dialogStep(visible: visible, reading: systemDialogVisible)
+        }
+        let outcome = PauseToggle.run(state: pauseState, pointer: pointer, at: at, dialogStep: dialogStep)
         pauseState = outcome.state
         pointer = outcome.pointer
         if pauseState.pausedAt != nil {
             pendingPointEvidence = nil
             hover.reset()
         }
-        applyPauseSteps(outcome.steps)
+        applyPauseSteps(outcome.steps, dialogVisible: visible)
     }
 
     /// Runs the steps `RecordingPause` lists for one transition, in that order.
-    private func applyPauseSteps(_ steps: [RecordingPause.Step]) {
+    private func applyPauseSteps(_ steps: [RecordingPause.Step], dialogVisible: Bool? = nil) {
         for step in steps {
             switch step {
             case .boundary:
@@ -1290,7 +1334,7 @@ final class Capture {
             case .gap(let detail):
                 emitGap("CAPTURE_GAP", detail: detail)
             case .refreshSystemDialog:
-                refreshSystemDialog(whilePaused: true)
+                refreshSystemDialog(whilePaused: true, visible: dialogVisible)
             case .clearTargetFrontmost:
                 targetIsFrontmost = false
             case .refreshFocus:
@@ -1470,6 +1514,7 @@ final class Capture {
         else { phase = .recording }
         guard traceClicks || phase == .recording else {
             if phase == .paused {
+                lastPointerReason = .paused
                 // A release that joins the press from before the pause is the
                 // one click pressed across the pause, not recorded and not
                 // paused input; anything else here was ignored by the pause.
@@ -1527,6 +1572,7 @@ final class Capture {
         }
         var click: RecordingPointer.Click?
         var drag: RecordingPointer.Drag?
+        defer { if phase == .recording { lastPointerReason = reason } }
         switch reason {
         case .awaitingRelease:
             reason = pointer.press(sample, button: button, modifiers: modifierNames(modifiers))
@@ -1792,13 +1838,28 @@ struct PauseToggleOutcome {
 }
 
 enum PauseToggle {
-    /// `visible` is the system dialog's visibility at this moment (nil when the
-    /// dialogs can be read, or the last known state when it cannot), and
-    /// `reading` is the last visibility the stream reported. The caller
-    /// already decided the transition is taken while recording.
+    /// What the resume's one dialog read found, whether the step runs, and the
+    /// reading itself (reused by refreshSystemDialog so it is read once).
+    enum DialogStep: Equatable {
+        case none
+        case refresh(visible: Bool)
+    }
+
+    /// Whether a resume's dialog step runs, from the one visibility reading
+    /// (nil when the dialogs could not be read) and the last visibility the
+    /// stream reported. A dialog that opened and closed inside the pause is
+    /// net unchanged: no system_dialog event is added (see RecordingPause).
+    static func dialogStep(visible: Bool?, reading: Bool) -> DialogStep {
+        guard let visible, visible != reading else { return .none }
+        return .refresh(visible: visible)
+    }
+
+    /// The helper's pause toggle: the transition, the pointer it leaves, and
+    /// the steps it runs, in order. `dialogStep` is the resume's dialog answer
+    /// (`.none` for a pause). The caller already decided the transition is
+    /// taken while recording.
     static func run(state: RecordingPause, pointer: RecordingPointer,
-                    at now: TimeInterval, visible: Bool?, reading: Bool,
-                    refreshDialog: Bool = true) -> PauseToggleOutcome {
+                    at now: TimeInterval, dialogStep: DialogStep = .none) -> PauseToggleOutcome {
         var next = state
         var nextPointer = pointer
         let transition: RecordingPause.Transition
@@ -1814,11 +1875,7 @@ enum PauseToggle {
         for step in RecordingPause.steps(transition, resuming: resuming) {
             switch step {
             case .refreshSystemDialog:
-                // A dialog that opened and closed inside the pause is net
-                // unchanged: no system_dialog event is added (see RecordingPause).
-                // `refreshDialog` false is the seam's test hook for the helper's
-                // global-only dialog read; the helper always asks.
-                if refreshDialog, let visible, visible != reading { steps.append(step) }
+                if case .refresh = dialogStep { steps.append(step) }
             default:
                 steps.append(step)
             }
