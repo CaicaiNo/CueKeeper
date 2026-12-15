@@ -48,15 +48,13 @@ final class Capture {
     private var tap: CFMachPort?
     private var pointer = RecordingPointer()
     private var hover = HoverRecorder()
-    private var pauseBoundaryPending = false
+    private var pauseState = RecordingPause()
     private var seconds: TimeInterval = 0
     private var readyNotBefore: TimeInterval = 0
     private var indicatorDeadline: TimeInterval = 0
     private var recordingDeadline: Timer?
     private var started: TimeInterval?
     private var startedUptimeNs: UInt64 = 0
-    private var pausedAt: TimeInterval?
-    private var totalPaused: TimeInterval = 0
     private var targetWasFrontmost = false
     private var targetIsFrontmost = false
     private var secureInput = false
@@ -78,8 +76,12 @@ final class Capture {
     private var pendingPointEvidence: GlobalPointerEvidence?
     private var tapGuard = TapGuard()
     private let writer = LineWriter()
+    /// The stream's reader: the pipe in a real session, or the injected sink
+    /// in an offline test. `emit` hands every row here.
+    private let output: (@Sendable ([String: Any]) -> Void)?
     private var systemDialogVisible = false
-    private var escapeTapAvailable = true
+    private var stopHotKeyAvailable = true
+    private var pauseHotKeyAvailable = true
     private var automationDropped = 0
     private var systemDialogDropped = 0
 
@@ -87,7 +89,7 @@ final class Capture {
 
     init(app: String, window: Int, pid: Int32?, bundlePath: String?, global: Bool = false,
          exclude: Set<String> = [], showIndicator: Bool, sound: Bool, traceClicks: Bool,
-         physicalOnly: Bool = false) {
+         physicalOnly: Bool = false, output: (@Sendable ([String: Any]) -> Void)? = nil) {
         self.app = app
         self.window = window
         self.pid = pid
@@ -98,6 +100,7 @@ final class Capture {
         self.sound = sound
         self.traceClicks = traceClicks
         self.physicalOnly = physicalOnly
+        self.output = output
     }
 
     /**
@@ -449,16 +452,28 @@ final class Capture {
         // Focus changes while paused update evidence but never become steps.
         noteFocus(pid: frontmost.processIdentifier, app: app, window: window?.number,
                   title: window?.title, instance: instance,
-                  report: pausedAt == nil)
+                  report: pauseState.pausedAt == nil)
         return frontmost
     }
 
-    private func refreshSystemDialog() {
-        // Finish an in-flight pointer action first. It may be what opened
-        // the dialog, even if its button-up is still in the event queue.
-        guard global, started != nil, !stopped, pausedAt == nil,
-              pendingPointEvidence == nil, let visible = SystemDialog.isVisible(),
-              visible != systemDialogVisible else { return }
+    /// Reads whether a macOS system dialog is on screen and records a change.
+    /// `whilePaused` is for the resume: the dialog may have opened or closed
+    /// during the pause, when the session never asked, so the resume asks
+    /// before its first event is judged.
+    @discardableResult
+    private func refreshSystemDialog(whilePaused: Bool = false, visible preset: Bool? = nil) -> Bool {
+        if !whilePaused {
+            // Finish an in-flight pointer action first. It may be what opened
+            // the dialog, even if its button-up is still in the event queue.
+            guard pauseState.pausedAt == nil, pendingPointEvidence == nil else { return false }
+        }
+        guard global, started != nil, !stopped else { return false }
+        // One read per transition: the resume's PauseToggle already read the
+        // dialog to decide whether its step runs; that reading is reused here
+        // so the comparison and the emitted change never disagree (TOCTOU).
+        let visible: Bool
+        if let preset { visible = preset } else if let read = SystemDialog.isVisible() { visible = read } else { return false }
+        guard visible != systemDialogVisible else { return false }
         systemDialogVisible = visible
         hover.reset()
         emit([
@@ -466,6 +481,7 @@ final class Capture {
             "t": elapsedMs(), "seen": wallClockMs(), "focusGeneration": focusGeneration,
             "secure": IsSecureEventInputEnabled(),
         ])
+        return true
     }
 
     private func wallClockMs() -> Int {
@@ -475,15 +491,13 @@ final class Capture {
     /** Event time: the recording's active clock, with every pause removed. */
     private func elapsedMs() -> Int {
         guard let started else { return 0 }
-        return RecordingClock.activeMs(now: ProcessInfo.processInfo.systemUptime, started: started,
-                                       pausedAt: pausedAt, totalPaused: totalPaused)
+        return pauseState.sample(now: ProcessInfo.processInfo.systemUptime, started: started).activeMs
     }
 
     /** How long the user was paused, reported once the session ends. */
     private func pausedTotalMs() -> Int {
         guard let started else { return 0 }
-        return RecordingClock.pausedMs(now: ProcessInfo.processInfo.systemUptime, started: started,
-                                       pausedAt: pausedAt, totalPaused: totalPaused)
+        return pauseState.sample(now: ProcessInfo.processInfo.systemUptime, started: started).pausedMs
     }
 
     private func excluded(_ app: String?) -> Bool {
@@ -939,7 +953,9 @@ final class Capture {
 
     /// Queues one line for the engine. The callback never waits on the reader:
     /// a blocked `write` inside a tap callback is a tap the system disables.
+    /// An injected offline sink receives the row instead of the pipe.
     func emit(_ object: [String: Any]) {
+        if let output { output(object); return }
         do {
             var line = try JSONSerialization.data(withJSONObject: object)
             line.append(0x0A)
@@ -983,8 +999,9 @@ final class Capture {
         }
     }
 
-    func noteEscapeTap(available: Bool) {
-        escapeTapAvailable = available
+    func noteHotKeys(stop: Bool, pause: Bool) {
+        stopHotKeyAvailable = stop
+        pauseHotKeyAvailable = pause
     }
 
     func prepare(tap: CFMachPort, seconds: TimeInterval) {
@@ -1033,13 +1050,10 @@ final class Capture {
         }
         var indicatorEvidence: Any = false
         if let indicator {
-            // The plate's icon buttons are real controls. They are the only
-            // pause/stop control; the helper listens to no keyboard.
-            indicator.onPause = { [weak self] in
-                guard let self else { return }
-                self.togglePause()
-                self.updateIndicator()
-            }
+            // The plate's icon buttons are real controls for pause/stop; the
+            // two Carbon global hot keys (Esc stop, ⌃⌥P pause) call the same
+            // two actions, so clicking and the chord always land in one place.
+            indicator.onPause = { [weak self] in self?.togglePauseFromControl() }
             indicator.onStop = { [weak self] in self?.stop() }
             if let detail = indicator.show() {
                 stop("INDICATOR_NOT_VISIBLE", detail: detail)
@@ -1084,9 +1098,13 @@ final class Capture {
                                     "keyboardCaptured": false, "global": global, "readyAt": readyAt]
         ready["identity"] = identity
         emit(ready)
-        if !escapeTapAvailable {
+        if !stopHotKeyAvailable {
             warn("ESCAPE_KEY_UNAVAILABLE",
                  detail: "Escape could not be registered; use the HUD stop button")
+        }
+        if !pauseHotKeyAvailable {
+            warn("PAUSE_KEY_UNAVAILABLE",
+                 detail: "The pause chord \(IndicatorControlsLayout.pauseChord) could not be registered; use the HUD pause button")
         }
         refreshSystemDialog()
         refreshFocus()
@@ -1118,13 +1136,52 @@ final class Capture {
         updateIndicator()
     }
 
+    /// Offline test seam: makes the helper look like a running global session
+    /// without opening a tap, a run loop or a panel. It sets the same fields
+    /// `begin` sets at the ready moment; nothing else in production calls it
+    /// (only the pause integration test does).
+    func startForTest(now: TimeInterval) {
+        started = now
+        startedUptimeNs = DispatchTime.now().uptimeNanoseconds
+        targetWasFrontmost = false
+        targetIsFrontmost = false
+        systemDialogVisible = false
+        stopHotKeyAvailable = true
+        pauseHotKeyAvailable = true
+        readyNotBefore = 0
+    }
+
+    /// The helper fields the pause integration test reads and the pause state
+    /// it drives while paused.
+    var testPointer: RecordingPointer {
+        get { pointer }
+        set { pointer = newValue }
+    }
+    var testPauseState: RecordingPause { pauseState }
+
+    /// Offline test seam: one pointer observation through the helper's own
+    /// paused branch, without a real CGEvent or a screen. The paused branch is
+    /// the same expression `receivePointer` uses (through PausePointer); while
+    /// recording it drives the helper's own `pointer` so a press before a pause
+    /// opens the gesture the pause then cuts.
+    func pausedPointerForTest(eventKind: PointerObservation.Event, sample: PointerSample) {
+        if pauseState.pausedAt != nil {
+            notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: eventKind, state: pauseState))
+            return
+        }
+        switch eventKind {
+        case .down: _ = pointer.press(sample, button: 0, modifiers: [])
+        case .drag: _ = pointer.drag(sample, modifiers: [])
+        case .up: _ = pointer.release(sample, modifiers: [])
+        }
+    }
+
     private func updateIndicator() {
         guard let started else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let activeMs = RecordingClock.activeMs(now: now, started: started,
-                                               pausedAt: pausedAt, totalPaused: totalPaused)
-        indicator?.update(elapsed: activeMs / 1000, paused: pausedAt != nil,
-                          starting: pausedAt == nil && now - started < 3)
+        let sample = pauseState.sample(now: now, started: started)
+        indicator?.update(elapsed: sample.activeMs / 1000, paused: sample.paused,
+                          starting: !sample.paused && now - started < 3)
     }
 
     @discardableResult
@@ -1177,11 +1234,10 @@ final class Capture {
         // the system disabled it again at once) is still repaired here; the gap
         // and the diagnostic go through the same path as the notification.
         if !CGEvent.tapIsEnabled(tap: tap) { recoverTap("session_timer") }
-        flushPauseBoundary()
         refreshSystemDialog()
         refreshFocus()
         flushHover()
-        if targetIsFrontmost && pausedAt == nil { checkSecureInput() }
+        if targetIsFrontmost && pauseState.pausedAt == nil { checkSecureInput() }
         updateIndicator()
     }
 
@@ -1199,24 +1255,112 @@ final class Capture {
         emit(row)
     }
 
-    private func togglePause() {
-        pointer = RecordingPointer()
-        pendingPointEvidence = nil
-        hover.reset()
-        let now = ProcessInfo.processInfo.systemUptime
-        if let pausedAt {
-            totalPaused += now - pausedAt
-            self.pausedAt = nil
-        } else {
-            pausedAt = now
-        }
-        pauseBoundaryPending = true
+    /// Toggles pause from either the HUD button or the pause hot key and
+    /// repaints the plate in the same turn, so the label, dot and icon all
+    /// read the same state. The transition's boundary and gap are emitted here,
+    /// as it happens, never delayed to the next input or the next tick.
+    func togglePauseFromControl() {
+        guard started != nil, !stopped else { return }
+        togglePause()
+        updateIndicator()
     }
 
-    private func flushPauseBoundary() {
-        guard pauseBoundaryPending else { return }
-        pauseBoundaryPending = false
-        emit(["kind": "boundary"])
+    /// Offline test seam: the pause chord's handler, without the indicator
+    /// repaint or the Carbon registration; it calls the same `togglePause`.
+    func togglePauseForTest(at now: TimeInterval, dialogVisible: Bool) {
+        guard started != nil, !stopped else { return }
+        togglePause(now: now, dialogVisible: dialogVisible)
+    }
+
+    /// Offline test seam: the helper's real `receive(_:_:)` pointer path
+    /// without a tap or a screen. Builds a synthetic pointer event of the
+    /// given kind (mouse down/up/drag) and passes it through the helper's own
+    /// `receive` (which is where the paused branch and the late release's
+    /// unmatched-up drop live). The event carries no posting process, so the
+    /// physical-only filter treats it as hardware input.
+    func receivePointerForTest(eventKind: PointerObservation.Event,
+                               sample: PointerSample) -> PointerObservation.Reason {
+        let type: CGEventType
+        switch eventKind {
+        case .down: type = .leftMouseDown
+        case .up: type = .leftMouseUp
+        case .drag: type = .leftMouseDragged
+        }
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                  mouseCursorPosition: sample.location,
+                                  mouseButton: .left) else { return .beforeReady }
+        event.timestamp = sample.timestamp
+        event.setIntegerValueField(.mouseEventNumber, value: sample.eventNumber)
+        event.setIntegerValueField(.mouseEventClickState, value: sample.clickState)
+        // Synthetic events get a source/target PID (the test process, which
+        // owns neither ownPID... actually ownPID is the test process): clear the
+        // posting/target process fields so the event classifies as hardware.
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        event.setIntegerValueField(.eventTargetUnixProcessID, value: 0)
+        event.flags = []
+        // The CGEvent reports its own location/timestamp fields; the sample
+        // passed in is authoritative for the event number/click state too.
+        lastPointerReason = nil
+        receive(type, event)
+        return lastPointerReason ?? .beforeReady
+    }
+
+    /// The reason `receivePointer` last classified (for the offline test to
+    /// assert the path a pointer event actually took: e.g. `.unmatchedUp`).
+    private var lastPointerReason: PointerObservation.Reason?
+
+    private func togglePause(now: TimeInterval? = nil, dialogVisible: Bool? = nil) {
+        let at = now ?? ProcessInfo.processInfo.systemUptime
+        // A resume closes the pause: its boundary and, if input arrived while
+        // paused, the pause_input gap first, then the dialog and the focus are
+        // read again — the pause skipped both, so the resume does them here,
+        // before any event after it is judged. A pause cuts any open press or
+        // drag short: the pointer state is reset by the transition, and the
+        // gap says a gesture was cut. The transition itself comes from
+        // PauseToggle, the same seam the offline integration test drives.
+        let resuming = pauseState.pausedAt != nil
+        // The dialog is read once, only for a resume: a pause never reads it
+        // (the stream's dialog state keeps what it last saw). PauseToggle decides
+        // from this same reading whether the resume's refresh step runs, and
+        // refreshSystemDialog reuses it rather than reading again.
+        var dialogStep: PauseToggle.DialogStep = .none
+        var visible: Bool?
+        if resuming {
+            visible = dialogVisible ?? (global && started != nil && !stopped ? SystemDialog.isVisible() : nil)
+            dialogStep = PauseToggle.dialogStep(visible: visible, reading: systemDialogVisible)
+        }
+        let outcome = PauseToggle.run(state: pauseState, pointer: pointer, at: at, dialogStep: dialogStep)
+        pauseState = outcome.state
+        pointer = outcome.pointer
+        if pauseState.pausedAt != nil {
+            pendingPointEvidence = nil
+            hover.reset()
+        }
+        applyPauseSteps(outcome.steps, dialogVisible: visible)
+    }
+
+    /// Runs the steps `RecordingPause` lists for one transition, in that order.
+    private func applyPauseSteps(_ steps: [RecordingPause.Step], dialogVisible: Bool? = nil) {
+        for step in steps {
+            switch step {
+            case .boundary:
+                emit(["kind": "boundary"])
+            case .gap(let detail):
+                emitGap("CAPTURE_GAP", detail: detail)
+            case .refreshSystemDialog:
+                refreshSystemDialog(whilePaused: true, visible: dialogVisible)
+            case .clearTargetFrontmost:
+                targetIsFrontmost = false
+            case .refreshFocus:
+                refreshFocus()
+            }
+        }
+    }
+
+    /// Input that arrives while paused is not recorded, but it is not silently
+    /// lost either: the resume names it with a `pause_input` gap.
+    private func notePausedInput(isJoinedRelease: Bool = false) {
+        pauseState.notePausedInput(isJoinedRelease: isJoinedRelease)
     }
 
 
@@ -1303,6 +1447,7 @@ final class Capture {
             break
         }
         if systemDialogVisible {
+            if pauseState.pausedAt != nil { notePausedInput() }
             switch type {
             case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
                 if systemDialogDropped == 0 {
@@ -1379,10 +1524,18 @@ final class Capture {
         let phase: PointerObservation.Phase
         if stopped { phase = .stopping }
         else if started == nil { phase = .preparing }
-        else if pausedAt != nil { phase = .paused }
+        else if pauseState.pausedAt != nil { phase = .paused }
         else { phase = .recording }
-        guard traceClicks || phase == .recording else { return }
-        if phase == .recording { flushPauseBoundary() }
+        guard traceClicks || phase == .recording else {
+            if phase == .paused {
+                lastPointerReason = .paused
+                // A release that joins the press from before the pause is the
+                // one click pressed across the pause, not recorded and not
+                // paused input; anything else here was ignored by the pause.
+                notePausedInput(isJoinedRelease: PausePointer.pausedNote(eventKind: eventKind, state: pauseState))
+            }
+            return
+        }
 
         let sample = PointerSample(timestamp: event.timestamp, location: event.location,
                                    eventNumber: event.getIntegerValueField(.mouseEventNumber),
@@ -1433,6 +1586,7 @@ final class Capture {
         }
         var click: RecordingPointer.Click?
         var drag: RecordingPointer.Drag?
+        defer { if phase == .recording { lastPointerReason = reason } }
         switch reason {
         case .awaitingRelease:
             reason = pointer.press(sample, button: button, modifiers: modifierNames(modifiers))
@@ -1457,6 +1611,10 @@ final class Capture {
                 pointer = RecordingPointer()
                 pendingPointEvidence = nil
             }
+        case .paused:
+            // Observed only when tracing; the paused input is noted above so a
+            // resume can name it.
+            break
         default:
             break
         }
@@ -1477,7 +1635,7 @@ final class Capture {
             // clock as the keys and scrolls around it.
             let captureTime = global
                 ? click.elapsedMilliseconds(since: startedUptimeNs)
-                    .map { max(0, $0 - Int((totalPaused * 1000).rounded())) }
+                    .map { max(0, $0 - Int((pauseState.totalPaused * 1000).rounded())) }
                 : nil
             let evidence = global ? (pendingPointEvidence ?? unresolvedPointerEvidence()) : nil
             pendingPointEvidence = nil
@@ -1546,11 +1704,12 @@ final class Capture {
     /// An unpressed move becomes a hover step only after the pointer settles in
     /// one small area. The tracker ignores every shorter pass.
     private func receiveHover(_ event: CGEvent) {
-        guard started != nil, !stopped, pausedAt == nil else {
+        guard started != nil, !stopped else { return }
+        guard pauseState.pausedAt == nil else {
+            notePausedInput()
             hover.reset()
             return
         }
-        flushPauseBoundary()
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
         guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
               !isPostedByAutomation(event) else {
@@ -1589,7 +1748,7 @@ final class Capture {
     /// Called from the session timer: a pointer that stopped moving sends no
     /// further samples, so its dwell would otherwise never be reported.
     private func flushHover() {
-        guard !systemDialogVisible, started != nil, !stopped, pausedAt == nil,
+        guard !systemDialogVisible, started != nil, !stopped, pauseState.pausedAt == nil,
               targetIsFrontmost, let primary = NSScreen.screens.first else {
             hover.reset()
             return
@@ -1621,8 +1780,11 @@ final class Capture {
     /// Wheel input is scoped to the selected window and recorded as line deltas,
     /// which replay posts back through the driver's wheel command.
     private func receiveScroll(_ event: CGEvent) {
-        guard started != nil, !stopped, pausedAt == nil else { return }
-        flushPauseBoundary()
+        guard started != nil, !stopped else { return }
+        guard pauseState.pausedAt == nil else {
+            notePausedInput()
+            return
+        }
         let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
         guard destination != ownPID, event.getIntegerValueField(.eventSourceUnixProcessID) != ownPID,
               !isPostedByAutomation(event) else { return }
@@ -1679,6 +1841,74 @@ final class Capture {
     }
 }
 
+/// The pause toggle as one pure step: the transition the helper emits, the
+/// state it carries away, and the answer to `RecordingPause`'s resume steps.
+/// `togglePause` and the offline integration test both use this, so the test
+/// exercises the helper's own pause path rather than a copy of it.
+struct PauseToggleOutcome {
+    let state: RecordingPause
+    let pointer: RecordingPointer
+    let steps: [RecordingPause.Step]
+}
+
+enum PauseToggle {
+    /// What the resume's one dialog read found, whether the step runs, and the
+    /// reading itself (reused by refreshSystemDialog so it is read once).
+    enum DialogStep: Equatable {
+        case none
+        case refresh(visible: Bool)
+    }
+
+    /// Whether a resume's dialog step runs, from the one visibility reading
+    /// (nil when the dialogs could not be read) and the last visibility the
+    /// stream reported. A dialog that opened and closed inside the pause is
+    /// net unchanged: no system_dialog event is added (see RecordingPause).
+    static func dialogStep(visible: Bool?, reading: Bool) -> DialogStep {
+        guard let visible, visible != reading else { return .none }
+        return .refresh(visible: visible)
+    }
+
+    /// The helper's pause toggle: the transition, the pointer it leaves, and
+    /// the steps it runs, in order. `dialogStep` is the resume's dialog answer
+    /// (`.none` for a pause). The caller already decided the transition is
+    /// taken while recording.
+    static func run(state: RecordingPause, pointer: RecordingPointer,
+                    at now: TimeInterval, dialogStep: DialogStep = .none) -> PauseToggleOutcome {
+        var next = state
+        var nextPointer = pointer
+        let transition: RecordingPause.Transition
+        let resuming = state.pausedAt != nil
+        if resuming {
+            transition = next.resume(at: now)
+        } else {
+            let open = nextPointer.hasOpenGesture
+            nextPointer = RecordingPointer()
+            transition = next.pause(at: now, hasOpenGesture: open)
+        }
+        var steps: [RecordingPause.Step] = []
+        for step in RecordingPause.steps(transition, resuming: resuming) {
+            switch step {
+            case .refreshSystemDialog:
+                if case .refresh = dialogStep { steps.append(step) }
+            default:
+                steps.append(step)
+            }
+        }
+        return PauseToggleOutcome(state: next, pointer: nextPointer, steps: steps)
+    }
+}
+
+/// What a pause would do to the pointer and the stream right now, and how a
+/// pointer input while paused is named.
+enum PausePointer {
+    /// A release that joins the press from before the pause is the one click
+    /// pressed across the pause, not recorded and not paused input; anything
+    /// else while paused was ignored by the pause.
+    static func pausedNote(eventKind: PointerObservation.Event, state: RecordingPause) -> Bool {
+        eventKind == .up && state.openGestureCutAtPause
+    }
+}
+
 private let scrollDeltaLimit: Int64 = 1000
 
 private extension Int64 {
@@ -1703,14 +1933,17 @@ private enum ReplayIndicatorMode {
             exit(0)
         }
         // The replay HUD exposes a clickable end button; Escape is the only
-        // keyboard key the helper observes.
+        // keyboard key the helper observes. Recording's pause chord is not
+        // registered, because a replay neither pauses nor should hold ⌃⌥P
+        // away from other apps.
         indicator.onStop = cancel
         if let detail = indicator.show() {
             FileHandle.standardError.write(Data("replay indicator: \(detail)\n".utf8))
         }
         indicator.update(elapsed: 0, paused: false, starting: false)
-        let escapeTap = EscapeHotKey(onEscape: cancel)
-        if !escapeTap.start() {
+        let hotKeys = SessionHotKeys(onStop: cancel, onTogglePause: nil)
+        let started = hotKeys.start()
+        if !started.stop {
             FileHandle.standardError.write(Data("replay indicator: Escape could not be registered\n".utf8))
         }
         FileHandle.standardOutput.write(Data("{\"event\":\"ready\"}\n".utf8))
@@ -1726,7 +1959,7 @@ private enum ReplayIndicatorMode {
         }
         timer.resume()
         application.run()
-        escapeTap.stop()
+        hotKeys.stop()
     }
 
 }
@@ -1787,48 +2020,101 @@ final class EventTapBridge: @unchecked Sendable {
     }
 }
 
-/// The one keyboard key this product observes: Escape stops recording or
-/// replay. This is a Carbon global hot key, not an event tap: macOS sends only
-/// the registered chord to the helper, other keys never enter the process, and
-/// no Input Monitoring permission is involved.
-final class EscapeHotKey {
-    private let onEscape: () -> Void
-    private var hotKey: EventHotKeyRef?
+/// The keyboard chords this product observes: Escape stops recording or
+/// replay, and the pause chord toggles the recording's pause. Both are Carbon
+/// global hot keys, not event taps: macOS sends only the registered chords to
+/// the helper, other keys never enter the process, and no Input Monitoring
+/// permission is involved.
+///
+/// The pause chord's key code and modifiers come from `SessionHotkey`, which
+/// the offline tests also compile. Only the two registered chords can ever be
+/// delivered to this handler; the handler reads the hot key ID back and
+/// dispatches, it never opens a keyboard event stream.
+final class SessionHotKeys {
+    private let onStop: () -> Void
+    /// Nil in replay: the pause chord is then never registered, so another
+    /// app keeps ⌃⌥P for itself.
+    private let onTogglePause: (() -> Void)?
+    private var stopRef: EventHotKeyRef?
+    private var pauseRef: EventHotKeyRef?
     private var handler: EventHandlerRef?
 
-    init(onEscape: @escaping () -> Void) {
-        self.onEscape = onEscape
+    init(onStop: @escaping () -> Void, onTogglePause: (() -> Void)?) {
+        self.onStop = onStop
+        self.onTogglePause = onTogglePause
     }
 
-    func start() -> Bool {
+    /// Whether a session with this pause handler registers the pause chord:
+    /// only a session that gave one wants it. Replay passes nil, so it
+    /// neither holds ⌃⌥P nor handles it. A pure decision so the offline test
+    /// can check it without Carbon.
+    static func pauseWanted(hasTogglePause: Bool) -> Bool {
+        hasTogglePause
+    }
+
+    /// Registers Escape and, when a pause handler was given, the pause chord.
+    /// Each answer is returned so the caller can warn about the one that could
+    /// not be registered without losing the other.
+    func start() -> (stop: Bool, pause: Bool) {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             guard let userData else { return noErr }
-            let hotKey = Unmanaged<EscapeHotKey>.fromOpaque(userData).takeUnretainedValue()
-            hotKey.fire()
+            let hotKeys = Unmanaged<SessionHotKeys>.fromOpaque(userData).takeUnretainedValue()
+            hotKeys.handle(event)
             return noErr
         }, 1, &eventType, context, &handler)
-        guard installed == noErr else { return false }
-        let id = EventHotKeyID(signature: OSType(0x43554B45), id: 1) // "CUKE"
-        let registered = RegisterEventHotKey(UInt32(kVK_Escape), 0, id,
-                                             GetApplicationEventTarget(), 0, &hotKey)
-        if registered != noErr {
+        guard installed == noErr else { return (false, false) }
+        // A chord is registered only for a handler that will act on it. An
+        // unregistered chord stays available to other applications.
+        let pauseWanted = SessionHotKeys.pauseWanted(hasTogglePause: onTogglePause != nil)
+        let stopOK = register(SessionHotkey.stop, ref: &stopRef)
+        let pauseOK = pauseWanted ? register(SessionHotkey.pause, ref: &pauseRef) : false
+        if !stopOK && !pauseOK {
             stop()
-            return false
         }
-        return true
+        return (stopOK, pauseOK)
     }
 
-    private func fire() {
-        DispatchQueue.main.async { [onEscape] in onEscape() }
+    private func register(_ chord: SessionHotkey.Chord, ref: inout EventHotKeyRef?) -> Bool {
+        let id = EventHotKeyID(signature: SessionHotkey.signature, id: chord.id)
+        let status = RegisterEventHotKey(chord.keyCode, chord.modifiers, id,
+                                         GetApplicationEventTarget(), 0, &ref)
+        return status == noErr
+    }
+
+    /// The handler receives only `kEventHotKeyPressed`: a chord this session
+    /// registered and nothing else. The hot key ID is the dispatch key.
+    private func handle(_ event: EventRef?) {
+        guard let event else { return }
+        var id = EventHotKeyID(signature: 0, id: 0)
+        var size = MemoryLayout<EventHotKeyID>.size
+        let status = withUnsafeMutablePointer(to: &id) { pointer in
+            GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                              EventParamType(typeEventHotKeyID), nil,
+                              size, &size, pointer)
+        }
+        guard status == noErr else { return }
+        switch id.id {
+        case SessionHotkey.stop.id:
+            DispatchQueue.main.async { [onStop] in onStop() }
+        case SessionHotkey.pause.id:
+            guard let onTogglePause else { break }
+            DispatchQueue.main.async { onTogglePause() }
+        default:
+            break
+        }
     }
 
     func stop() {
-        if let hotKey {
-            UnregisterEventHotKey(hotKey)
-            self.hotKey = nil
+        if let stopRef {
+            UnregisterEventHotKey(stopRef)
+            self.stopRef = nil
+        }
+        if let pauseRef {
+            UnregisterEventHotKey(pauseRef)
+            self.pauseRef = nil
         }
         if let handler {
             RemoveEventHandler(handler)
@@ -1837,7 +2123,32 @@ final class EscapeHotKey {
     }
 }
 
+/// The chord definitions shared by the hot key registration and the offline
+/// tests. A chord here is the whole keyboard surface of the recorder: both
+/// are registered with `RegisterEventHotKey`, which delivers only the chord
+/// itself and never exposes other keystrokes to the helper.
+enum SessionHotkey {
+    static let signature = OSType(0x43554B45) // "CUKE"
+    static let stop = Chord(id: 1, keyCode: UInt32(kVK_Escape), modifiers: 0)
+    /// ⌃⌥P: the default pause chord. It sits next to the control modifiers a
+    /// recording shortcut is expected to use, and unlike ⌘ shortcuts it is
+    /// not claimed by most apps. Change the two constants here to move it; the
+    /// HUD hint and the tooltip read them from the same place.
+    static let pause = Chord(id: 2, keyCode: UInt32(kVK_ANSI_P),
+                             modifiers: UInt32(controlKey | optionKey))
 
+    struct Chord {
+        let id: UInt32
+        let keyCode: UInt32
+        let modifiers: UInt32
+    }
+}
+
+
+// The offline pause integration test compiles recorder.swift with
+// -D CUEKEEPER_PAUSE_TESTS so only the test's own @main runs; nothing in the
+// helper's command main (tap, run loop, panel) is reachable from the test.
+#if !CUEKEEPER_PAUSE_TESTS
 @main
 struct RecorderCommand {
     @MainActor
@@ -2007,10 +2318,11 @@ struct RecorderCommand {
             CFMachPortInvalidate(tap)
             exit(2)
         }
-        let escapeTap = EscapeHotKey {
-            MainActor.assumeIsolated { capture.stop() }
-        }
-        capture.noteEscapeTap(available: escapeTap.start())
+        let hotKeys = SessionHotKeys(
+            onStop: { MainActor.assumeIsolated { capture.stop() } },
+            onTogglePause: { MainActor.assumeIsolated { capture.togglePauseFromControl() } })
+        let hotKeyStatus = hotKeys.start()
+        capture.noteHotKeys(stop: hotKeyStatus.stop, pause: hotKeyStatus.pause)
         NSWindow.allowsAutomaticWindowTabbing = false
         let workspace = NSWorkspace.shared.notificationCenter
         let screens = NotificationCenter.default
@@ -2033,7 +2345,7 @@ struct RecorderCommand {
         tick.invalidate()
         workspace.removeObserver(focusObserver)
         screens.removeObserver(screenObserver)
-        escapeTap.stop()
+        hotKeys.stop()
         tapBridge.stop()
         CGEvent.tapEnable(tap: tap, enable: false)
         CFMachPortInvalidate(tap)
@@ -2042,3 +2354,4 @@ struct RecorderCommand {
         exit(capture.failed ? 1 : 0)
     }
 }
+#endif

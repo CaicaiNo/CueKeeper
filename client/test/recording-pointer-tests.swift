@@ -43,7 +43,8 @@ struct RecordingPointerTests {
         }
         let count = cases.count + (try testSequences(emitTrace: emitTrace)) + testHover() + testHoverEmission()
             + testGlobalClickEvidence() + testPointerIdentity() + testFileItemIdentity()
-            + testTapGuard() + testTapCallbackPath() + testFocusVerdict() + testRecordedPath()
+            + testTapGuard() + testTapCallbackPath() + testFocusVerdict() + testHasOpenGesture()
+            + testRecordedPath()
         if !emitTrace { print("Recording pointer: \(count)/\(count) passed") }
     }
 
@@ -121,6 +122,44 @@ struct RecordingPointerTests {
 
     /// Content is only recorded when the control was read and is not protected;
     /// a timed-out role is "unknown", never "safe".
+    /// `hasOpenGesture` is what the pause reads: it is true while a press is
+    /// pending or a drag is in progress, and false before any press, after a
+    /// completed click or drag, and after the pause resets the pointer.
+    private static func testHasOpenGesture() -> Int {
+        func sample(_ ms: UInt64, _ x: CGFloat, number: Int64 = 1) -> PointerSample {
+            PointerSample(timestamp: ms * 1_000_000, location: CGPoint(x: x, y: 165),
+                          eventNumber: number, clickState: 1)
+        }
+        // Nothing open initially.
+        var pointer = RecordingPointer()
+        precondition(!pointer.hasOpenGesture, "a fresh pointer reported an open gesture")
+
+        // Pending press: open until its release.
+        precondition(pointer.press(sample(0, 135), button: 0) == .awaitingRelease)
+        precondition(pointer.hasOpenGesture, "a pending press is not an open gesture")
+        let (reason, click, _) = pointer.release(sample(20, 135))
+        precondition(reason == .accepted && click != nil)
+        precondition(!pointer.hasOpenGesture, "a completed click left an open gesture")
+
+        // Drag in progress: open from the first dragged sample through release.
+        // A new press after a debounce window (outside the 120 ms duplicate
+        // window) is a fresh gesture; far enough away from the prior click.
+        precondition(pointer.press(sample(300, 200), button: 0) == .awaitingRelease, "press before drag not awaiting release")
+        precondition(pointer.hasOpenGesture, "press before drag not open")
+        precondition(pointer.drag(sample(310, 230), modifiers: []) == .dragStarted, "drag not started")
+        precondition(pointer.hasOpenGesture, "a drag in progress is not an open gesture")
+        let (dragReason, dragClick, drag) = pointer.release(sample(330, 230))
+        precondition(dragReason == .dragAccepted && dragClick == nil && drag != nil)
+        precondition(!pointer.hasOpenGesture, "a completed drag left an open gesture")
+
+        // The pause resets the pointer to a fresh one: no open gesture.
+        precondition(pointer.press(sample(600, 135), button: 0) == .awaitingRelease)
+        precondition(pointer.hasOpenGesture)
+        pointer = RecordingPointer()
+        precondition(!pointer.hasOpenGesture, "a reset pointer reported an open gesture")
+        return 1
+    }
+
     private static func testFocusVerdict() -> Int {
         // The read that timed out (the budget was spent) cannot vouch for safety.
         let timedOut = FocusVerdict.read(role: nil, roleFailed: true,

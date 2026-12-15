@@ -48,6 +48,12 @@ jobs:
       - name: Test the recording HUD label
         run: npm run test:label
 
+      - name: Test the recording HUD layout and pause transitions
+        run: |
+          npm run test:layout
+          npm run test:clock
+          npm run test:pause
+
       - name: Test the recorder's pointer and hover coordinates
         run: npm run test:pointer
 
