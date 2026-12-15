@@ -730,6 +730,52 @@ interface CandidateRead {
   tookMs: number;
 }
 
+/** One candidate read's settled answer, kept when it lands after its round. */
+type SettledCandidateRead = { snapshot?: Snapshot; fault?: Fault; tookMs: number };
+
+/**
+ * What one same-titled candidate has shown across the rounds of one selection.
+ * A read still in flight is kept (`pending`) and awaited on the next round
+ * instead of being started again, and a tree that already proved the target
+ * (`holds`) is reused without a second whole-tree read.
+ */
+interface SelectionRecord {
+  window: WindowInfo;
+  attempts: number;
+  outcome?: 'holds' | 'missing' | 'ambiguous' | 'error' | 'unreadable';
+  detail?: string;
+  snapshot?: Snapshot;
+  tookMs?: number;
+  /** A read started for this candidate that has not settled yet. */
+  pending?: Promise<SettledCandidateRead>;
+  /** The round that last settled a result for this candidate. */
+  settledRound?: number;
+}
+
+/**
+ * The wait policy of one selection between same-titled windows. The gate
+ * extends the selection deadline while a candidate read is still in flight or
+ * unread (an unanswered read is not "does not hold"), and locks a tree that
+ * already proved the target instead of failing at the 3 s selection budget.
+ */
+interface SelectionGate {
+  records: Map<string, SelectionRecord>;
+  /** Current selection deadline on the performance.now clock. */
+  deadline(): number;
+  /** The decision taken when the deadline passed while reads were outstanding. */
+  decision(): SelectionDecision | undefined;
+  /** Resolved when a decision interrupts an outstanding read. */
+  wake(): Promise<void>;
+  /** Candidates of this round not yet concluded; 0 means nothing left to wait for. */
+  inProgress(): number;
+  /** Called when the selection deadline has passed while a round is in progress. */
+  reachedDeadline(): void;
+}
+
+type SelectionDecision =
+  | { kind: 'lock'; window: WindowInfo; read?: CandidateRead }
+  | { kind: 'conclude' };
+
 /** One candidate read starting or finishing, reported as it happens. */
 type SameTitleReadEvent =
   | { phase: 'start'; windowId: string; title: string }
@@ -980,6 +1026,10 @@ function addressable(locator: ElementLocator): ElementLocator {
  * What a step asks a window's tree about: the recorded points it must contain
  * and the element locators it must address.
  */
+function stepScopeApp(step: StepV2): string {
+  return (step as { scope?: { app?: string } }).scope?.app ?? '';
+}
+
 function windowTestInputs(step: StepV2): { points: Point[]; locators: ElementLocator[] } {
   const points: Point[] = [];
   const locators: ElementLocator[] = [];
@@ -1198,6 +1248,7 @@ class StepRunner {
     let proved: Snapshot | undefined;
     let provedTookMs = 0;
     let pinnedTarget: string | undefined;
+
     let fallbackUsed = this.resolver.hasFallback(step.scope.windowKey);
     const fallbackProof = fallback === undefined ? undefined : async (candidate: WindowInfo) => {
       const started = performance.now();
@@ -1209,12 +1260,104 @@ class StepRunner {
     };
     /** Cancelled when the current phase ends; a read that starts after it is refused. */
     const cancel = new AbortController();
+    /**
+     * What earlier rounds of this selection proved or started. A same-titled
+     * window that already holds the target is preferred (its tree is re-used
+     * without a new read), a read still in flight is awaited instead of being
+     * started again, and a read that has not answered yet keeps the deadline
+     * open instead of being counted as "does not hold".
+     */
+    const selectionRecords = new Map<string, SelectionRecord>();
+    let selectionDecision: SelectionDecision | undefined;
+    /**
+     * The window the target proved and the choice locked. Later rounds keep
+     * every read on it; a transient read failure of the bound window never
+     * re-opens the choice, so another same-titled window cannot be bound by a
+     * single fresh read (a focused twin holding the same control included).
+     */
+    let lockedWindowId: string | undefined;
+    let selectionRound = 0;
+    let selectionInProgress = 0;
+    /** The candidate window ids of the current round. */
+    let selectionWindows: string[] = [];
+    /** Current selection deadline is the shared phase deadline `deadline`. */
+    const selectionGate: SelectionGate = {
+      records: selectionRecords,
+      deadline: () => deadline,
+      decision: () => selectionDecision,
+      wake: () => wake.promise,
+      inProgress: () => selectionInProgress,
+      reachedDeadline: () => selectionDeadlinePassed(),
+    };
+    const makeWake = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => { resolve = done; });
+      return { promise, reset: makeWake, resolve };
+    };
+    let wake = makeWake();
+    /**
+     * The selection budget ran out. Outstanding reads are not "does not hold":
+     * when a candidate already proved the target, lock it and let the proof of
+     * that window continue; when the remaining candidates are ambiguous or hold
+     * in numbers that are already a refusal, conclude; otherwise give the
+     * unread candidates and the reads still in flight more time, up to the
+     * absence ceiling.
+     */
+    const selectionDeadlinePassed = () => {
+      if (selectionDecision !== undefined) return;
+      if (!selecting) return;
+      const records = [...selectionRecords.values()];
+      const settledHolders = records.filter(record =>
+        record.outcome === 'holds' && record.snapshot !== undefined);
+      const ambiguous = records.filter(record => record.outcome === 'ambiguous');
+      // Any candidate whose state for this round is not settled yet: never
+      // read, or a read still in flight. A settled miss is not outstanding.
+      const outstanding = records.some(record =>
+        record.pending !== undefined || record.outcome === undefined);
+      // A target this proof has already read in two windows cannot be locked to
+      // one of them by timing out (HAOC-219: "the choice is ambiguous" must name
+      // every window it read, so each candidate is still read once).
+      // A candidate never read yet still holds the answer: locking one holder
+      // while another window is unread would let timing, not evidence, pick
+      // between two candidates. Only candidates that could not be read yet are
+      // skipped here; those are retried inside the stability phase.
+      const unreadCandidates = selectionWindows.filter(id => {
+        const record = selectionRecords.get(id);
+        return record === undefined || record.outcome === undefined && record.pending === undefined;
+      }).length;
+      if (ambiguous.length || settledHolders.length > 1) {
+        selectionDecision = { kind: 'conclude' };
+        wake.resolve();
+        return;
+      }
+      if (settledHolders.length === 1 && unreadCandidates === 0 && ambiguous.length === 0) {
+        const holder = settledHolders[0];
+        selectionDecision = {
+          kind: 'lock', window: holder.window,
+          read: { snapshot: holder.snapshot!, tookMs: holder.tookMs ?? 0 },
+        };
+        wake.resolve();
+        return;
+      }
+      if ((!outstanding && unreadCandidates === 0) || selectionInProgress === 0) return;
+      const next = Math.min(selectionCapAt,
+        Math.max(deadline, performance.now() + readinessSlowTreeMaxTimeoutMs));
+      if (next > deadline) {
+        deadline = next;
+        arm(deadline);
+      }
+    };
     const pick = async (windows: WindowInfo[]) => {
       // This round's own evidence decides why nothing was chosen. Folding every
       // round into one accumulator would let a stale "holds" from an earlier
       // round be mistaken for a second window holding the target now.
       const round: SameTitleRead[] = [];
       selectionRead = undefined;
+      selectionDecision = undefined;
+      wake = wake.reset();
+      selectionRound += 1;
+      selectionInProgress = windows.length;
+      selectionWindows = windows.map(window => window.id);
       const chosen = await this.pickSameTitled(windows, step, {
         prove: true,
         signal: cancel.signal,
@@ -1223,10 +1366,14 @@ class StepRunner {
           noteSameTitleRead(round, event);
           noteSameTitleRead(candidates, event);
         },
+        gate: selectionGate,
+        round: selectionRound,
       });
+      selectionInProgress = 0;
       if (chosen !== undefined) {
         selectionRead = chosen.read;
-        return chosen;
+        lockedWindowId = chosen.window.id;
+        return { window: chosen.window, reason: chosen.reason, ...(chosen.read === undefined ? {} : { read: chosen.read }) };
       }
       const ambiguous = round.filter(read => read.outcome === 'ambiguous');
       if (ambiguous.length) {
@@ -1283,9 +1430,17 @@ class StepRunner {
     let cutoff: ReturnType<typeof setTimeout> | undefined;
     const arm = (until: number) => {
       if (cutoff !== undefined) clearTimeout(cutoff);
-      cutoff = setTimeout(() => cancel.abort(
-        new Fault('TARGET_NOT_READY', 'The readiness deadline passed before the window could be focused')),
-        Math.max(0, until - performance.now()));
+      cutoff = setTimeout(() => {
+        // Selecting can extend its own deadline while a candidate read or an
+        // unread candidate is still outstanding; the timer is then re-armed
+        // for the new deadline instead of ending the proof.
+        if (selecting) {
+          if (selectionDecision === undefined) selectionDeadlinePassed();
+          if (deadline > performance.now()) arm(deadline);
+          if (selectionDecision !== undefined || selectionInProgress > 0) return;
+        }
+        cancel.abort(new Fault('TARGET_NOT_READY', 'The readiness deadline passed before the window could be focused'));
+      }, Math.max(0, until - performance.now()));
     };
     arm(deadline);
     /**
@@ -1325,7 +1480,7 @@ class StepRunner {
     try {
       for (;;) {
         this.signal.throwIfAborted();
-        live(problem);
+        if (selectionDecision === undefined) live(problem);
         let snapshot: Snapshot | undefined;
         let read: ReadinessRead | undefined;
         let tookMs = 0;
@@ -1338,8 +1493,21 @@ class StepRunner {
                 ...(fallbackToActivated ? { fallbackToActivated: true } : {}),
                 ...(fallbackAll ? { fallbackAll: true } : {}),
               }),
-              deadline, () => fail(problem, reads));
+              () => deadline, () => fail(problem, reads), () => arm(deadline));
             if (binding.fallback) fallbackUsed = true;
+            // A selection that locked a proven window at its deadline made its
+            // decision in time: give the stability proof of that window its own
+            // budget instead of failing the locked choice.
+            if (selectionDecision !== undefined) {
+              selectionDecision = undefined;
+              if (selecting) {
+                selecting = false;
+                proofStartedAt = performance.now();
+                deadline = proofStartedAt + readinessProofTimeoutMs;
+                proofCapAt = proofStartedAt + readinessProofMaxTimeoutMs;
+                arm(deadline);
+              }
+            }
             live(problem);
             if (selecting) {
               // The window is chosen. Foreground confirmation and the first
@@ -1353,7 +1521,7 @@ class StepRunner {
             }
             await this.withinDeadline(
               this.resolver.confirmForeground(binding, cancel.signal, () => live(problem)),
-              deadline, () => fail(problem, reads));
+              () => deadline, () => fail(problem, reads), () => arm(deadline));
             live(problem);
             if (reads === 0) {
               // The foreground check is not a target read. A slow Finder focus
@@ -1463,8 +1631,15 @@ class StepRunner {
           if (fault.code === 'TARGET_NOT_READY' && cancel.signal.aborted) throw fail(problem, reads);
           if (!readinessTransientCodes.has(fault.code)) throw error;
           problem = `${fault.code}: ${fault.message}`;
-          binding = undefined;
-          selectionRead = undefined;
+          // A choice that proved and locked a window has chosen it: a
+          // transient read failure of that window must not re-open the
+          // same-title choice (C3: a focused twin is not bound by one fresh
+          // read). Keeping the binding re-reads the same window through
+          // refresh; the operation's deadline is still enforced by arm/live.
+          if (lockedWindowId === undefined && (!selecting || selectionDecision?.kind !== 'lock')) {
+            binding = undefined;
+            selectionRead = undefined;
+          }
         }
         if (read !== undefined) {
           proofReads.push(read);
@@ -1603,20 +1778,40 @@ class StepRunner {
    * deadline and its late result is dropped, so it can neither be acted on nor
    * turn into input.
    */
-  private async withinDeadline<T>(work: Promise<T>, deadline: number, fail: () => Fault): Promise<T> {
+  private async withinDeadline<T>(
+    work: Promise<T>,
+    deadline: number | (() => number),
+    fail: () => Fault,
+    rearm?: (until: number) => void,
+  ): Promise<T> {
     // A late result or rejection belongs to this call, not to the process.
     void work.catch(() => undefined);
-    const left = deadline - performance.now();
-    if (left <= 0) throw fail();
+    const current = () => (typeof deadline === 'number' ? deadline : deadline());
+    if (current() - performance.now() <= 0) throw fail();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    void work.then(() => { settled = true; }, () => { settled = true; });
     try {
       return await Promise.race([
         work,
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(fail()), Math.max(1, left));
+          const check = () => {
+            if (settled) return;
+            const left = current() - performance.now();
+            // The deadline was extended while the work ran (a selection gate or
+            // a read that grew its budget): wait for the new deadline instead.
+            if (left > 0) {
+              if (rearm !== undefined) rearm(current());
+              timer = setTimeout(check, Math.max(1, left));
+              return;
+            }
+            reject(fail());
+          };
+          timer = setTimeout(check, Math.max(1, current() - performance.now()));
         }),
       ]);
     } finally {
+      settled = true;
       if (timer !== undefined) clearTimeout(timer);
     }
   }
@@ -3193,10 +3388,18 @@ class StepRunner {
         if (binding.rebound) {
           binding.rebound = false;
           notes.push('window rebound after the recorded window was recreated');
+          if (binding.titleChanged) {
+            notes.push(`window title changed from "${binding.titleChanged.recorded}" to "${binding.titleChanged.actual}"; the same window was followed`);
+            binding.titleChanged = undefined;
+          }
         }
         if (binding.sharedTitle) {
           const which = binding.sharedTitle === 'target' ? 'the one that held its target' : 'the focused one';
           notes.push(`more than one window was titled "${scope.windowTitle}", so the step ran in ${which}`);
+        }
+        if (binding.titleChanged) {
+          notes.push(`window title changed from "${binding.titleChanged.recorded}" to "${binding.titleChanged.actual}"; the same window was followed`);
+          binding.titleChanged = undefined;
         }
         const usedFallback = binding.fallback === undefined ? undefined : {
           reason: binding.fallback.reason,
@@ -3405,6 +3608,10 @@ class StepRunner {
           binding.rebound = false;
           notes.push('window rebound after the recorded window was recreated');
         }
+        if (binding.titleChanged) {
+          notes.push(`window title changed from "${binding.titleChanged.recorded}" to "${binding.titleChanged.actual}"; the same window was followed`);
+          binding.titleChanged = undefined;
+        }
         if (binding.sharedTitle) {
           const which = binding.sharedTitle === 'target' ? 'the one that held its target' : 'the focused one';
           notes.push(`more than one window was titled "${scope.windowTitle}", so the step ran in ${which}`);
@@ -3506,7 +3713,7 @@ class StepRunner {
   private async pickSameTitled(
     candidates: WindowInfo[],
     step: StepV2,
-    { prove = false, signal, ensureLive, onRead }: {
+    { prove = false, signal, ensureLive, onRead, gate, round = 0 }: {
       prove?: boolean;
       /** Cancelled when the proof's phase ends; no further read starts after it. */
       signal?: AbortSignal;
@@ -3517,8 +3724,17 @@ class StepRunner {
        */
       ensureLive?: () => void;
       onRead?: (event: SameTitleReadEvent) => void;
+      /**
+       * Cross-round memory and wait policy of a readiness selection. Only a
+       * proof passes one: it keeps a settled holder's tree, re-uses a read
+       * that is still in flight instead of starting another, and extends the
+       * selection deadline while a candidate has not answered.
+       */
+      gate?: SelectionGate;
+      /** Which round of this selection the call is; 0 for a single call. */
+      round?: number;
     } = {},
-  ): Promise<{ window: WindowInfo; reason: 'target' | 'focused'; read?: CandidateRead } | undefined> {
+  ): Promise<{ window: WindowInfo; reason: 'target' | 'focused'; read?: CandidateRead; interrupted?: boolean } | undefined> {
     if (finderSidebarStep(step)) {
       // Every Finder window carries the same sidebar item, so reading trees
       // cannot identify the recorded window. The operator's own front window
@@ -3528,6 +3744,8 @@ class StepRunner {
       const activated = candidates.find(window => window.id === this.resolver.foreground);
       return activated === undefined ? undefined : { window: activated, reason: 'focused' };
     }
+    // The app whose window is being read: every candidate came from it.
+    const app = stepScopeApp(step);
     const test = windowTest(step);
     const target = describeTargetOf(step);
     if (!test) {
@@ -3542,32 +3760,153 @@ class StepRunner {
     let unreadableFault: Fault | undefined;
     /** The tree each candidate was read from, handed back for the chosen one. */
     const reads = new Map<string, CandidateRead>();
-    for (const candidate of candidates) {
+    /**
+     * Candidate order for this round. A window that already proved the target
+     * in an earlier round is checked first (its tree is re-used without a new
+     * read), then a read still in flight is awaited, then a window never read,
+     * and only last a window that was read before (a miss may have filled in).
+     */
+    const rank = (window: WindowInfo): number => {
+      const record = gate?.records.get(window.id);
+      if (record === undefined) return 2;
+      if (record.outcome === 'holds') return 0;
+      if (record.pending !== undefined) return 1;
+      if (record.outcome === 'error' || record.outcome === 'unreadable') return 2;
+      return 3;
+    };
+    const ordered = [...candidates].sort((a, b) => rank(a) - rank(b));
+    const unfinished = () => ordered.filter(candidate => {
+      const record = gate?.records.get(candidate.id);
+      if (record === undefined) return true;
+      if (record.pending !== undefined) return true;
+      return record.settledRound !== round;
+    }).length;
+    /** Record a round's outcome for a candidate; returns whether the loop continues. */
+    const recordOutcome = (
+      candidate: WindowInfo,
+      outcome: 'holds' | 'missing' | 'ambiguous' | 'error' | 'unreadable',
+      extra: { snapshot?: Snapshot; tookMs?: number; detail?: string; unreadableFault?: Fault } = {},
+    ): 'holds' | 'missing' | 'ambiguous' | 'continue' => {
+      if (gate) {
+        const record = gate.records.get(candidate.id) ?? { window: candidate, attempts: 0 };
+        record.window = candidate;
+        record.outcome = outcome;
+        record.pending = undefined;
+        record.settledRound = round;
+        if (outcome === 'holds' && extra.snapshot !== undefined) {
+          record.snapshot = extra.snapshot;
+          record.tookMs = extra.tookMs ?? 0;
+        } else if (outcome !== 'holds') {
+          record.snapshot = undefined;
+          record.tookMs = undefined;
+        }
+        gate.records.set(candidate.id, record);
+      }
+      return outcome === 'ambiguous' ? 'ambiguous' : outcome === 'holds' ? 'holds' : 'continue';
+    };
+    for (const candidate of ordered) {
       // A proof whose phase ended starts no further read: that driver call would
       // be exactly the late evidence the phase deadline exists to refuse.
       signal?.throwIfAborted();
       ensureLive?.();
+      const prior = gate?.records.get(candidate.id);
+      if (gate?.decision() !== undefined) break;
+      // Round N+1: a tree that already proved the target this selection is
+      // re-used as-is rather than read a second time.
+      if (prior?.outcome === 'holds' && prior.snapshot !== undefined) {
+        onRead?.({ phase: 'done', windowId: candidate.id, title: candidate.title, outcome: 'holds', detail: target });
+        holders.push(candidate);
+        reads.set(candidate.id, { snapshot: prior.snapshot, tookMs: prior.tookMs ?? 0 });
+        if (prove) continue;
+        return { window: candidate, reason: 'target', read: reads.get(candidate.id) };
+      }
       // Registered before the driver is asked, so a read that never answers is
       // still named in the timeout report, with its attempt count.
-      onRead?.({ phase: 'start', windowId: candidate.id, title: candidate.title });
-      let snapshot: Snapshot;
-      let tookMs: number;
-      try {
+      let pending = prior?.pending;
+      if (pending === undefined) {
+        onRead?.({ phase: 'start', windowId: candidate.id, title: candidate.title });
         const started = performance.now();
-        snapshot = await this.desktop.snapshotWindow(candidate.id);
-        tookMs = performance.now() - started;
-      } catch (error) {
+        const record = prior ?? { window: candidate, attempts: 0 };
+        record.attempts += 1;
+        record.window = candidate;
+        // Clearing the prior outcome marks this candidate as not yet concluded.
+        record.outcome = undefined;
+        record.snapshot = undefined;
+        record.tookMs = undefined;
+        pending = this.resolver
+          .snapshotCandidate(candidate.id, app)
+          .then((snapshot): SettledCandidateRead => ({ snapshot, tookMs: performance.now() - started }),
+            (error): SettledCandidateRead => ({ fault: toFault(error), tookMs: performance.now() - started }));
+        record.pending = pending;
+        gate?.records.set(candidate.id, record);
+      }
+      // A read that has not answered yet is waited for until the selection
+      // deadline; the deadline handler may extend it (the gate decides) or lock
+      // a holder that was already read (interrupts this wait).
+      let settled: SettledCandidateRead | undefined;
+      if (gate === undefined) {
+        settled = await pending;
+      } else {
+        for (;;) {
+          const turn = pending.then(result => ({ result }));
+          const waitLeft = gate.deadline() - performance.now();
+          const raced: { result: SettledCandidateRead } | { timeout: true } | { aborted: true } = waitLeft > 0
+            ? await Promise.race([
+              turn,
+              gate.wake().then(() => ({ aborted: true as const })),
+              sleep(waitLeft, undefined, { signal }).then(() => ({ timeout: true as const })),
+            ])
+            : { timeout: true };
+          if ('result' in raced) { settled = raced.result; break; }
+          // Deadline, abort, or a gate decision: re-read the state and ask the
+          // gate when the deadline passed.
+          signal?.throwIfAborted();
+          const decision = gate.decision();
+          if (decision !== undefined) break;
+          if (gate.deadline() <= performance.now()) {
+            gate.reachedDeadline();
+            const after = gate.decision();
+            if (after !== undefined) break;
+            if (gate.deadline() <= performance.now()) {
+              // The gate granted no more time: nothing is pending that may still answer.
+              ensureLive?.();
+              throw new Fault('TARGET_NOT_READY', 'The readiness deadline passed before the window could be focused');
+            }
+          }
+        }
+      }
+      if (settled === undefined) {
+        // The gate decided while the read was still outstanding. A lock keeps
+        // the read out of this round (its record stays pending) and the proof
+        // proceeds with the settled holder; the bound window is read later.
+        const decision = gate?.decision();
+        if (decision?.kind === 'lock') {
+          return {
+            window: decision.window,
+            reason: 'target',
+            ...(decision.read === undefined ? {} : { read: decision.read }),
+            interrupted: true,
+          };
+        }
+        break;
+      }
+      // The read is settled: it stays on its record only if the candidate is
+      // concluded below; a late read past the deadline is refused by ensureLive.
+      const record = gate?.records.get(candidate.id);
+      const fault = settled.fault;
+      if (fault !== undefined) {
         // A tree that cannot be read right now leaves one window in
         // contention. If another same-titled window can be read and holds the
         // target, that readable tree is still evidence; an Installer sheet with
         // unreadable siblings is the common case.
-        const fault = toFault(error);
+        const unreadableWindow = fault.code === 'ACTION_NOT_SUPPORTED' || fault.code === 'PERM_DENIED';
+        recordOutcome(candidate, unreadableWindow ? 'unreadable' : 'error', { detail: fault.code });
         onRead?.({
           phase: 'done', windowId: candidate.id, title: candidate.title,
           outcome: 'error', detail: fault.code,
         });
         ensureLive?.();
-        if (fault.code === 'ACTION_NOT_SUPPORTED' || fault.code === 'PERM_DENIED') {
+        if (unreadableWindow) {
           unreadable.push(candidate);
           unreadableFault = fault;
           continue;
@@ -3575,9 +3914,11 @@ class StepRunner {
         // A caller without its own proof keeps the ambiguity it would report;
         // a readiness proof retries transient reads and keeps hard faults.
         if (!prove) return undefined;
-        if (!readinessTransientCodes.has(fault.code)) throw error;
+        if (!readinessTransientCodes.has(fault.code)) throw fault;
         throw fault;
       }
+      const snapshot = settled.snapshot!;
+      const tookMs = settled.tookMs;
       // Recorded before the deadline is re-checked: a read that landed late is
       // reported, but it never decides which window was chosen or why the choice
       // failed.
@@ -3587,6 +3928,9 @@ class StepRunner {
         outcome: result === undefined ? 'ambiguous' : result ? 'holds' : 'missing',
         detail: target,
       });
+      if (result === undefined) recordOutcome(candidate, 'ambiguous', { detail: target });
+      else if (result) recordOutcome(candidate, 'holds', { snapshot, tookMs, detail: target });
+      else recordOutcome(candidate, 'missing', { detail: target });
       ensureLive?.();
       if (result === undefined) {
         // This window's tree cannot rule the recorded target in or out, so the
