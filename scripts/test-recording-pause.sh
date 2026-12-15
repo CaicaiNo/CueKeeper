@@ -9,6 +9,7 @@ trap 'if [ -e "$build_dir/pause-tests" ]; then unlink "$build_dir/pause-tests"; 
 swiftc -parse-as-library client/native/recorder.swift client/native/capture-output.swift \
   client/native/recording-indicator.swift client/native/recording-label.swift \
   client/native/recording-pointer.swift client/native/pointer-identity.swift \
+  client/native/recorded-path.swift \
   client/native/focus-evidence.swift client/native/recording-clock.swift \
   client/native/recording-pause.swift client/native/driver/Accessibility.swift \
   client/native/driver/Input.swift client/native/driver/Screenshot.swift \
