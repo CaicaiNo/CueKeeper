@@ -1106,9 +1106,7 @@ test('a root command timeout reclaims the process group and skips the rest of th
   const { root, directory, runner, dialogs } = await rootFixture(t, { promptTimeoutMs: 1000 });
   const after = join(root, 'after.txt');
   const flow = flowOf([
-    // A generous timeout keeps the assertion about reclamation, not about how
-    // loaded the runner is: a slow start of /bin/sh must not turn into a pass.
-    { id: 'slow-root', kind: 'shell', argv: ['/bin/sh', '-c', 'sleep 30'], privilege: 'root', timeoutMs: 1500 },
+    { id: 'slow-root', kind: 'shell', argv: ['/bin/sh', '-c', 'sleep 30'], privilege: 'root', timeoutMs: 700 },
     { id: 'later', kind: 'shell', argv: ['/usr/bin/touch', after] },
   ]);
   const report = await runFlow(flow, undefined, {

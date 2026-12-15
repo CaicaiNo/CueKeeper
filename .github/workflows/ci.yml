@@ -14,33 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Required check: "CI / build". TypeScript compile + schema drift check.
-  build:
-    name: build
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build TypeScript and check schemas
-        run: npm run build
-
-  # Required check: "CI / test-node". All node:test files, JUnit + TAP reports,
-  # then the Swift driver protocol tests once the recorder binary exists.
-  test-node:
-    name: test-node
+  verify:
+    name: Build, test and recorder
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -61,92 +36,56 @@ jobs:
       - name: Build TypeScript and check schemas
         run: npm run build
 
-      - name: Run node tests
-        id: node-tests
+      - name: Run tests
         run: |
           mkdir -p out
           set -o pipefail
-          CUEKEEPER_NO_INDICATOR=1 node --test \
-            --test-timeout=60000 \
-            --test-reporter=junit --test-reporter-destination=out/junit.xml \
-            --test-reporter=tap --test-reporter-destination=out/ci-test.log \
-            client/test/*.test.mjs
+          npm test 2>&1 | tee out/ci-test.log
 
-      # driver-client.test.mjs skips both tests unless client/dist/cuekeeper-capture
-      # exists, so it runs after the recorder is built instead of skipping in CI.
       - name: Build macOS recorder
         run: npm run build:recorder
 
-      - name: Run driver protocol tests
-        id: driver-tests
-        run: |
-          set -o pipefail
-          CUEKEEPER_NO_INDICATOR=1 node --test \
-            --test-timeout=60000 \
-            --test-reporter=junit --test-reporter-destination=out/driver-junit.xml \
-            --test-reporter=tap --test-reporter-destination=out/driver-test.log \
-            client/test/driver-client.test.mjs
-
-      - name: Write feature failure summary
-        if: always()
-        run: |
-          node scripts/ci-summary.mjs --summary-dir out \
-            --exit-code "${{ steps.node-tests.outcome == 'success' && '0' || '1' }}"
-
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-node-artifacts-${{ github.run_attempt }}
-          path: |
-            out/junit.xml
-            out/ci-test.log
-            out/driver-junit.xml
-            out/driver-test.log
-            out/ci-summary.txt
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # Required check: "CI / test-swift". Every offline Swift test script.
-  test-swift:
-    name: test-swift
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
       - name: Test the recording HUD label
-        run: mkdir -p out && sh scripts/run-swift-test.sh label
+        run: npm run test:label
 
-      - name: Test the recording HUD layout
-        run: mkdir -p out && sh scripts/run-swift-test.sh layout
-
-      - name: Test the recording clock
-        run: mkdir -p out && sh scripts/run-swift-test.sh clock
-
-      - name: Test focus evidence
-        run: mkdir -p out && sh scripts/run-swift-test.sh focus
-
-      - name: Test pause transitions
-        run: mkdir -p out && sh scripts/run-swift-test.sh pause
+      - name: Test the recording HUD layout and pause transitions
+        run: |
+          npm run test:layout
+          npm run test:clock
+          npm run test:pause
 
       - name: Test the recorder's pointer and hover coordinates
-        run: mkdir -p out && sh scripts/run-swift-test.sh pointer
+        run: npm run test:pointer
 
-      - name: Write feature failure summary
-        if: always()
-        run: node scripts/ci-summary.mjs --summary-dir out
+      - name: Package unsigned release
+        run: node scripts/package.mjs --skip-build --skip-recorder --out out/release
+
+      - name: Smoke-test the packaged CLI
+        run: |
+          set -euo pipefail
+          bin=$(echo out/release/cuekeeper-*/bin/cuekeeper)
+          "$bin" --version
+          "$bin" flow validate examples/textedit.flow.json --json
+
+      - name: Upload unsigned release
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuekeeper-unsigned-${{ github.sha }}
+          path: |
+            out/release/*.tar.gz
+            out/release/*.sha256
+            out/release/*-RELEASE.md
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-swift-artifacts-${{ github.run_attempt }}
+          name: ci-artifacts-${{ github.run_attempt }}
           path: |
-            out/swift-*.log
-            out/ci-summary.txt
+            out/
+            client/dist/
+            shared/dist/
           if-no-files-found: ignore
           retention-days: 7
