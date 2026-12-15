@@ -47,6 +47,7 @@ test('one recording spans two apps and three windows with one scope per step', a
   ]);
   assert.deepEqual(flow.steps[0].scope, {
     kind: 'window', app: 'com.apple.finder', windowKey: 'finder-1', windowTitle: 'Downloads',
+    windowNumber: 11, pid: 100, observedTitle: 'Downloads',
   });
   // Two keystrokes in the same field are one text step, stored as a parameter.
   assert.equal(flow.steps[1].kind, 'type');
@@ -386,6 +387,13 @@ test('same-title windows stay distinct and a retitled window keeps its key', asy
   // The surviving window follows its new title without taking over the new window's key.
   assert.equal(flow.steps[4].scope.windowTitle, 'Draft 2');
   assert.equal(flow.steps[4].scope.windowKey, 'textedit-1');
+  // The retitled step keeps the physical identity: same window number, same
+  // pid, and the observed title it was recorded under.
+  assert.equal(flow.steps[4].scope.windowNumber, 21);
+  assert.equal(flow.steps[4].scope.pid, 200);
+  assert.equal(flow.steps[4].scope.observedTitle, 'Untitled');
+  assert.equal(flow.steps[0].scope.windowNumber, 21);
+  assert.equal(flow.steps[1].scope.windowNumber, 22);
 });
 
 test('a late focus notification cannot move the flow back to a window it left', async () => {
@@ -4831,6 +4839,7 @@ test('a failed focus probe keeps the window it proved, so typing stays bound', a
   assert.deepEqual(flow.steps[1].scope, {
     kind: 'window', app: 'com.microsoft.VSCode', windowKey: 'vscode-1',
     windowTitle: 'manifest.json — saio_副本',
+    windowNumber: 33, pid: 300, observedTitle: 'manifest.json — saio_副本',
   });
   assert.deepEqual(flow.steps[1].target, { kind: 'element', role: 'textfield', name: 'manifest.json' });
   assert.equal(flow.steps[1].input, 'text_1');
@@ -4874,6 +4883,7 @@ test('an app switch never reuses the window the previous app proved', async () =
   // The characters typed after the switch never land in VS Code's window.
   assert.deepEqual(flow.steps[3].scope, {
     kind: 'window', app: 'com.apple.TextEdit', windowKey: 'textedit-1', windowTitle: 'draft.txt',
+    windowNumber: 21, pid: 200, observedTitle: 'draft.txt',
   });
   assert.equal(flow.steps.some(step => step.scope?.windowKey === 'vscode-1' && step.kind === 'type'), false);
   assert.equal(recording.captureWarnings.some(warning => warning.code === 'TEXT_SCOPE_FROM_LAST_WINDOW'), false);
@@ -4963,6 +4973,7 @@ test('a gap and an unprovable click before the first step are startup noise', as
   assert.equal(flow.steps[0].id, 's1');
   assert.deepEqual(flow.steps[0].focusAfter, {
     kind: 'window', app: 'com.apple.finder', windowKey: 'finder-1', windowTitle: 'Downloads',
+    windowNumber: 11, pid: 100, observedTitle: 'Downloads',
   });
   assert.equal(flow.steps.some(step => step.kind === 'gap'), false);
   assert.ok(recording.captureWarnings.some(warning => warning.code === 'CAPTURE_STARTUP'));
@@ -5906,6 +5917,7 @@ test('a titleless event does not rename a window that was already proved', async
   assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
   assert.deepEqual(flow.steps[0].scope, {
     kind: 'window', app: 'com.apple.finder', windowKey: 'finder-1', windowTitle: 'cuekeeper-demo',
+    windowNumber: 11, pid: 100, observedTitle: 'cuekeeper-demo',
   });
   assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'menuitem', name: '重命名' });
 });

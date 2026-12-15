@@ -70,8 +70,26 @@ const screenScope = object({ kind: T.Literal('screen') });
 
 // The raw-coordinate locator is refused everywhere else: a global flow stays
 // bound to a scope and an element, and only a recorded click may fall back.
+//
+// A recording may also persist the physical window it acted in: the native
+// window number, its owner pid and the bounds/title observed at that step.
+// They are all optional so an older flow (title and key only) stays valid;
+// replay tries the recorded window first and falls back to the recorded title
+// plus the step's own target when the window number no longer names it.
+const recordedBounds = object({
+  x: T.Number(), y: T.Number(),
+  width: T.Integer({ minimum: 1, maximum: 8192 }),
+  height: T.Integer({ minimum: 1, maximum: 8192 }),
+});
+const windowIdentityFields = {
+  windowNumber: T.Optional(T.Integer({ minimum: 1, maximum: 2_147_483_647 })),
+  pid: T.Optional(T.Integer({ minimum: 1, maximum: 2_147_483_647 })),
+  bounds: T.Optional(recordedBounds),
+  observedTitle: T.Optional(label),
+};
 const windowScope = object({
   kind: T.Literal('window'), app: bundleId, windowKey, windowTitle: label,
+  ...windowIdentityFields,
 });
 const appScope = object({ kind: T.Literal('app'), app: bundleId });
 const surfaceKind = T.Union([
@@ -631,7 +649,11 @@ const windowCandidate = object({
 const windowIdentityResult = object({
   recordedTitle: label,
   selectedWindowId: windowId,
-  selectedBy: T.Union([T.Literal('target'), T.Literal('focused'), T.Literal('activated')]),
+  selectedBy: T.Union([
+    T.Literal('target'), T.Literal('focused'), T.Literal('activated'),
+    // The recorded window number + pid still named one window of the app.
+    T.Literal('recorded-window'),
+  ]),
   candidates: T.Array(windowCandidate, { minItems: 2, maxItems: 16 }),
 });
 // A foreground window the run refused to take focus back from. The title,

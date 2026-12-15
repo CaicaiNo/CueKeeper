@@ -71,7 +71,7 @@ export interface WindowIdentityCandidate {
 export interface WindowIdentity {
   recordedTitle: string;
   selectedWindowId: string;
-  selectedBy: 'target' | 'focused' | 'activated';
+  selectedBy: 'target' | 'focused' | 'activated' | 'recorded-window';
   candidates: WindowIdentityCandidate[];
 }
 
@@ -88,6 +88,19 @@ export interface WindowBinding {
   title: string;
   /** Last title the driver reported for the same window; may have changed. */
   observedTitle: string;
+  /**
+   * The first bind matched the window number + pid the recording persisted,
+   * without reading the title. Later resolves follow the window number; a
+   * retitle no longer loses the binding or re-resolves by title.
+   */
+  boundByRecordedWindow?: boolean;
+  /**
+   * The window was bound by its recorded identity while its current title
+   * differs from the recorded one. Set once when the difference first shows, so
+   * the step's report says the title changed; a later step on the same key
+   * carries only the structure.
+   */
+  titleChanged?: { recorded: string; actual: string };
   /** Incremented each time this run brings the window to the front. */
   focusGeneration: number;
   /** The recorded title no longer matched; the app's only window was used. */
@@ -191,6 +204,47 @@ export class ScopeResolver {
    * expiring at the driver's default every time.
    */
   private readonly snapshotDurations = new Map<string, number>();
+
+  /**
+   * Whether a recorded window number now belongs to another process. A window
+   * number is recycled by the system: the same `w-N` in this run must be owned
+   * by the bound instance (it appears in `owned`); one that is absent from
+   * `owned` but present in the global inventory under another owner pid is a
+   * reused number and must never be bound or reported as the recorded window.
+   */
+  private async recordedNumberOwner(
+    recordedNumber: number | undefined,
+    recordedPid: number | undefined,
+    boundPid: number,
+    owned: WindowInfo[],
+  ): Promise<{ reused: boolean; ownerPid?: number }> {
+    if (recordedNumber === undefined) return { reused: false };
+    if (recordedPid !== undefined && recordedPid !== boundPid) {
+      // The recording named another process; this run's process is not the one
+      // that owned the window, so the number cannot be bound to it — even when
+      // the number now appears in the current process's own window list.
+      let ownerPid: number | undefined;
+      try {
+        const all = await this.desktop.listAllWindows();
+        ownerPid = all.find(window => parseWindowId(window.id) === recordedNumber)?.pid;
+      } catch {
+        ownerPid = undefined;
+      }
+      return { reused: true, ...(ownerPid === undefined ? {} : { ownerPid }) };
+    }
+    if (owned.some(window => parseWindowId(window.id) === recordedNumber)) return { reused: false };
+    let all: WindowInfo[];
+    try {
+      all = await this.desktop.listAllWindows();
+    } catch {
+      return { reused: false };
+    }
+    const found = all.find(window => parseWindowId(window.id) === recordedNumber);
+    if (found === undefined) return { reused: false };
+    const ownerPid = found.pid;
+    if (ownerPid === undefined || ownerPid === boundPid) return { reused: false };
+    return { reused: true, ownerPid };
+  }
   /**
    * Apps whose tree has needed more than the short read budget twice. For them
    * every later snapshot falls back to each list row's primary cell (the
@@ -325,12 +379,103 @@ export class ScopeResolver {
     const app = await this.requireRunning(scope.app);
     const identity = this.identityFor(scope.app);
     const owned = await identity.ownedWindows(this.desktop);
+    // A recording may persist the physical window it acted in (native window
+    // number + owner pid). When that window still belongs to the same process
+    // instance, it is the recorded window even if its title drifted since —
+    // Finder and editors retitle a window on navigation. The window number is
+    // never trusted across a different process: a reused number belongs to
+    // somebody else and is reported, not bound.
+    const recordedNumber = scope.windowNumber;
+    const recordedPid = scope.pid;
+    const sameProcess = recordedPid === undefined || recordedPid === app.pid;
+    const reused = await this.recordedNumberOwner(recordedNumber, recordedPid, app.pid, owned);
+    // The recording may also carry the process instance it was made in; a
+    // window owned by a restarted process (even one that reuses the pid) is
+    // not the recorded window.
+    const recordedInstance = (scope as { processInstance?: string }).processInstance;
+    const sameInstance = recordedInstance === undefined || recordedInstance === app.processInstance;
+    if (recordedNumber !== undefined && sameProcess && !reused.reused) {
+      if (!sameInstance) {
+        throw new Fault('WINDOW_NOT_FOUND',
+          `recorded window w-${recordedNumber} belongs to process instance ${recordedInstance}, ` +
+          `and this run's ${scope.app} is instance ${app.processInstance} (pid ${app.pid}), so it is not bound`);
+      }
+      const recordedWindow = owned.find(window => parseWindowId(window.id) === recordedNumber);
+      if (recordedWindow !== undefined) {
+        const windowNumber = parseWindowId(recordedWindow.id);
+        if (windowNumber === undefined) {
+          throw new Fault('WINDOW_CHANGED', 'The driver reported a window ID that is not a native window number');
+        }
+        // Several windows of the app (a same-titled twin, or other windows
+        // that now carry the recorded title): the inventory the report attaches
+        // names the candidates, and the choice is attributed to the recorded
+        // identity, not a title match.
+        // Every window of the app is a candidate in the report (the recorded
+        // window first); the schema requires at least two for an identity
+        // result and at most 16.
+        const others = owned.filter(window => window !== recordedWindow).slice(0, 15);
+        const identityEvidence: WindowIdentity | undefined = owned.length <= 1
+          ? undefined
+          : {
+            recordedTitle: scope.windowTitle,
+            selectedWindowId: recordedWindow.id,
+            selectedBy: 'recorded-window',
+            candidates: [recordedWindow, ...others].map(window => ({
+              windowId: window.id,
+              title: window.title,
+              ...(window.appName ? { app: window.appName } : {}),
+              ...(window.bundleId ? { bundleId: window.bundleId } : {}),
+              ...(window.pid === undefined ? {} : { pid: window.pid }),
+              ...(window.isFocused === undefined ? {} : { isFocused: window.isFocused }),
+              ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
+            })),
+          };
+        const binding: WindowBinding = {
+          app: scope.app,
+          windowKey: scope.windowKey,
+          pid: app.pid,
+          processInstance: app.processInstance,
+          windowNumber,
+          windowId: recordedWindow.id,
+          title: scope.windowTitle,
+          observedTitle: titleOf(recordedWindow),
+          boundByRecordedWindow: true,
+          focusGeneration: 0,
+          ...(identityEvidence === undefined ? {} : { identity: identityEvidence }),
+        };
+        const observed = titleOf(recordedWindow);
+        if (observed !== scope.windowTitle) {
+          binding.titleChanged = { recorded: scope.windowTitle, actual: observed };
+        }
+        this.windows.set(scope.windowKey, binding);
+        return binding;
+      }
+    }
     let matches = owned.filter(window => window.title === scope.windowTitle);
-    if (!matches.length && owned.length && scope.windowTitle) {
+    if (recordedNumber !== undefined && reused.reused) {
+      // The recorded window number now belongs to another process: it is never
+      // this step's window, even when its title matches. Binding it by title
+      // would silently accept a recycled number, so the match is removed and
+      // the refusal below names why.
+      matches = matches.filter(window => parseWindowId(window.id) !== recordedNumber);
+    }
+    // A number recycled by another process never belongs to this step: it is
+    // excluded from every later fallback layer too (only_window, focused,
+    // target-proven), so a recycled window cannot be bound by another route.
+    if (recordedNumber !== undefined && reused.reused) {
+      const usable = owned.filter(window => parseWindowId(window.id) !== recordedNumber);
+      owned.length = 0;
+      owned.push(...usable);
+    }
+    const onlyMinimizedMatch = matches.length === 1 && matches[0].minimized === true && owned.length > 1;
+    if ((!matches.length || matches.length > 1 || onlyMinimizedMatch) && owned.length && scope.windowTitle) {
       // A driver's global inventory may not carry titles for a background app
-      // (CGWindowName is empty without Screen Recording). The app-filtered
-      // inventory enriches that app through AX; use it only to fill titles on
-      // windows the identity cross-check already proved belong to the instance.
+      // (CGWindowName is empty without Screen Recording), and it reports a
+      // background window's minimized state as false. The app-filtered
+      // inventory enriches that app through AX; use it only to fill titles,
+      // focus, bounds and minimized state on windows the identity cross-check
+      // already proved belong to the instance. Several same-titled matches need
+      // it too: a minimized twin must not take part in the choice.
       const titled = await this.desktop.listWindows(scope.app, 3000).catch(() => []);
       if (titled.length) {
         const byId = new Map(titled.map(window => [window.id, window]));
@@ -343,12 +488,18 @@ export class ScopeResolver {
           if (extra.minimized !== undefined) window.minimized = extra.minimized;
         }
         matches = owned.filter(window => window.title === scope.windowTitle);
+        if (recordedNumber !== undefined && reused.reused) {
+          matches = matches.filter(window => parseWindowId(window.id) !== recordedNumber);
+        }
       }
     }
     /** The message a missing title keeps, whatever explains the refusal. */
     const missing = () => {
       const open = owned.map(window => `"${titleOf(window)}"`).join(', ');
-      return `No window titled "${scope.windowTitle}" belongs to ${scope.app} (its windows: ${open || 'none'})`;
+      const where = reused.reused
+        ? `; recorded window w-${recordedNumber} is now owned by another process (pid ${reused.ownerPid ?? 'unknown'}, recorded pid ${recordedPid ?? 'unknown'}), so it is not bound`
+        : '';
+      return `No window titled "${scope.windowTitle}" belongs to ${scope.app} (its windows: ${open || 'none'})${where}`;
     };
     let chosen = matches[0];
     let rebound = false;
@@ -409,7 +560,9 @@ export class ScopeResolver {
       // the proof path must stay read-only.
       await this.openFinderSidebar(scope.windowTitle);
       const refreshed = await identity.ownedWindows(this.desktop);
-      const retry = refreshed.filter(window => window.title === scope.windowTitle);
+      const retry = refreshed.filter(window =>
+        window.title === scope.windowTitle &&
+        !(recordedNumber !== undefined && reused.reused && parseWindowId(window.id) === recordedNumber));
       if (retry.length === 1) {
         chosen = retry[0];
         rebound = true;
@@ -595,6 +748,7 @@ export class ScopeResolver {
       binding.pid = identity.pid ?? binding.pid;
       binding.processInstance = identity.processInstance ?? binding.processInstance;
       binding.observedTitle = titleOf(found);
+      this.noteTitleChange(binding);
       return binding;
     }
     // The recorded window was closed or recreated (Finder reopens a window when
@@ -622,8 +776,22 @@ export class ScopeResolver {
     binding.windowId = chosen.id;
     binding.windowNumber = windowNumber;
     binding.observedTitle = titleOf(chosen);
+    binding.boundByRecordedWindow = false;
     binding.rebound = true;
+    this.noteTitleChange(binding);
     return binding;
+  }
+
+  /**
+   * A bound window whose title moved away from the recorded one is reported
+   * once, so the operator can see the step followed the same physical window
+   * instead of re-resolving by a title that no longer exists.
+   */
+  private noteTitleChange(binding: WindowBinding): void {
+    if (binding.fallback) return;
+    const actual = binding.observedTitle;
+    if (actual === binding.title) return;
+    binding.titleChanged ??= { recorded: binding.title, actual };
   }
 
   /** Reads the bound window's tree with owner checks before and after. */
@@ -631,17 +799,55 @@ export class ScopeResolver {
     this.signal.throwIfAborted();
     const identity = this.identityFor(binding.app);
     await identity.verifyOwnedWindow(binding.windowId);
+    const snapshot = await this.readOwnedWindow(binding.windowId, binding.app, timeoutMs, scope);
+    if (snapshot.windowId !== binding.windowId) {
+      throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the bound one');
+    }
+    await identity.verifyOwnedWindow(binding.windowId);
+    return snapshot;
+  }
+
+  /**
+   * Reads one candidate window while choosing between same-titled windows.
+   * It obeys the same historical budget as `snapshot`: a candidate whose
+   * earlier read was slow gets the long budget, and the read's own cost is
+   * remembered, so selection does not re-read a large folder at the short
+   * driver default and fail with INCOMPLETE_TREE on every round.
+   */
+  async snapshotCandidate(windowId: string, app: string, scope?: SnapshotScope): Promise<Snapshot> {
+    this.signal.throwIfAborted();
+    const identity = this.identityFor(app);
+    await identity.verifyOwnedWindow(windowId);
+    const snapshot = await this.readOwnedWindow(windowId, app, undefined, scope);
+    if (snapshot.windowId !== windowId) {
+      throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the candidate');
+    }
+    await identity.verifyOwnedWindow(windowId);
+    return snapshot;
+  }
+
+  /** One tree read with the slow-window budget policy shared by both callers. */
+  private async readOwnedWindow(
+    windowId: string, app: string, timeoutMs?: number, scope?: SnapshotScope,
+  ): Promise<Snapshot> {
     // A window whose last read was slow is a large, refreshing tree. Remember
     // that and give later reads its own budget, so each step reads it once
     // instead of expiring at the driver's short default and reading again.
-    const known = this.snapshotDurations.get(binding.windowId) ?? 0;
-    const budget = timeoutMs === undefined
-      ? (known >= slowSnapshotThresholdMs ? slowSnapshotTimeoutMs : undefined)
-      : Math.max(0, Math.round(timeoutMs));
+    const known = this.snapshotDurations.get(windowId) ?? 0;
+    // A slow window is a large, refreshing tree: a caller's shorter timeout
+    // (the readiness proof grows its deadline in small steps) never cuts it
+    // below the 4 s budget its own history earned.
+    // A window or app whose read just took 1.5 s+ (this resolver's own history)
+    // gets the long budget on its next read, even when a caller asked for a
+    // shorter timeout: the readiness proof grows its deadline in small steps,
+    // and a large tree must not be cut below the 4 s budget it just needed.
+    const slow = known >= slowSnapshotThresholdMs || this.isSlowApp(app) || (this.slowAppHits.get(app) ?? 0) >= 1;
+    const requested = timeoutMs === undefined ? undefined : Math.max(0, Math.round(timeoutMs));
+    const budget = slow ? Math.max(requested ?? 0, slowSnapshotTimeoutMs) : requested;
     // An app that keeps timing out or reading slowly gets the primary-column
     // fallback: each list row contributes only its first cell (the process
     // name), not the CPU/memory columns of a list that is redrawing nonstop.
-    const effectiveScope: SnapshotScope | undefined = this.isSlowApp(binding.app)
+    const effectiveScope: SnapshotScope | undefined = this.isSlowApp(app)
       ? {
         ...(scope?.path?.length ? { path: scope.path } : {}),
         primaryColumnOnly: true,
@@ -651,23 +857,19 @@ export class ScopeResolver {
     let snapshot;
     try {
       snapshot = await this.desktop.snapshotWindow(
-        binding.windowId, undefined, budget,
+        windowId, undefined, budget,
         effectiveScope === undefined ? undefined : { scope: effectiveScope });
     } catch (error) {
       if (error instanceof Fault &&
           (error.code === 'INCOMPLETE_TREE' || error.code === 'COMMAND_TIMEOUT')) {
-        this.snapshotDurations.set(binding.windowId, slowSnapshotThresholdMs);
-        this.markSlowApp(binding.app);
+        this.snapshotDurations.set(windowId, slowSnapshotThresholdMs);
+        this.markSlowApp(app);
       }
       throw error;
     }
     const tookMs = performance.now() - started;
-    this.snapshotDurations.set(binding.windowId, tookMs);
-    if (tookMs >= slowSnapshotThresholdMs) this.markSlowApp(binding.app);
-    if (snapshot.windowId !== binding.windowId) {
-      throw new Fault('WINDOW_CHANGED', 'The driver read a different window than the bound one');
-    }
-    await identity.verifyOwnedWindow(binding.windowId);
+    this.snapshotDurations.set(windowId, tookMs);
+    if (tookMs >= slowSnapshotThresholdMs) this.markSlowApp(app);
     return snapshot;
   }
 

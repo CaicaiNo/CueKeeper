@@ -215,6 +215,14 @@ type WindowBinding = {
   pid: number;
   processInstance?: number;
   windowNumber: number;
+  /**
+   * The window's title as its tree named it the last time it was read. The
+   * step scope keeps it so replay can see the title drifted while the window
+   * number and process instance still name the same physical window.
+   */
+  observedTitle?: string;
+  /** The window root's box the last tree read named, for the scope bounds. */
+  observedBounds?: Snapshot['tree']['bounds'];
   /** The tree this window was last read as, while it still describes it. */
   cache?: WindowTreeCache;
   /** The tree read after the last click here, which is the screen the next click is made against. */
@@ -3459,10 +3467,39 @@ export class GlobalRecording {
     return `${binding.pid}:${binding.processInstance ?? 0}:${binding.windowNumber}`;
   }
 
-  private windowScope(binding: WindowBinding): WindowScope {
+  /**
+   * The identity of the physical window a step acted in: the recorded title
+   * plus the native window number and owner process. The window key is keyed
+   * by that physical identity, so a retitled window keeps its key; the bounds
+   * are the window's own box when it was last read, and the observed title is
+   * the title its tree carried then.
+   */
+  private windowScope(binding: WindowBinding, observedTitle?: string): WindowScope {
+    // The title the step was recorded as: the tree this window was last read
+    // as, or what the event itself observed when no tree was read.
+    const observed = observedTitle ?? binding.observedTitle ?? binding.title;
+    // The bounds are a best-effort extra: only a tree read for this window
+    // knows them, and a step recorded from event evidence alone has none.
+    const bounds = binding.observedTitle === undefined
+      ? undefined
+      : binding.cache?.bounds ?? binding.settled?.snapshot.tree.bounds ?? binding.observedBounds;
     return {
       kind: 'window', app: binding.app, windowKey: binding.key, windowTitle: binding.title,
+      windowNumber: binding.windowNumber, pid: binding.pid,
+      ...(bounds === undefined ? {} : { bounds: {
+        x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
+      } }),
+      ...(observed === undefined ? {} : { observedTitle: displayTitle(observed) }),
     };
+  }
+
+  /** Records the title the window's own tree carries, for the scope's observedTitle. */
+  private noteObservedTitle(binding: WindowBinding, snapshot: Snapshot): void {
+    const title = windowTitleOf(snapshot);
+    if (title !== undefined && title.trim() !== '') {
+      binding.observedTitle = displayTitle(title);
+      binding.observedBounds = snapshot.tree.bounds;
+    }
   }
 
   /**
@@ -3666,6 +3703,7 @@ export class GlobalRecording {
   private cacheTree(binding: WindowBinding, snapshot: Snapshot, at = this.now()) {
     if (binding.navigatedAt !== undefined && at <= binding.navigatedAt) return;
     const id = this.bindingId(binding);
+    this.noteObservedTitle(binding, snapshot);
     binding.cache = { snapshot, at, title: binding.title, bounds: snapshot.tree.bounds };
     this.cacheOrder = this.cacheOrder.filter(entry => entry !== id);
     this.cacheOrder.push(id);
