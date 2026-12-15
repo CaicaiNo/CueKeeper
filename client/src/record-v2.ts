@@ -75,6 +75,15 @@ const maxFocusEntries = 64;
 const gapOriginLines = 6;
 const gapOriginChars = 480;
 /**
+ * The helper's gap reasons that a flow step may carry. They are the same
+ * bounded values `capture-protocol.ts` accepts and the v2 gap step schema
+ * names; a reason outside this set is left out of the step (the resolver
+ * warning still names it), so a flow can never carry an unprovable reason.
+ */
+const gapStepDetails: ReadonlySet<string> = new Set([
+  'pause_input', 'pause_gesture', 'tap_interrupted', 'event_lag', 'text_unverifiable',
+]);
+/**
  * How long one window's tree may be reused. A pointer event inside the same
  * window reuses the tree it already read; past this age the window is read
  * again, because nothing else can prove the tree still describes the screen.
@@ -914,7 +923,11 @@ export class GlobalRecording {
       if (this.secureOpen) this.closeSecure();
       this.endBursts();
       this.noteGapReason(event);
-      this.pushGap(event.gapCode);
+      // The helper's own reason travels with the gap step so the flow alone
+      // says why the gap exists (a paused click, a cut gesture, a stale
+      // capture). It explains the gap and never changes what it blocks; an
+      // older helper without a reason leaves the step as it always was.
+      this.pushGap(event.gapCode, { detail: event.detail });
       return;
     }
     // An excluded app produces no step at all, not even a privacy marker.
@@ -3872,8 +3885,8 @@ export class GlobalRecording {
    * startup noise like any other unprovable opening event; every other gap is
    * evidence of lost input and is kept. A checkpoint gap is always kept.
    */
-  private pushGap(code: CaptureGapCode, { evidence = false, at = this.eventAt, origin }: {
-    evidence?: boolean; at?: number; origin?: GapOrigin;
+  private pushGap(code: CaptureGapCode, { evidence = false, at = this.eventAt, origin, detail }: {
+    evidence?: boolean; at?: number; origin?: GapOrigin; detail?: string;
   } = {}) {
     this.endBursts();
     if (!evidence && code === 'CAPTURE_SCOPE_UNVERIFIED' && !this.steps.length) {
@@ -3881,7 +3894,9 @@ export class GlobalRecording {
       return;
     }
     const before = this.steps.length;
-    this.push({ kind: 'gap', code }, at);
+    // Only the bounded reasons the gap schema names are carried into the
+    // flow; anything else stays a bare gap like it was before.
+    this.push({ kind: 'gap', code, ...(detail && gapStepDetails.has(detail) ? { detail } : {}) }, at);
     // A gap the step limit dropped has no id to point at; naming one anyway
     // would send the reader to a step the flow does not contain.
     if (code === 'CAPTURE_SCOPE_UNVERIFIED' && this.steps.length > before) {

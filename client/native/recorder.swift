@@ -1279,7 +1279,8 @@ final class Capture {
     /// unmatched-up drop live). The event carries no posting process, so the
     /// physical-only filter treats it as hardware input.
     func receivePointerForTest(eventKind: PointerObservation.Event,
-                               sample: PointerSample) -> PointerObservation.Reason {
+                               sample: PointerSample,
+                               modifiers: CGEventFlags = []) -> PointerObservation.Reason {
         let type: CGEventType
         switch eventKind {
         case .down: type = .leftMouseDown
@@ -1297,7 +1298,7 @@ final class Capture {
         // posting/target process fields so the event classifies as hardware.
         event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
         event.setIntegerValueField(.eventTargetUnixProcessID, value: 0)
-        event.flags = []
+        event.flags = modifiers
         // The CGEvent reports its own location/timestamp fields; the sample
         // passed in is authoritative for the event number/click state too.
         lastPointerReason = nil
@@ -1308,6 +1309,10 @@ final class Capture {
     /// The reason `receivePointer` last classified (for the offline test to
     /// assert the path a pointer event actually took: e.g. `.unmatchedUp`).
     private var lastPointerReason: PointerObservation.Reason?
+    /// Offline test seam: the window number the screen hit test reports for the
+    /// next pointer events, so a headless test can land a synthetic press on a
+    /// window it names. Never set in a real session.
+    var testHitWindowOverride: Int?
 
     private func togglePause(now: TimeInterval? = nil, dialogVisible: Bool? = nil) {
         let at = now ?? ProcessInfo.processInfo.systemUptime
@@ -1544,7 +1549,8 @@ final class Capture {
         let screenPoint = eventKind == .down || traceClicks || global ? NSScreen.screens.first.map {
             NSPoint(x: sample.location.x, y: $0.frame.maxY - sample.location.y)
         } : nil
-        let hit = screenPoint.map { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }
+        let hit = testHitWindowOverride
+            ?? screenPoint.map { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }
         let frontmost = traceClicks || !global ? NSWorkspace.shared.frontmostApplication : nil
         var targetAppFrontmost: Bool?
         if !global, let frontmost {
@@ -1681,7 +1687,16 @@ final class Capture {
             if traceClicks { emitted["traceId"] = drag.from.traceId }
             emit(emitted)
         case .unsupportedClick:
-            if registerEvent() { warn(type == .leftMouseDown ? "UNSUPPORTED_CLICK" : "UNSUPPORTED_EVENT") }
+            // The warning names where the press landed, on which window and
+            // focused owner, in which phase and why it was not a plain click,
+            // so a recording that lacks the click can say why without tracing.
+            // It is diagnostic only: the press is still not recorded.
+            if registerEvent() {
+                warn(type == .leftMouseDown ? "UNSUPPORTED_CLICK" : "UNSUPPORTED_EVENT",
+                     detail: observation.unsupportedDetail(point: sample.location,
+                                                            heldModifiers: modifierNames(modifiers),
+                                                            focusApp: focusApp, focusWindow: focusWindowNumber))
+            }
         case .eventLimit:
             _ = registerEvent()
         case .overlay, .otherWindow, .noWindow:

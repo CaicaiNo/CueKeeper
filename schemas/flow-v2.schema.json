@@ -7684,6 +7684,30 @@
                     "type": "string"
                   }
                 ]
+              },
+              "detail": {
+                "anyOf": [
+                  {
+                    "const": "pause_input",
+                    "type": "string"
+                  },
+                  {
+                    "const": "pause_gesture",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tap_interrupted",
+                    "type": "string"
+                  },
+                  {
+                    "const": "event_lag",
+                    "type": "string"
+                  },
+                  {
+                    "const": "text_unverifiable",
+                    "type": "string"
+                  }
+                ]
               }
             },
             "required": [
