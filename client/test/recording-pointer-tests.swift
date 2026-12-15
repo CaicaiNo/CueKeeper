@@ -43,7 +43,7 @@ struct RecordingPointerTests {
         }
         let count = cases.count + (try testSequences(emitTrace: emitTrace)) + testHover() + testHoverEmission()
             + testGlobalClickEvidence() + testPointerIdentity() + testFileItemIdentity()
-            + testTapGuard() + testTapCallbackPath() + testFocusVerdict()
+            + testTapGuard() + testTapCallbackPath() + testFocusVerdict() + testRecordedPath()
         if !emitTrace { print("Recording pointer: \(count)/\(count) passed") }
     }
 
@@ -779,5 +779,40 @@ struct RecordingPointerTests {
         precondition(HoverEmission(dwellMs: 90_000, screenPoint: s7, primaryScreenHeight: screenHeight)
             .payload(t: 0, seen: 0)["dwellMs"] as? Int == 60_000)
         return 6
+    }
+
+    /// The capture helper reports the roles walked from the clicked element
+    /// upward. Only a walk that reached the window is a path replay can follow.
+    private static func testRecordedPath() -> Int {
+        // A deep Electron page: 32 roles up to the window. The old helper
+        // stopped at 16 and reported its last 16 roles with no window root.
+        let deep = ["statictext", "heading"] + Array(repeating: "group", count: 25) + ["webarea"]
+            + Array(repeating: "group", count: 5) + ["window"]
+        let rooted = RecordedPath.rooted(deep, stoppedAt: "AXWindow")
+        precondition(rooted?.count == deep.count && rooted?.first == "window" && rooted?.last == "statictext")
+        precondition(rooted == deep.reversed())
+
+        // A walk cut off at its depth bound never stopped at a window.
+        let truncated = Array(deep.prefix(51))
+        precondition(RecordedPath.rooted(truncated, stoppedAt: nil) == nil)
+
+        // Stopping at `AXApplication` is not a window root; the window roles
+        // recorded but the application above them is not part of a window tree.
+        let app = ["statictext"] + Array(repeating: "group", count: 5) + ["window", "application"]
+        precondition(RecordedPath.rooted(app, stoppedAt: "AXApplication") == nil)
+
+        // A window with no element under it is not a path to an element.
+        precondition(RecordedPath.rooted(["window"], stoppedAt: "AXWindow") == nil)
+        precondition(RecordedPath.rooted([], stoppedAt: "AXWindow") == nil)
+
+        // A walk that stopped at its bound after visiting a window role can
+        // only happen if the loop hit the bound on the window itself, which
+        // never reports a window stop.
+        precondition(RecordedPath.rooted(["window", "group"], stoppedAt: nil) == nil)
+        precondition(RecordedPath.rooted(["window", "group"], stoppedAt: "AXWindow") == nil)
+
+        // The bound the walk uses holds one more role than the driver's depth 50.
+        precondition(RecordedPath.maxDepth == 51)
+        return 7
     }
 }

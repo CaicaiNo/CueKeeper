@@ -5683,3 +5683,215 @@ test('a failed screenshot assertion keeps its numbers and writes both PNGs', asy
   assert.ok(reportV2Check.Check(report), JSON.stringify(report, null, 2));
 });
 
+
+// --- A truncated recorded path is not a window-tree address --------------------
+// The capture helper used to walk up from the clicked element with a 16-level
+// limit, so a deep Electron page recorded a path that started at the bottom
+// (14 groups, heading, statictext) without the window root. Replay scoped its
+// window read by that path, the driver walked the wrong branch from the top and
+// returned a tree with nothing in it, and the step ended NOT_FOUND even though
+// the target was unique in the window.
+
+/** Roles from the window root down to `leaf`, DFS with one child per level. */
+function deepWindowRecord(id, title, { prefix = ['window'], depth = 30, leaf, siblings = [] } = {}) {
+  let node = leaf;
+  for (let level = 0; level < depth; level += 1) {
+    node = {
+      role: 'group',
+      bounds: { x: 100, y: 100, width: 800, height: 600 - level },
+      states: [],
+      children: [node],
+    };
+  }
+  return {
+    id, app: textedit, pid: 601, title,
+    data: {
+      complete: true,
+      window: { id, title },
+      tree: {
+        role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 },
+        children: [
+          node,
+          ...siblings,
+        ],
+      },
+    },
+  };
+}
+
+/** The tree root-to-leaf roles for the first matching node with `role`/`name`. */
+function rolesTo(record, role, name, path = []) {
+  const visit = (node, trail) => {
+    const here = [...trail, node.role ?? ''];
+    if (node.role === role && (node.name ?? node.value) === name) return here;
+    for (const child of node.children ?? []) {
+      const found = visit(child, here);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  return visit(record.data.tree, path);
+}
+
+/**
+ * Stands in for the Swift driver's scoped snapshot: `node()` filters each
+ * level's children by the next scope role and returns whatever is left. A path
+ * that does not start at the window's child loses the target completely.
+ */
+function scopedSnapshotWorld(t, record) {
+  const { world, run } = harness(t, {
+    windows: [record], focused: record.id,
+    apps: { [textedit]: [{ pid: 601, startedAt: '601.1', bundleId: textedit, bundlePath: appPaths[textedit] }] },
+  });
+  const real = world.desktop.snapshotWindow.bind(world.desktop);
+  const scopes = [];
+  world.desktop.snapshotWindow = async (windowId, title, timeoutMs, options = {}) => {
+    const scopePath = options?.scope?.path;
+    scopes.push(scopePath);
+    if (!scopePath?.length) return real(windowId, title, timeoutMs, options);
+    const raw = structuredClone(world.state.windows.find(window => window.id === windowId).data);
+    const prune = (source, path, atRoot) => {
+      const wanted = atRoot ? path[0] : path[0];
+      const children = (source.children ?? []).filter(child => !wanted || child.role === wanted);
+      const next = path.slice(1);
+      return {
+        ...source,
+        children: children.map(child => (next.length ? prune(child, next, false) : child)),
+      };
+    };
+    // The driver's root is the window itself; the first requested role filters
+    // the window's children.
+    const pruned = prune(raw.tree, scopePath, true);
+    raw.tree = pruned;
+    return parseSnapshot(raw, { app: '', window: raw.window.title });
+  };
+  return { world, run, scopes };
+}
+
+const deepLeaf = (role, name, ref) => ({
+  role, name, ref_id: ref,
+  bounds: { x: 300, y: 200, width: 200, height: 30 }, states: [], actions: ['Click'], children: [],
+});
+
+function deepClickFlow(target) {
+  return parseFlowV2({
+    version: 2, id: 'deep-path-click', name: 'Deep path click',
+    appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'click-target', kind: 'click',
+      scope: { kind: 'window', app: textedit, windowKey: 'notes', windowTitle: 'Welcome — Downloads' },
+      target,
+    }],
+  });
+}
+
+test('a deep window-tree path resolves a step whose path starts at the window root', async t => {
+  const record = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30, leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+  });
+  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
+  assert.ok(fullPath.length > 31, `the tree is deeper than the old 16-level helper limit (${fullPath.length})`);
+  const { world, run, scopes } = scopedSnapshotWorld(t, record);
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: fullPath,
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
+  // The rooted path is a branch of the window: the read is scoped to it.
+  assert.ok(scopes.some(scope => scope?.length === fullPath.length - 1),
+    `a rooted path still scopes the read (${JSON.stringify(scopes)})`);
+});
+
+test('a truncated path without the window root resolves its unique target unscoped', async t => {
+  const record = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30, leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+  });
+  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
+  // The helper's old bottom-up walk with limit 16: the last 16 roles, the
+  // window root cut off.
+  const truncated = fullPath.slice(-16);
+  assert.equal(truncated[0], 'group');
+  assert.equal(truncated.at(-1), 'statictext');
+  const { world, run, scopes } = scopedSnapshotWorld(t, record);
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: truncated,
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
+  assert.equal(entry(report, 'click-target').locator.strategy, 'exact');
+  // The truncated path must never scope a read: the driver would walk the
+  // wrong branch from the window root.
+  assert.ok(scopes.every(scope => scope === undefined),
+    `no read is scoped by a truncated path (${JSON.stringify(scopes)})`);
+});
+
+test('a truncated path with a shared name is not clicked', async t => {
+  const record = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30,
+    leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+    siblings: [deepLeaf('statictext', 'Visual Studio Code', '@w21:e2')],
+  });
+  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
+  const truncated = fullPath.slice(-16);
+  const { world, run } = scopedSnapshotWorld(t, record);
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: truncated,
+  }));
+  assert.equal(report.status, 'failed');
+  const failed = entry(report, 'click-target');
+  assert.equal(failed.code, 'AMBIGUOUS');
+  assert.match(failed.message ?? '', /truncated|not rooted at the window/);
+  assert.deepEqual(callsOf(world, 'click'), []);
+});
+
+test('an old step with no path still clicks its unique target and refuses a shared name', async t => {
+  const unique = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30, leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+  });
+  {
+    const { world, run, scopes } = scopedSnapshotWorld(t, unique);
+    const report = await run(deepClickFlow({
+      kind: 'element', role: 'statictext', name: 'Visual Studio Code',
+    }));
+    assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+    assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
+    assert.equal(entry(report, 'click-target').locator.strategy, 'exact');
+    assert.ok(scopes.every(scope => scope === undefined));
+  }
+  const shared = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30,
+    leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+    siblings: [deepLeaf('statictext', 'Visual Studio Code', '@w21:e2')],
+  });
+  const { world, run } = scopedSnapshotWorld(t, shared);
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code',
+  }));
+  assert.equal(report.status, 'failed');
+  assert.equal(entry(report, 'click-target').code, 'AMBIGUOUS');
+  assert.deepEqual(callsOf(world, 'click'), []);
+});
+
+test('a rooted path still separates two look-alikes by its position', async t => {
+  const record = deepWindowRecord('w-21', 'Welcome — Downloads', {
+    depth: 30,
+    leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
+    siblings: [{
+      role: 'group',
+      bounds: { x: 500, y: 500, width: 800, height: 600 },
+      states: [],
+      children: [deepLeaf('statictext', 'Visual Studio Code', '@w21:e2')],
+    }],
+  });
+  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
+  const { world, run } = scopedSnapshotWorld(t, record);
+  // The last role is not part of the read scope, so the scoped read still holds
+  // the sibling; the target's path picks it out.
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: fullPath,
+  }));
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries.slice(0, 3), null, 2));
+  const strategies = report.entries.filter(e => e.locator).map(e => e.locator.strategy);
+  assert.ok(strategies.includes('exact') || strategies.includes('path'), JSON.stringify(strategies));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
+});

@@ -205,7 +205,7 @@ export interface GlobalRecordingOptions {
    */
   pasteOnEditableClick?: boolean;
   /** Runs one pre-click poll; tests inject a queue so the read is deterministic. */
-  schedulePoll?: (task: () => Promise<void>) => void;
+  schedulePoll?: (task: () => Promise<void>, delayMs?: number) => void;
 }
 
 type WindowBinding = {
@@ -337,6 +337,24 @@ function nativeIdentifier(value: unknown) {
   // AppKit's "_NS:…" identifiers are assigned per window/layout and are not a
   // stable address for a later replay; the recorded name is the control.
   return trimmed && trimmed.length <= 512 && !/^_NS:/.test(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * The helper's role path for a click target, when it is a usable replay
+ * address. Replay reads a path from the window root down, so only a path that
+ * starts at `window`, ends at the target's own role and fits the schema (the
+ * driver's trees stop at depth 50) is kept. A path cut off at the bottom by an
+ * older helper — the Electron page's last roles, without the window root — is
+ * not an address at all and is dropped: the target keeps its role and name,
+ * which replay resolves when unique and refuses when shared.
+ */
+function nativePath(value: unknown, role: string | undefined): string[] | undefined {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 51) return undefined;
+  if (!value.every(entry => typeof entry === 'string' && entry.length > 0 && entry.length <= 128)) return undefined;
+  const path = value as string[];
+  if (path[0] !== 'window') return undefined;
+  if (role === undefined || path[path.length - 1] !== role) return undefined;
+  return [...path];
 }
 
 /**
@@ -676,7 +694,7 @@ export class GlobalRecording {
   private scheduleSettle: (task: () => Promise<void>) => void;
   private windowPollMs: number;
   private pasteOnEditableClick: boolean;
-  private schedulePoll: (task: () => Promise<void>) => void;
+  private schedulePoll: (task: () => Promise<void>, delayMs?: number) => void;
   private windowPoll?: { id: string; binding: WindowBinding; epoch: number; running: boolean; stopped: boolean };
   private ended = false;
   /** Window ids in least-recently-used order, so the cache stays bounded. */
@@ -711,8 +729,8 @@ export class GlobalRecording {
     }));
     this.windowPollMs = options.windowPollMs ?? 0;
     this.pasteOnEditableClick = options.pasteOnEditableClick ?? false;
-    this.schedulePoll = options.schedulePoll ?? ((task) => {
-      const timer = setTimeout(() => { void task(); }, this.windowPollMs);
+    this.schedulePoll = options.schedulePoll ?? ((task, delayMs) => {
+      const timer = setTimeout(() => { void task(); }, delayMs ?? this.windowPollMs);
       timer.unref?.();
     });
   }
@@ -993,12 +1011,12 @@ export class GlobalRecording {
     }
     if (!this.current) {
       this.current = { app: binding.app, key: binding.key };
-      this.startWindowPoll(binding);
+      this.startWindowPoll(binding, true);
       this.prewarmFileWindow(binding);
       return;
     }
     if (this.current.key === binding.key) this.ownedGeneration = event.focusGeneration;
-    else this.ensureScope(binding);
+    else this.ensureScope(binding, true);
     this.prewarmFileWindow(binding);
   }
 
@@ -1058,16 +1076,18 @@ export class GlobalRecording {
    * prewarm or settle read for the same window is already running, so the
    * driver is never asked for the same window twice at once.
    */
-  private startWindowPoll(binding: WindowBinding) {
+  private startWindowPoll(binding: WindowBinding, immediate = false) {
     if (this.windowPollMs <= 0 || this.ended || this.secureOpen) return;
     const id = this.bindingId(binding);
     if (this.windowPoll?.id === id && !this.windowPoll.stopped) return;
     this.stopWindowPoll();
     const poll = { id, binding, epoch: this.secureEpoch, running: false, stopped: false };
     this.windowPoll = poll;
-    // A restart after leaving and returning must not reuse a tree from the
-    // previous visit; the first poll repopulates it for this visit.
-    binding.history = [];
+    // The history belongs to the window, not to one poll run: the trees this
+    // window's last poll read still describe the screen the next click is made
+    // against (bounded by the tree TTL and any navigation). A window that comes
+    // back to the front keeps that evidence instead of losing it to the visit
+    // another window made in between.
     const tick: () => Promise<void> = async () => {
       if (poll.stopped || this.ended || this.secureOpen || poll.epoch !== this.secureEpoch) return;
       if (!poll.running && !this.prewarming.has(id) && !this.settling.has(binding.key)) {
@@ -1090,7 +1110,11 @@ export class GlobalRecording {
       }
       if (!poll.stopped && !this.ended) this.schedulePoll(tick);
     };
-    this.schedulePoll(tick);
+    // A window that just became the front one is read at once: the first
+    // click in it can arrive well before the poll interval, and the read has
+    // to be taken before that click to be the screen it was made against. After
+    // a click the next read waits for the change the click caused to draw.
+    this.schedulePoll(tick, immediate ? 0 : undefined);
   }
 
   private stopWindowPoll() {
@@ -1433,9 +1457,11 @@ export class GlobalRecording {
       // nameless or container hit is named only from the screen read before the
       // press, and when neither names a control the press stays the gap.
       if (!needsTree) {
+        const role = bareRole(hitRole);
+        const native = nativePath(event.owner?.path, role);
         const named: ClickTarget = {
-          kind: 'element', role: bareRole(hitRole), name: hitName!,
-          ...(event.owner?.path?.length ? { path: event.owner.path } : {}),
+          kind: 'element', role, name: hitName!,
+          ...(native ? { path: native } : {}),
         };
         if (finder) await this.settledBefore(binding);
         target = this.completeFromCache(binding, event, named) ?? named;
@@ -1468,10 +1494,11 @@ export class GlobalRecording {
         this.warn('FOCUSED_EDITABLE_TARGET',
           'A click landed inside the focused editable control and was bound to it, not to the container under the pointer');
       } else if (hitName) {
-        const path = event.owner?.path;
+        const role = bareRole(hitRole);
+        const path = nativePath(event.owner?.path, role);
         target = {
-          kind: 'element', role: bareRole(hitRole), name: hitName,
-          ...(path && path.length ? { path } : {}),
+          kind: 'element', role, name: hitName,
+          ...(path ? { path } : {}),
         };
       } else {
         // The helper named only a container and a role alone cannot be resolved
@@ -1735,10 +1762,10 @@ export class GlobalRecording {
     if (!role || !name) return undefined;
     this.warn('NATIVE_ELEMENT_FALLBACK',
       'A click was kept from the helper\'s element evidence because the window tree did not name the element');
-    const path = event.owner?.path;
+    const path = nativePath(event.owner?.path, snapshotRole(role));
     return {
       kind: 'element', role: snapshotRole(role), name,
-      ...(path && path.length ? { path } : {}),
+      ...(path ? { path } : {}),
     };
   }
 
@@ -3443,8 +3470,8 @@ export class GlobalRecording {
    * `activate_app`, another window of the same app is a `focus_window`. The
    * first window is the recording's starting point and needs no navigation.
    */
-  private ensureScope(binding: WindowBinding) {
-    this.startWindowPoll(binding);
+  private ensureScope(binding: WindowBinding, immediatePoll = false) {
+    this.startWindowPoll(binding, immediatePoll);
     const scope = this.windowScope(binding);
     if (!this.current) {
       this.current = { app: binding.app, key: binding.key };
