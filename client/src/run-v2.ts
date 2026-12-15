@@ -504,6 +504,13 @@ const readinessGated = new Set<StepV2['kind']>(['click', 'type', 'key']);
  * 8,000-node Activity Monitor list from being walked for a toolbar search
  * field. A point target has no path and still reads the window (or the
  * primary-column fallback once that app is marked slow).
+ *
+ * Only a path rooted at the window is a branch of the window tree. Recordings
+ * made by an older capture helper kept a bottom-truncated path without the
+ * window root (the Electron page's last N roles); scoping a read by it walks
+ * the wrong branch from the top and returns a tree with nothing in it. Such a
+ * step is read whole, and its unique role+name resolves it (see
+ * `resolveWithEvidence`, which refuses to guess when the name is shared).
  */
 function snapshotScopeOf(step: StepV2 | undefined): SnapshotScope | undefined {
   if (step === undefined) return undefined;
@@ -514,7 +521,8 @@ function snapshotScopeOf(step: StepV2 | undefined): SnapshotScope | undefined {
   const path = locator.path.filter(
     (role): role is string => typeof role === 'string' && role.length > 0,
   );
-  const trimmed = path[0] === 'window' ? path.slice(1) : path;
+  if (path[0] !== 'window') return undefined;
+  const trimmed = path.slice(1);
   return trimmed.length ? { path: trimmed } : undefined;
 }
 

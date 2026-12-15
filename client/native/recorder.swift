@@ -206,23 +206,37 @@ final class Capture {
         return CFBooleanGetValue((value as! CFBoolean))
     }
 
-    /// Roles from the window down to one element, in snapshot spelling. This is
-    /// what tells two identically named labels apart without a second tree read.
-    private func axPath(_ element: AXUIElement, limit: Int = 16) -> [String] {
-        var path: [String] = []
+    /// Roles from the window down to one element, in snapshot spelling, walked
+    /// bottom-up from the element. This is what tells two identically named
+    /// labels apart without a second tree read.
+    ///
+    /// A path is a replay address only when it is complete: replay reads it
+    /// from the window root down. A walk that stops short of its window was
+    /// truncated from the bottom (an Electron page is deeper than any fixed
+    /// small limit), so `nil` is reported instead of a misleading partial
+    /// path. The driver bounds window trees at depth 50, so a rooted path holds
+    /// at most 51 roles (the driver's depth 50 plus the window itself) and the
+    /// walk stops there. `application` is not a window root for a window scope:
+    /// replay's tree starts at `window`.
+    private func axPath(_ element: AXUIElement) -> [String]? {
+        var roles: [String] = []
         var node: AXUIElement? = element
         var depth = 0
-        while let current = node, depth < limit {
+        var stoppedAt: String?
+        while let current = node, depth < RecordedPath.maxDepth {
             let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
             if let role, !role.isEmpty {
                 let bare = role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
-                path.append(bare)
+                roles.append(bare)
             }
-            if role == "AXWindow" || role == "AXApplication" { break }
+            if role == "AXWindow" || role == "AXApplication" {
+                stoppedAt = role
+                break
+            }
             node = axElement(current, kAXParentAttribute as String)
             depth += 1
         }
-        return path.reversed()
+        return RecordedPath.rooted(roles, stoppedAt: stoppedAt)
     }
 
     private func axElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
@@ -596,9 +610,9 @@ final class Capture {
         if let role { owner["role"] = role }
         if let name { owner["name"] = name }
         if let hitEditable { owner["editable"] = hitEditable }
-        if forClick, !menuAction, let identityElement {
-            let path = axPath(identityElement)
-            if path.count > 1 { owner["path"] = path }
+        if forClick, !menuAction, let identityElement, let path = axPath(identityElement),
+           path.count > 1 {
+            owner["path"] = path
         }
         if isSecurityAgent(stackApp) { owner["securityAgent"] = true }
 

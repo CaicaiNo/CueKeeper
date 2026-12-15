@@ -7004,3 +7004,227 @@ test('a first press that proves no leave and comes back is no click, and a menu 
     assert.ok(menuFlow.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'), role);
   }
 });
+
+// --- Deep Electron target paths are recorded whole ---------------------------------
+// The capture helper walks up from the clicked element. It used to stop at 16
+// levels, so a 32-level VS Code page recorded its last 16 roles (14 groups,
+// heading, statictext) with no window root; replay scoped its read by that path
+// and found nothing. A path is kept only when it is a window-rooted address.
+
+/** A VS Code-like window: the target sits 32 levels down under a web area. */
+function deepElectronWindow() {
+  const leaf = {
+    role: 'statictext', name: 'Visual Studio Code', ref: '@deep:e1',
+    bounds: { x: 428, y: 113, width: 224, height: 31 }, states: [], secure: false,
+    actions: ['ShowMenu'], children: [],
+  };
+  const heading = {
+    role: 'heading', name: 'Visual Studio Code', ref: '@deep:h',
+    bounds: { x: 428, y: 113, width: 666, height: 39 }, states: [], secure: false, children: [leaf],
+  };
+  let node = heading;
+  // 25 groups between the web area and the heading: the leaf is 33 levels down.
+  for (let level = 0; level < 25; level += 1) {
+    node = {
+      role: 'group', name: `wrapper-${level}`, ref: `@deep:g${level}`,
+      bounds: { x: 428, y: 113, width: 666, height: 39 }, states: [], secure: false, children: [node],
+    };
+  }
+  const webarea = {
+    role: 'webarea', name: '', ref: '@deep:web',
+    bounds: { x: 0, y: 0, width: 1400, height: 900 }, states: [], secure: false, children: [node],
+  };
+  let above = webarea;
+  for (let level = 0; level < 6; level += 1) {
+    above = {
+      role: 'group', name: '', ref: `@deep:t${level}`,
+      bounds: { x: 0, y: 0, width: 1400, height: 900 }, states: [], secure: false, children: [above],
+    };
+  }
+  return {
+    windowId: 'w-33',
+    tree: {
+      role: 'window', name: 'Welcome — Downloads', ref: '@deep:root',
+      bounds: { x: 0, y: 0, width: 1400, height: 900 }, states: [], secure: false,
+      children: [above],
+    },
+  };
+}
+
+test('a native click path is kept whole when it is rooted at the window', async () => {
+  const snapshot = deepElectronWindow();
+  const full = ['window', ...Array(25).fill('group'), 'heading', 'statictext'];
+  const path = [...Array(6).fill('group'), 'webarea', ...full.slice(1)];
+  const rooted = ['window', ...path];
+  const target = snapshot.tree.children[0];
+  // Sanity: the recorded path names the leaf in the window's tree.
+  let node = snapshot.tree;
+  for (const role of rooted.slice(1)) node = node.children[0];
+  assert.equal(node.role, 'statictext');
+  const length = rooted.length;
+  assert.ok(length > 16 && length <= 51, `a rooted path is ${length} roles`);
+
+  const recording = vscodeRecording(async () => {
+    throw new Error('a named element needs no tree read');
+  }, { scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: rooted,
+    },
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps[0].target, {
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: rooted,
+  });
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.doesNotThrow(() => resolve(snapshot, flow.steps[0].target));
+});
+
+test('a bottom-truncated native path without the window root is not recorded', async () => {
+  const truncated = [...Array(14).fill('group'), 'heading', 'statictext'];
+  const recording = vscodeRecording(async () => {
+    throw new Error('a named element needs no tree read');
+  }, { scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: truncated,
+    },
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps[0].target, { kind: 'element', role: 'statictext', name: 'Visual Studio Code' });
+  assert.equal(flowV2Check.Check(flow), true);
+});
+
+test('a rooted native path at the schema limit is kept and one role longer is dropped', async () => {
+  const longest = ['window', ...Array(49).fill('group'), 'statictext'];
+  assert.equal(longest.length, 51);
+  const keep = vscodeRecording(async () => {
+    throw new Error('a named element needs no tree read');
+  }, { scheduleSettle: () => {} });
+  await keep.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: longest,
+    },
+  }));
+  const kept = keep.finish();
+  assert.deepEqual(kept.steps[0].target.path, longest);
+  assert.equal(flowV2Check.Check(kept), true);
+  // The capture protocol refuses anything longer than the schema allows, so a
+  // 52-role path never reaches the recording.
+  assert.throws(() => parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: ['window', ...longest],
+    },
+  }), /owner\.path/);
+});
+
+test('a rooted path that does not end at the target role is not recorded', async () => {
+  const recording = vscodeRecording(async () => {
+    throw new Error('a named element needs no tree read');
+  }, { scheduleSettle: () => {} });
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: ['window', 'group', 'heading'],
+    },
+  }));
+  const flow = recording.finish();
+  assert.equal(flow.steps[0].target.path, undefined);
+});
+
+// The pre-click poll reads a window as soon as it becomes current and keeps
+// its trees across a visit to another window, so the first click after a
+// dropped dialog still has a pre-click tree to complete its path from.
+test('a window keeps its pre-click tree across a visit to another window', async () => {
+  const sheet = {
+    windowId: 'w-34',
+    tree: {
+      role: 'window', name: 'Open Folder', ref: '@sheet:root',
+      bounds: { x: 200, y: 200, width: 600, height: 400 }, states: [], secure: false, children: [],
+    },
+  };
+  const vscode = deepElectronWindow();
+  const polls = [];
+  const reading = async window => structuredClone(window.windowNumber === 34 ? sheet : vscode);
+  const recording = new GlobalRecording(reading, {
+    now: () => NOW, windowPollMs: 100, snapshotTtlMs: 1_000_000,
+    scheduleSettle: () => {},
+    schedulePoll: (task, delayMs) => { polls.push({ task, delayMs }); },
+  });
+  const focusMain = (t, gen = 1) => ({
+    kind: 'focus', t, seen: NOW, focusGeneration: gen, secure: false,
+    owner: { ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads' },
+  });
+  const focusSheet = (t, gen) => ({
+    kind: 'focus', t, seen: NOW, focusGeneration: gen, secure: false,
+    owner: { ...VSCODE_OWNER, windowNumber: 34, windowTitle: 'Open Folder' },
+  });
+  await recording.add(parseCaptureEvent(focusMain(20)));
+  // The window that became current is read at once, not after the poll
+  // interval: the first poll was scheduled with delay 0.
+  assert.equal(polls.length, 1, 'becoming current schedules one poll');
+  assert.equal(polls[0].delayMs, 0, 'the first poll of a new current window runs at once');
+  await polls.shift().task();
+  polls.length = 0;
+
+  // A sheet in the same app comes forward and gets clicks that are dropped as
+  // startup noise (the flow has no step yet).
+  await recording.add(parseCaptureEvent(focusSheet(100, 2)));
+  await polls.shift().task();
+  polls.length = 0;
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 120, seen: NOW, focusGeneration: 2, secure: false, point: [300, 300], count: 1,
+    decision: 'record',
+    owner: { ...VSCODE_OWNER, windowNumber: 34, windowTitle: 'Open Folder', role: 'AXButton', name: 'Open' },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 140, seen: NOW, focusGeneration: 2, secure: false, point: [300, 300], count: 1,
+    decision: 'record',
+    owner: { ...VSCODE_OWNER, windowNumber: 34, windowTitle: 'Open Folder', role: 'AXButton', name: 'Open' },
+  }));
+  // Back to the main window: its pre-click tree read before the sheet visit
+  // is still its pre-click tree, so the click completes its full path from it.
+  await recording.add(parseCaptureEvent(focusMain(200, 3)));
+  polls.length = 0;
+  const truncated = [...Array(14).fill('group'), 'heading', 'statictext'];
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 220, seen: NOW, focusGeneration: 3, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: truncated,
+    },
+  }));
+  await recording.add(parseCaptureEvent({
+    kind: 'click', t: 260, seen: NOW, focusGeneration: 3, secure: false, point: [500, 130], count: 1,
+    decision: 'record',
+    owner: {
+      ...VSCODE_OWNER, windowNumber: 33, windowTitle: 'Welcome — Downloads',
+      role: 'AXStaticText', name: 'Visual Studio Code', path: truncated,
+    },
+  }));
+  const flow = recording.finish();
+  const click = flow.steps.filter(step => step.kind === 'click').at(-1);
+  assert.ok(click, JSON.stringify(flow.steps));
+  assert.equal(click.target.kind, 'element');
+  assert.equal(click.target.role, 'statictext');
+  assert.equal(click.target.name, 'Visual Studio Code');
+  assert.ok(Array.isArray(click.target.path), JSON.stringify(click.target));
+  assert.equal(click.target.path[0], 'window');
+  assert.ok(click.target.path.length > 16, `the cached tree completes the deep path (${click.target.path.length})`);
+  assert.equal(flowV2Check.Check(flow), true);
+});

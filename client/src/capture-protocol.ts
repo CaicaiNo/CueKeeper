@@ -211,7 +211,12 @@ function owner(value: unknown): CaptureOwner | undefined {
     parsed.editable = input.editable;
   }
   if (input.path !== undefined) {
-    if (!Array.isArray(input.path) || input.path.length < 2 || input.path.length > 32 ||
+    // The driver's window tree is bounded at depth 50, so a rooted path from
+    // the window down to a control holds at most 51 roles — the same limit the
+    // flow schema gives an element target's path. A 32-entry cap cut real
+    // Electron trees off at the bottom and produced a path replay could not
+    // follow from the window root.
+    if (!Array.isArray(input.path) || input.path.length < 2 || input.path.length > 51 ||
         !input.path.every(entry => typeof entry === 'string' && entry.length > 0 && entry.length <= 128)) {
       fail('owner.path must be a short role path');
     }

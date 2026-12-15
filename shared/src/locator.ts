@@ -433,6 +433,17 @@ function matches(
 }
 
 /**
+ * Whether a recorded role path starts at the window root, the way a snapshot's
+ * tree does. A path that does not (one the capture helper cut off from the
+ * bottom, e.g. 14 groups, heading, statictext) is not an address inside the
+ * window tree: it cannot be matched against it or used to scope a read. Such a
+ * locator can still be resolved by its role and name, which must be unique.
+ */
+export function isWindowRootedPath(path: readonly string[] | undefined): boolean {
+  return Array.isArray(path) && path.length > 0 && path[0] === 'window';
+}
+
+/**
  * Resolves a locator and says which ordered matcher made the answer unique.
  * `resolve` keeps the old shape for callers that only need the node; replay
  * reports use this form so a fallback is evidence, not just a message.
@@ -446,6 +457,7 @@ export function resolveWithEvidence(snapshot: Snapshot, locator: ElementLocator)
   if (identified.length > 1) {
     throw new Fault('AMBIGUOUS', `Locator matched ${identified.length} identifiers`);
   }
+  const pathUsable = locator.path === undefined || isWindowRootedPath(locator.path);
   const names = elementNames(snapshot.tree);
   // The name is the identity; the path only separates look-alikes. This keeps
   // a reflowed page runnable when the control is still unique.
@@ -499,6 +511,11 @@ export function resolveWithEvidence(snapshot: Snapshot, locator: ElementLocator)
   if (exact.length === 1) return { located: exact[0], strategy: 'path' };
   // The path named a control that is no longer there, but the name is still
   // shared: report the ambiguity instead of guessing by role alone.
+  if (!pathUsable) {
+    throw new Fault('AMBIGUOUS',
+      `Locator matched ${base.length} elements and its recorded path is not rooted at the window ` +
+      '(truncated), so it cannot separate them; no input was delivered');
+  }
   throw new Fault('AMBIGUOUS', `Locator matched ${base.length} elements`);
 }
 
