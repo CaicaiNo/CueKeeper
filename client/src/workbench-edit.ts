@@ -441,7 +441,19 @@ function mergeScope(current: Scope, patch: ScopePatch, flow: FlowV2, stepId: str
     key = windowKeyFor(flow, app);
   }
   assertWindowKeyFree(flow, key, app, stepId);
-  return { kind: 'window', app, windowKey: key, windowTitle: title };
+  // A title edit on the same window keeps the recorded physical identity
+  // (window number, process, bounds, observed title): the step still acts in
+  // that window, only its recorded title changed.
+  const sameWindow = !appChanged && current.kind === 'window' && key === current.windowKey;
+  return {
+    kind: 'window', app, windowKey: key, windowTitle: title,
+    ...(sameWindow ? {
+      ...(current.windowNumber === undefined ? {} : { windowNumber: current.windowNumber }),
+      ...(current.pid === undefined ? {} : { pid: current.pid }),
+      ...(current.bounds === undefined ? {} : { bounds: current.bounds }),
+      ...(current.observedTitle === undefined ? {} : { observedTitle: current.observedTitle }),
+    } : {}),
+  };
 }
 
 function assertPoint(input: { x: number; y: number }, stepId: string, field: string) {

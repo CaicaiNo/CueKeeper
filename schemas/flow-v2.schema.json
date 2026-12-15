@@ -139,6 +139,49 @@
                           "minLength": 1,
                           "maxLength": 256,
                           "type": "string"
+                        },
+                        "windowNumber": {
+                          "minimum": 1,
+                          "maximum": 2147483647,
+                          "type": "integer"
+                        },
+                        "pid": {
+                          "minimum": 1,
+                          "maximum": 2147483647,
+                          "type": "integer"
+                        },
+                        "bounds": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "minimum": 1,
+                              "maximum": 8192,
+                              "type": "integer"
+                            },
+                            "height": {
+                              "minimum": 1,
+                              "maximum": 8192,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ]
+                        },
+                        "observedTitle": {
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -1118,6 +1161,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1146,6 +1232,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -1347,6 +1476,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -1375,6 +1547,49 @@
                             "type": "string"
                           },
                           "windowTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
@@ -1527,6 +1742,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -1555,6 +1813,49 @@
                             "type": "string"
                           },
                           "windowTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
@@ -1708,6 +2009,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1736,6 +2080,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -1843,6 +2230,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -1871,6 +2301,49 @@
                             "type": "string"
                           },
                           "windowTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
@@ -2031,6 +2504,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -2059,6 +2575,49 @@
                             "type": "string"
                           },
                           "windowTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
@@ -2236,6 +2795,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -2264,6 +2866,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -2511,6 +3156,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -2583,6 +3271,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -2611,6 +3342,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -2895,6 +3669,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -2923,6 +3740,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -3109,6 +3969,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -3137,6 +4040,49 @@
                             "type": "string"
                           },
                           "windowTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
@@ -3860,6 +4806,49 @@
                             "minLength": 1,
                             "maxLength": 256,
                             "type": "string"
+                          },
+                          "windowNumber": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "pid": {
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "type": "integer"
+                          },
+                          "bounds": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "width": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              },
+                              "height": {
+                                "minimum": 1,
+                                "maximum": 8192,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "width",
+                              "height"
+                            ]
+                          },
+                          "observedTitle": {
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -4106,6 +5095,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -5063,6 +6095,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -5155,6 +6230,49 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -5224,6 +6342,49 @@
                     "type": "string"
                   },
                   "windowTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
@@ -5369,6 +6530,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"
@@ -5642,6 +6846,49 @@
                     "minLength": 1,
                     "maxLength": 256,
                     "type": "string"
+                  },
+                  "windowNumber": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "bounds": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      },
+                      "height": {
+                        "minimum": 1,
+                        "maximum": 8192,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "observedTitle": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -5688,6 +6935,49 @@
                         "type": "string"
                       },
                       "windowTitle": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "windowNumber": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "pid": {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "type": "integer"
+                      },
+                      "bounds": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          },
+                          "height": {
+                            "minimum": 1,
+                            "maximum": 8192,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "observedTitle": {
                         "minLength": 1,
                         "maxLength": 256,
                         "type": "string"

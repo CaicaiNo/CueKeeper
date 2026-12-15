@@ -9,6 +9,7 @@ mkdir -p client/dist
 swiftc -O -parse-as-library client/native/app-identity.swift -o client/dist/cuekeeper-identity
 swiftc -O -parse-as-library client/native/input-source.swift -o client/dist/cuekeeper-ime
 swiftc -O -parse-as-library client/native/recorder.swift client/native/capture-output.swift \
+  client/native/recorded-path.swift \
   client/native/recording-indicator.swift \
   client/native/recording-label.swift \
   client/native/recording-pointer.swift client/native/pointer-identity.swift \
