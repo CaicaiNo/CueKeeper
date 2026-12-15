@@ -5831,6 +5831,19 @@ test('a truncated path with a shared name is not clicked', async t => {
     leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
     siblings: [deepLeaf('statictext', 'Visual Studio Code', '@w21:e2')],
   });
+  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
+  const truncated = fullPath.slice(-16);
+  const { world, run } = scopedSnapshotWorld(t, record);
+  const report = await run(deepClickFlow({
+    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: truncated,
+  }));
+  assert.equal(report.status, 'failed');
+  const failed = entry(report, 'click-target');
+  assert.equal(failed.code, 'AMBIGUOUS');
+  assert.match(failed.message ?? '', /truncated|not rooted at the window/);
+  assert.deepEqual(callsOf(world, 'click'), []);
+});
+
 test('an old step with no path still clicks its unique target and refuses a shared name', async t => {
   const unique = deepWindowRecord('w-21', 'Welcome — Downloads', {
     depth: 30, leaf: deepLeaf('statictext', 'Visual Studio Code', '@w21:e1'),
@@ -5881,17 +5894,4 @@ test('a rooted path still separates two look-alikes by its position', async t =>
   const strategies = report.entries.filter(e => e.locator).map(e => e.locator.strategy);
   assert.ok(strategies.includes('exact') || strategies.includes('path'), JSON.stringify(strategies));
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
-});
-
-  const fullPath = rolesTo(record, 'statictext', 'Visual Studio Code');
-  const truncated = fullPath.slice(-16);
-  const { world, run } = scopedSnapshotWorld(t, record);
-  const report = await run(deepClickFlow({
-    kind: 'element', role: 'statictext', name: 'Visual Studio Code', path: truncated,
-  }));
-  assert.equal(report.status, 'failed');
-  const failed = entry(report, 'click-target');
-  assert.equal(failed.code, 'AMBIGUOUS');
-  assert.match(failed.message ?? '', /truncated|not rooted at the window/);
-  assert.deepEqual(callsOf(world, 'click'), []);
 });
