@@ -4889,14 +4889,43 @@ test('HAOC-222 review: a candidate read that never answers is named and stops fu
   const real = world.desktop.snapshotWindow.bind(world.desktop);
   let release;
   const held = new Promise(resolve => { release = resolve; });
+  const originalNow = performance.now.bind(performance);
+  t.after(() => { delete performance.now; });
+  let offset = 0;
+  let frozen;
+  performance.now = () => (frozen ?? originalNow() + offset);
+  const jumpClock = () => {
+    if (frozen !== undefined) return;
+    // The selection phase waits up to unreadableWindowMaxTimeoutMs (90s) for
+    // a candidate read that never answers. Jump the injected monotonic clock
+    // past that cap while the read is outstanding, so the same
+    // deadline-exhaustion path runs without waiting 90 real seconds.
+    frozen = originalNow() + 120_000;
+  };
+  let listCalls = 0;
+  const listAllWindows = world.desktop.listAllWindows.bind(world.desktop);
+  world.desktop.listAllWindows = async (...args) => {
+    listCalls += 1;
+    // The activate_app step reads the inventory once; the second inventory
+    // call is the click step's window selection. Bring the injected clock
+    // close to the selection deadline so its first wait is short.
+    if (listCalls === 2) offset = 2_000;
+    return listAllWindows(...args);
+  };
   world.desktop.snapshotWindow = async id => {
     if (id === 'w-21') {
+      jumpClock();
       await held;
     }
     return real(id);
   };
 
-  const report = await run(readinessFlow(pressContinue));
+  let report;
+  try {
+    report = await run(readinessFlow(pressContinue));
+  } finally {
+    delete performance.now;
+  }
 
   assert.equal(report.status, 'failed');
   const failed = entry(report, 'press');
