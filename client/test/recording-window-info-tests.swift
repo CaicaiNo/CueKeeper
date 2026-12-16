@@ -19,7 +19,8 @@ struct RecordingWindowInfoTests {
         aSheetNeverOverwritesTheHostRecord()
         enrichedRecordsKeepTheHostWhenASheetCollides()
         aSurfaceListedBeforeAWindowNeverKeepsTheNumber()
-        print("Recording window info: 6/6 passed")
+        aSingleHostCandidateSheetMismatchDoesNotStealHostNumber()
+        print("Recording window info: 7/7 passed")
     }
 
     static func frame(_ number: Int, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> AXWindowFrame {
@@ -151,6 +152,47 @@ struct RecordingWindowInfoTests {
         let sheet = both.first { $0.id == "w-41" }
         check(sheet?.role == "sheet" && sheet?.ownerWindowNumber == 21, "the sheet record \(String(describing: sheet))")
         check(both.first { $0.id == "w-21" }?.role == "window", "the host changed beside a real sheet")
+    }
+
+    /// Deterministic regression for the single-candidate case the baseline
+    /// could not trigger on a real desktop (AppKit apps still own hidden
+    /// layer-0 helpers): with one same-pid layer-0 candidate (the host) and an
+    /// AXSheet whose own frame does not match it, the sheet resolves to no
+    /// number and the host record stays a window. With the sheet's own
+    /// layer-0 entry present, the same sheet resolves to its own number and
+    /// records the host as owner while the host stays a window.
+    static func aSingleHostCandidateSheetMismatchDoesNotStealHostNumber() {
+        let hostFrame = frame(21, 100, 100, 800, 600)
+        let sheetPosition: (x: CGFloat, y: CGFloat) = (180, 160)
+        let sheetSize: (width: CGFloat, height: CGFloat) = (640, 420)
+        let owned = [hostFrame]
+        let sheetNumber = axMatchWindowFrame(
+            position: sheetPosition, size: sheetSize, owned: owned, fallback: false)
+        check(sheetNumber == nil, "single host candidate gave the sheet its number: \(String(describing: sheetNumber))")
+        // The sheet has no number, so it contributes no candidate: the host
+        // record is all that is merged and must remain a plain window.
+        let host = AXWindowCandidate(number: 21, role: "window",
+                                     info: ["title": "CK Sheet Host", "role": "window", "focused": true])
+        let mergedMismatch = axMergeWindowCandidates([host])
+        check(mergedMismatch[21]?["role"] as? String == "window", "the host lost its window role")
+        check(mergedMismatch[21]?["owner_window_number"] == nil, "the host gained a sheet owner")
+        check(mergedMismatch.count == 1, "a phantom sheet record appeared: \(mergedMismatch)")
+
+        // Positive: the sheet's own layer-0 CGWindow entry is present and its
+        // frame matches; it resolves to its own number (never the host's),
+        // records role sheet and owner 21, and the host stays a window.
+        let ownedBoth = [hostFrame, frame(41, 180, 160, 640, 420)]
+        let ownSheetNumber = axMatchWindowFrame(
+            position: sheetPosition, size: sheetSize, owned: ownedBoth, fallback: false)
+        check(ownSheetNumber == 41, "the sheet did not resolve to its own CGWindow: \(String(describing: ownSheetNumber))")
+        let sheet = AXWindowCandidate(
+            number: ownSheetNumber!, role: "sheet",
+            info: ["title": "Open Folder", "role": "sheet", "owner_window_number": 21, "focused": true])
+        let mergedOwnFrame = axMergeWindowCandidates([host, sheet])
+        check(mergedOwnFrame[41]?["role"] as? String == "sheet", "the sheet lost its role")
+        check(mergedOwnFrame[41]?["owner_window_number"] as? Int == 21, "the sheet lost its host owner")
+        check(mergedOwnFrame[21]?["role"] as? String == "window", "the host was not a window beside its sheet")
+        check(mergedOwnFrame[21]?["owner_window_number"] == nil, "the host gained the sheet owner")
     }
 
     /// Layer-0 frames from a window list: entries on another layer or of
