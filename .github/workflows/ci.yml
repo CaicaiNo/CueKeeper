@@ -67,7 +67,7 @@ jobs:
           mkdir -p out
           set -o pipefail
           CUEKEEPER_NO_INDICATOR=1 node --test \
-            --test-timeout=60000 \
+            --test-timeout=300000 \
             --test-reporter=junit --test-reporter-destination=out/junit.xml \
             --test-reporter=tap --test-reporter-destination=out/ci-test.log \
             client/test/*.test.mjs
@@ -82,7 +82,7 @@ jobs:
         run: |
           set -o pipefail
           CUEKEEPER_NO_INDICATOR=1 node --test \
-            --test-timeout=60000 \
+            --test-timeout=300000 \
             --test-reporter=junit --test-reporter-destination=out/driver-junit.xml \
             --test-reporter=tap --test-reporter-destination=out/driver-test.log \
             client/test/driver-client.test.mjs

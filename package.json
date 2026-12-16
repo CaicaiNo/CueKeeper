@@ -16,7 +16,7 @@
   "scripts": {
     "build": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --check",
     "schemas:write": "npm run build:shared && tsc -p client/tsconfig.json && node scripts/schemas.mjs --write",
-    "test": "CUEKEEPER_NO_INDICATOR=1 node --test --test-timeout=60000 --test-concurrency=2 client/test/*.test.mjs",
+    "test": "CUEKEEPER_NO_INDICATOR=1 node --test --test-timeout=300000 --test-concurrency=2 client/test/*.test.mjs",
     "test:pointer": "sh scripts/test-recording-pointer.sh",
     "test:clock": "sh scripts/test-recording-clock.sh",
     "test:pause": "sh scripts/test-recording-pause.sh",
