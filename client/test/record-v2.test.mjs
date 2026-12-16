@@ -8228,8 +8228,17 @@ test('s11 menu: an AXMenuBarItem click after a real step never settles a held pr
     'w-11': { windowId: 'w-11', tree },
   };
   const run = async events => {
-    const r = new GlobalRecording(async window => structuredClone(screens[window.windowId]), { now: () => NOW, scheduleSettle: () => {} });
-    for (const event of events) await r.add(parseCaptureEvent({ seen: NOW, focusGeneration: 1, secure: false, ...event }));
+    const settles = [];
+    const r = new GlobalRecording(async window => structuredClone(screens[window.windowId]), {
+      now: () => NOW, scheduleSettle: task => { settles.push(task); },
+    });
+    for (const event of events) {
+      await r.add(parseCaptureEvent({ seen: NOW, focusGeneration: 1, secure: false, ...event }));
+      // A settle read the test schedules must resolve inside the test: the
+      // production scheduler is what settles `settleReads`; leaving the task
+      // queued leaves an await in the recorder pending forever.
+      while (settles.length) await settles.shift()();
+    }
     return r.finish();
   };
   const focus11 = { kind: 'focus', t: 50, owner: win };
@@ -8286,16 +8295,23 @@ test('s11 menu: an invalid menu path (adjacent repeat or too many levels) is fai
       bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [],
     },
   };
-  const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
-  await recording.add(menuClick(100));
+  const settles = [];
+  const recording = new GlobalRecording(async () => structuredClone(tree), {
+    now: () => NOW, scheduleSettle: task => { settles.push(task); },
+  });
+  const add = async event => {
+    await recording.add(event);
+    while (settles.length) await settles.shift()();
+  };
+  await add(menuClick(100));
   // The recorder's old self-ancestor bug produced ["File", "Open Folder",
   // "Open Folder"]: it must never be written to a flow the parser refuses.
   // The capture protocol now refuses an adjacent repeat outright; the recorder
   // also fail-closes any repeat that still reaches it (trimmed comparison).
   assert.throws(() => menuClick(200, { menuPath: ['File', 'Open Folder', 'Open Folder'] }), /menuPath/);
   assert.throws(() => menuClick(300, { menuPath: ['A', 'B', 'C', 'D', 'E'] }), /menuPath/);
-  await recording.add({ ...menuClick(210), owner: menuOwner({ menuPath: ['File', 'Open Folder', ' Open Folder '] }) });
-  await recording.add(menuClick(400, { menuPath: ['Edit', 'Copy'] }));
+  await add({ ...menuClick(210), owner: menuOwner({ menuPath: ['File', 'Open Folder', ' Open Folder '] }) });
+  await add(menuClick(400, { menuPath: ['Edit', 'Copy'] }));
   const flow = recording.finish();
   assert.deepEqual(flow.steps.map(step => step.kind), ['menu_select', 'menu_select']);
   assert.deepEqual(flow.steps[1].menuPath, ['Edit', 'Copy']);
@@ -8317,7 +8333,20 @@ test('s11 menu: a held unprovable click before a menu_select is settled first so
       ],
     },
   };
-  const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+  let clock = NOW;
+  const settles = [];
+  const recording = new GlobalRecording(async () => structuredClone(tree), {
+    now: () => clock, scheduleSettle: task => { settles.push(task); },
+  });
+  const settle = async () => {
+    while (settles.length) {
+      // The settle read runs after the click that scheduled it, as the timer
+      // does in production; the held press that arrived meanwhile sees no
+      // pre-click tree from it.
+      clock += 300;
+      await settles.shift()();
+    }
+  };
   const window = {
     app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
     windowNumber: 11, windowTitle: 'client',
@@ -8325,19 +8354,23 @@ test('s11 menu: a held unprovable click before a menu_select is settled first so
   await recording.add(parseCaptureEvent({
     kind: 'focus', t: 100, seen: NOW, focusGeneration: 1, secure: false, owner: window,
   }));
+  await settle();
   // An ordinary click gives the flow a first step to stand at.
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 150, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
     decision: 'record', owner: { ...window, role: 'AXButton', name: 'Save' },
   }));
+  await settle();
   // A first-mouse press that could not be proven yet (gap decision on a known window).
   await recording.add(parseCaptureEvent({
     kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
     decision: 'gap', owner: { ...window, role: 'AXButton', name: 'Save' },
   }));
+  await settle();
   // The menu item follows before any focus proved the press: the press is
   // settled where it landed ahead of the menu step.
   await recording.add(menuClick(300));
+  await settle();
   const flow = recording.finish();
   assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'click', 'menu_select']);
   // The held press is settled ahead of the menu step: it keeps its point
@@ -8360,28 +8393,39 @@ test('s11 menu: a menu_select never merges into a click anchor and ends a text b
       ],
     },
   };
-  const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+  let clock = NOW;
+  const settles = [];
+  const recording = new GlobalRecording(async () => structuredClone(tree), {
+    now: () => clock, scheduleSettle: task => { settles.push(task); },
+  });
+  const add = async event => {
+    await recording.add(event);
+    while (settles.length) {
+      clock += 300;
+      await settles.shift()();
+    }
+  };
   const window = {
     app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
     windowNumber: 11, windowTitle: 'client',
   };
-  await recording.add(parseCaptureEvent({
+  await add(parseCaptureEvent({
     kind: 'focus', t: 100, seen: NOW, focusGeneration: 1, secure: false, owner: window,
   }));
-  await recording.add(parseCaptureEvent({
+  await add(parseCaptureEvent({
     kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
     decision: 'record', owner: { ...window, role: 'AXTextField', name: 'search', editable: true },
   }));
-  await recording.add(parseCaptureEvent({
+  await add(parseCaptureEvent({
     kind: 'text', t: 260, seen: NOW, text: 'ab', focusGeneration: 1, secure: false,
     owner: { ...window, role: 'AXTextField', name: 'search', editable: true },
   }));
-  await recording.add(menuClick(300));
-  await recording.add(parseCaptureEvent({
+  await add(menuClick(300));
+  await add(parseCaptureEvent({
     kind: 'click', t: 400, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
     decision: 'record', owner: { ...window, role: 'AXTextField', name: 'search', editable: true },
   }));
-  await recording.add(parseCaptureEvent({
+  await add(parseCaptureEvent({
     kind: 'text', t: 460, seen: NOW, text: 'cd', focusGeneration: 1, secure: false,
     owner: { ...window, role: 'AXTextField', name: 'search', editable: true },
   }));
@@ -8404,4 +8448,189 @@ test('s11 menu: a menu_select never merges into a click anchor and ends a text b
   assert.equal('target' in menu, false);
   assert.deepEqual(menu.scope, { kind: 'app', app: 'com.apple.finder' });
   assert.equal(flowV2Check.Check(flow), true);
+});
+
+test('s11 menu: an excluded app context menu item (plain or secure) produces no step, gap or checkpoint', async () => {
+  // A right-click context menu item (no menuPath) of an excluded app must not
+  // reach the secure branch or the ordinary onClick delegation: privacy means
+  // no step, no gap and no secure checkpoint, before or after the first step.
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const secretOwner = {
+    app: 'com.apple.secret', pid: 900, processInstance: 1700000000000, windowNumber: 99, windowTitle: 'Secret',
+    role: 'AXMenuItem', name: '删除', menuPath: undefined,
+  };
+  const cases = [
+    ['plain context menu item', secretOwner, {}],
+    ['secure flag', secretOwner, { secure: true }],
+    ['focus.secure', secretOwner, {
+      focus: { role: 'AXMenuItem', name: '删除', bounds: [440, 230, 140, 20], editable: false, secure: true },
+    }],
+    ['securityAgent owner', { ...secretOwner, securityAgent: true }, {}],
+  ];
+  for (const [label, owner, eventOverrides] of cases) {
+    const add = async (recording, settles, event) => {
+      await recording.add(event);
+      while (settles.length) await settles.shift()();
+    };
+    const open = async events => {
+      const settles = [];
+      const recording = new GlobalRecording(async () => structuredClone(tree), {
+        now: () => NOW, scheduleSettle: task => { settles.push(task); }, exclude: ['com.apple.secret'],
+      });
+      for (const event of events) await add(recording, settles, event);
+      return { recording, flow: recording.finish() };
+    };
+    const focus = parseCaptureEvent({ kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: win });
+    const finderClick = (t, extra = {}) => parseCaptureEvent({
+      kind: 'click', t, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' }, ...extra,
+    });
+    const excluded = parseCaptureEvent({
+      kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner, ...eventOverrides,
+    });
+
+    // After a step: no gap/checkpoint/click from the excluded menu item, and
+    // the next Finder click still records normally.
+    const after = await open([focus, finderClick(100), excluded, finderClick(300)]);
+    assert.deepEqual(after.flow.steps.map(step => step.kind), ['click', 'click'], `${label}: ${JSON.stringify(after.flow.steps)}`);
+    assert.equal(after.flow.steps.some(step => step.kind === 'gap' ||
+      step.kind === 'manual_checkpoint' || step.kind === 'menu_select'), false, label);
+    assert.equal(after.flow.steps[1].target.name, 'Save', label);
+    assert.ok(after.recording.captureWarnings.some(warning => warning.code === 'CLICK_OUTSIDE_WINDOW'), label);
+
+    // Before any step: dropped as startup noise with its warning, no secure
+    // interval and no gap; the following valid menu item is the first step.
+    const first = await open([excluded, menuClick(300)]);
+    assert.deepEqual(first.flow.steps.map(step => step.kind), ['menu_select'], `${label}: ${JSON.stringify(first.flow.steps)}`);
+    assert.equal(first.flow.steps.some(step => step.kind === 'gap' || step.kind === 'manual_checkpoint'), false, label);
+    assert.ok(first.recording.captureWarnings.some(warning => warning.code === 'CAPTURE_STARTUP'), label);
+  }
+});
+
+test('s11 menu: a non-menu secure click after a menu_select keeps the secure click time on the SECURE_INPUT evidence gap', async () => {
+  // focus -> click s1 -> menu_select s2 -> non-menu secure click t=300 ->
+  // closing click t=500. The secure click opens the interval, but a
+  // menu_select trigger cannot anchor a secure_input checkpoint: the interval
+  // closes as a SECURE_INPUT evidence gap stamped at the secure click t=300
+  // (atMs 200), never at the closing click t=500 (atMs 400).
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const cases = [
+    ['SecurityAgent owner', {
+      app: 'com.apple.SecurityAgent', pid: 900, processInstance: 1700000000000, windowNumber: 99,
+      windowTitle: 'Install', role: 'AXButton', name: 'Install', securityAgent: true,
+    }, {}],
+    ['event.secure', { ...win, role: 'AXButton' }, { secure: true }],
+    ['focus.secure', { ...win, role: 'AXButton' }, {
+      focus: { role: 'AXButton', name: '', bounds: [420, 220, 80, 24], editable: false, secure: true },
+    }],
+  ];
+  for (const [label, owner, eventOverrides] of cases) {
+    const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+    await recording.add(parseCaptureEvent({ kind: 'focus', t: 0, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+    await recording.add(parseCaptureEvent({
+      kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    await recording.add(menuClick(200));
+    await recording.add(parseCaptureEvent({
+      kind: 'click', t: 300, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner, ...eventOverrides,
+    }));
+    await recording.add(parseCaptureEvent({
+      kind: 'click', t: 500, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    const flow = recording.finish();
+    assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'menu_select', 'gap', 'click'],
+      `${label}: ${JSON.stringify(flow.steps)}`);
+    assert.equal(flow.steps[2].code, 'SECURE_INPUT', label);
+    assert.deepEqual(flow.steps.map(step => step.atMs), [0, 100, 200, 400],
+      `${label}: the evidence gap is stamped at the secure click time, not the closing click time`);
+  }
+});
+
+test('s11 menu: a system dialog after a non-menu secure click keeps the secure click time for the evidence gap', async () => {
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const agentOwner = {
+    app: 'com.apple.SecurityAgent', pid: 900, processInstance: 1700000000000, windowNumber: 99,
+    windowTitle: 'Install', role: 'AXButton', name: 'Install', securityAgent: true,
+  };
+  const secureClick = parseCaptureEvent({
+    kind: 'click', t: 300, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+    decision: 'record', owner: agentOwner,
+  });
+  const dialog = parseCaptureEvent({
+    kind: 'system_dialog', visible: true, t: 400, seen: NOW, focusGeneration: 1, secure: false,
+  });
+  // No window-scoped trigger in the menu's app: the system_dialog checkpoint
+  // falls back to CAPTURE_SCOPE_UNVERIFIED evidence at the secure click time
+  // t=300 (atMs 200), not the dialog event t=400 (atMs 300). Clearing
+  // secureGapAt before pushCheckpoint would lose that time.
+  const noWindow = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+  await noWindow.add(menuClick(100));
+  await noWindow.add(secureClick);
+  await noWindow.add(dialog);
+  const gapFlow = noWindow.finish();
+  assert.deepEqual(gapFlow.steps.map(step => step.kind), ['menu_select', 'gap'], JSON.stringify(gapFlow.steps));
+  assert.equal(gapFlow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
+  assert.deepEqual(gapFlow.steps.map(step => step.atMs), [0, 200],
+    'the fallback evidence gap keeps the secure click time, not the system dialog time');
+
+  // With a same-app window step before the menu, the system_dialog checkpoint
+  // is anchored to the menu_select but takes that app's window scope; it is
+  // emitted before the interval time is cleared.
+  const withWindow = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+  await withWindow.add(parseCaptureEvent({ kind: 'focus', t: 0, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+  await withWindow.add(parseCaptureEvent({
+    kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+    decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+  }));
+  await withWindow.add(menuClick(200));
+  await withWindow.add(secureClick);
+  await withWindow.add(dialog);
+  const checkpointFlow = withWindow.finish();
+  assert.deepEqual(checkpointFlow.steps.map(step => step.kind), ['click', 'menu_select', 'manual_checkpoint'],
+    JSON.stringify(checkpointFlow.steps));
+  assert.equal(checkpointFlow.steps[2].reason, 'system_dialog');
+  assert.equal(checkpointFlow.steps[2].triggerStepId, 's2');
+  assert.equal(checkpointFlow.steps[2].scope.windowKey, checkpointFlow.steps[0].scope.windowKey);
+  assert.deepEqual(checkpointFlow.steps.map(step => step.atMs), [0, 100, 300]);
+  assert.equal(checkpointFlow.steps.some(step => step.kind === 'gap'), false);
 });

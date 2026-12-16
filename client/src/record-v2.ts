@@ -873,10 +873,15 @@ export class GlobalRecording {
       this.endBursts();
       if (event.visible) {
         this.secureOpen = false;
-        this.secureGapAt = undefined;
         this.warn('SYSTEM_DIALOG',
           'A macOS system dialog was detected. Handle it at the manual checkpoint during replay.');
-        this.pushCheckpoint('system_dialog');
+        try {
+          this.pushCheckpoint('system_dialog');
+        } finally {
+          // The interval's opening click time is evidence for pushCheckpoint's
+          // checkpoint/fallback gap; clear it only after that has been emitted.
+          this.secureGapAt = undefined;
+        }
       }
       return;
     }
@@ -1212,6 +1217,20 @@ export class GlobalRecording {
     const owner = event.owner;
     const menuRole = bareRole(nativeLabel(owner?.role) ?? '');
     if (menuRole !== 'menuitem') return;
+    // Privacy/exclude boundary first: an excluded (or unaddressable) app's menu
+    // item produces no step, gap, secure interval or checkpoint, whichever
+    // role/secure/path flags it carries. It never delegates to onClick, closes
+    // an earlier interval, or anchors a checkpoint to an unrelated step.
+    const app = owner?.app;
+    if (!app || !bundleIdPattern.test(app) || this.exclude.has(app)) {
+      if (!this.steps.length) {
+        this.startupDropped += 1;
+        return;
+      }
+      this.warn('CLICK_OUTSIDE_WINDOW',
+        'A menu item click was not recorded because it named no app that this flow can replay');
+      return;
+    }
     const menuPath = owner?.menuPath;
     const hasMenuBarPath = owner?.menuPathTruncated === true || (Array.isArray(menuPath) && menuPath.length > 0);
     if (event.secure === true || event.focus?.secure === true || owner?.securityAgent === true) {
@@ -1227,7 +1246,6 @@ export class GlobalRecording {
       // trigger); the interval closes as a SECURE_INPUT evidence gap at the
       // time of this secure click. When the previous step is a window click
       // the ordinary trigger rule still anchors the checkpoint to it.
-      if (!this.secureOpen) this.secureGapAt = event.t;
       this.openSecure(event);
       return;
     }
@@ -1247,16 +1265,6 @@ export class GlobalRecording {
       // Not a proven menu selection: the existing click path (held first
       // press, navigation or gap, gapCode) decides what it is.
       await this.onClick(event);
-      return;
-    }
-    const app = owner?.app;
-    if (!app || !bundleIdPattern.test(app) || this.exclude.has(app)) {
-      if (!this.steps.length) {
-        this.startupDropped += 1;
-        return;
-      }
-      this.warn('CLICK_OUTSIDE_WINDOW',
-        'A menu item click was not recorded because it named no app that this flow can replay');
       return;
     }
     if (owner?.menuPathTruncated === true) {
@@ -3494,6 +3502,12 @@ export class GlobalRecording {
         'A system authorization surface was handled as a manual checkpoint; no content was read');
     }
     if (this.secureOpen) return;
+    // Every click that opens a secure interval (menu item or ordinary window
+    // click, event.secure / focus.secure / SecurityAgent) keeps its own time
+    // as the interval's evidence timestamp, so SECURE_INPUT and fallback
+    // evidence gaps are stamped at the secure click rather than at the click
+    // that closes the interval.
+    if (event?.kind === 'click') this.secureGapAt = event.t;
     this.secureOpen = true;
     this.secureNeedsCheckpoint = false;
     if (!this.secureScope) {

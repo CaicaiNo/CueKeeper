@@ -170,7 +170,8 @@ function parseTap(path) {
       const errorBlock = body.match(/^\s*error: \|-\n((?:[ \t]+.*\n?)+)/m);
       const duration = body.match(/^\s*duration_ms: ([\d.]+)/m);
       item.failureType = type?.[1];
-      item.file = location?.[1] ?? '';
+      // TAP locations carry `:line:column`; the feature map keys on the file name.
+      item.file = (location?.[1] ?? '').replace(/:\d+(?::\d+)?$/, '');
       item.timeMs = Number(duration?.[1] ?? 0);
       item.message = errorBlock ? (errorBlock[1].split('\n').find(part => part.trim()) ?? '').trim() : (error?.[1] ?? '').replace(/^['"]|['"]$/g, '');
       item.body = body;
@@ -196,11 +197,22 @@ function classify(item) {
 
 function summarizeSuite(label, dir, fileStem) {
   const junitPath = join(dir, `${fileStem}junit.xml`);
-  const tapPath = join(dir, `${fileStem}test.log`);
+  const tapCandidates = fileStem === '' ? ['ci-test.log', 'test.log'] : [`${fileStem}test.log`];
+  const tapPath = tapCandidates.map(name => join(dir, name)).find(existsSync) ?? join(dir, tapCandidates[0]);
+  const tap = parseTap(tapPath);
   let parsed = parseJunit(junitPath);
   let source = junitPath;
+  if (parsed && tap) {
+    // Node's JUnit reporter omits the source file attribute; TAP carries a
+    // `location` per test. Fill the file from TAP so the feature map can match
+    // the test file instead of falling back to the summary log name.
+    const tapFiles = new Map(tap.cases.filter(item => item.file).map(item => [item.name, item.file]));
+    for (const item of parsed.cases) {
+      if (!item.file && tapFiles.has(item.name)) item.file = tapFiles.get(item.name);
+    }
+  }
   if (!parsed) {
-    parsed = parseTap(tapPath);
+    parsed = tap;
     source = tapPath;
   }
   if (!parsed) return { label, present: false };
