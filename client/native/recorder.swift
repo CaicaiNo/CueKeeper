@@ -725,18 +725,35 @@ final class Capture {
     }
 
     /**
-     * The menu path of a click on a menu item: walks up from the item through
-     * its AXMenuItem / AXMenuBarItem ancestors until the AXMenuBar. Bounded to
-     * the four levels the flow records; a deeper chain is reported truncated.
+     * The menu path of a click on a menu item: the title of the item itself,
+     * then walks up from the item's parent through its AXMenuItem /
+     * AXMenuBarItem ancestors until the AXMenuBar. Bounded to the four levels
+     * the flow records; a deeper chain is reported truncated.
      */
     private func menuPathSelection(_ hit: AXUIElement) -> (path: [String], truncated: Bool)? {
-        var node: AXUIElement? = hit
-        var depth = 0
+        // The clicked item is the nearest AXMenuItem at or above the hit (the
+        // element under the pointer is usually the item's label, a static text
+        // inside the item; sometimes the item itself). MenuPath.collect
+        // counts the item as the deepest level through `item:`, so the
+        // ancestor walk starts at the item's parent and never lists the item
+        // as one of its own ancestors.
         var item: AXUIElement?
-        var ancestors: [(role: String?, title: String?)] = []
-        while let current = node, depth < 12 {
+        var node: AXUIElement? = hit
+        var up = 0
+        while let current = node, up < 4 {
             let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
-            if item == nil, role == "AXMenuItem" { item = current }
+            if role == "AXMenuItem" { item = current; break }
+            // A menu surface only ever nests inside a menu, never a window.
+            if role == "AXWindow" || role == "AXApplication" || role == "AXMenuBar" { break }
+            node = axElement(current, kAXParentAttribute as String)
+            up += 1
+        }
+        guard let item else { return nil }
+        var ancestors: [(role: String?, title: String?)] = []
+        var parent = axElement(item, kAXParentAttribute as String)
+        var depth = 0
+        while let current = parent, depth < 12 {
+            let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
             if let role {
                 if role == "AXMenuBar" {
                     ancestors.append((role, nil))
@@ -746,11 +763,10 @@ final class Capture {
                     nonEmpty(axString(current, kAXDescriptionAttribute as String, cap: Self.hitReadCapSeconds))
                 ancestors.append((role, title))
             }
-            if role == "AXApplication" { break }
-            node = axElement(current, kAXParentAttribute as String)
+            if role == "AXWindow" || role == "AXApplication" { break }
+            parent = axElement(current, kAXParentAttribute as String)
             depth += 1
         }
-        guard let item else { return nil }
         let itemTitle = pointerName(item, role: "AXMenuItem")
         return MenuPath.collect(item: itemTitle, ancestors: ancestors)
     }
@@ -809,21 +825,35 @@ final class Capture {
             }
         }
         guard let container = row ?? cell else { return nil }
+        // The candidates are collected in the order CellLabel.resolve weighs
+        // them: (a) the clicked cell itself first (when it names itself, the
+        // hit is not anonymous and resolve returns its name), then the row's
+        // subtree (cells, static texts, text fields of the name column), so a
+        // named sibling cell/static text of the row beats (b) the row's own
+        // value, then (c) a static text covering the cell, then (d) the
+        // cell's own name when it sits away from the cell frame. A neighbour
+        // column's named cell carries bounds that do not intersect the clicked
+        // cell and is skipped by resolve until (c)/(d).
         var candidates: [CellLabel.Candidate] = []
+        func candidate(_ element: AXUIElement) -> CellLabel.Candidate {
+            let role = axString(element, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+            let name = pointerName(element, role: role) ??
+                nonEmpty(axString(element, kAXValueAttribute as String, cap: Self.hitReadCapSeconds))
+            var bounds: CGRect?
+            if let position = axPoint(element, kAXPositionAttribute as String, cap: Self.hitReadCapSeconds),
+               let size = axSize(element, kAXSizeAttribute as String, cap: Self.hitReadCapSeconds) {
+                bounds = CGRect(origin: position, size: size)
+            }
+            return CellLabel.Candidate(role: role, name: name, bounds: bounds)
+        }
         if let cell {
-            candidates.append(CellLabel.Candidate(role: "AXCell", name: pointerName(cell, role: "AXCell")))
+            candidates.append(candidate(cell))
         }
         func collect(_ element: AXUIElement, depth: Int, limit: Int) {
             guard depth < limit else { return }
             for child in axElements(element, kAXChildrenAttribute as String) {
-                let role = axString(child, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
-                let name = pointerName(child, role: role) ?? nonEmpty(axString(child, kAXValueAttribute as String, cap: Self.hitReadCapSeconds))
-                var bounds: CGRect?
-                if let position = axPoint(child, kAXPositionAttribute as String, cap: Self.hitReadCapSeconds),
-                   let size = axSize(child, kAXSizeAttribute as String, cap: Self.hitReadCapSeconds) {
-                    bounds = CGRect(origin: position, size: size)
-                }
-                candidates.append(CellLabel.Candidate(role: role, name: name, bounds: bounds))
+                if let cell, CFEqual(child, cell) { continue }
+                candidates.append(candidate(child))
                 if depth + 1 < limit { collect(child, depth: depth + 1, limit: limit) }
             }
         }

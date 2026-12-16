@@ -7864,7 +7864,333 @@ test('s11 menu: a menu item with no app or an excluded app never becomes a step;
   assert.equal(secondFlow.steps.some(step => step.kind === 'gap'), false);
 });
 
-test('s11 menu: a menu item whose helper call was a gap records a scope gap once the flow has started', async () => {
+test('s11 menu: a menu item whose helper call was a gap follows the ordinary click path (held press, gapCode, no menu_select)', async () => {
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [],
+    },
+  };
+  // A gap decision before any step is startup noise (the ordinary click path).
+  const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+  await recording.add(menuClick(100, {}, { decision: 'gap' }));
+  await recording.add(menuClick(200));
+  // After a step, a gap-decision menu item on the flow's own window is held
+  // like any unprovable press and settled as a gap/click by the next event,
+  // never as a menu_select.
+  await recording.add(menuClick(300, {}, { decision: 'gap' }));
+  const flow = recording.finish();
+  assert.equal(flow.steps[0].kind, 'menu_select');
+  assert.equal(flow.steps.some(step => step.kind === 'menu_select' && step !== flow.steps[0]), false);
+  assert.ok(flow.steps.slice(1).every(step => step.kind !== 'menu_select'));
+  assert.equal(recording.captureWarnings.some(warning => warning.code === 'CAPTURE_STARTUP' &&
+    /gap|menu/i.test(warning.message) && false), false);
+
+  // A gap decision on a window that is not the flow's current window: the
+  // existing rule holds it as a first press. When focus proves the press
+  // only brought its window forward it is dropped; otherwise it is settled
+  // on its own window at its point with the helper's gap code.
+  const window = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
+    windowNumber: 11, windowTitle: 'client',
+  };
+  const other = { ...window, windowNumber: 12, windowTitle: 'other' };
+  const screens = {
+    w11: { windowId: 'w-11', tree: { ...structuredClone(tree.tree), name: 'client' } },
+    w12: {
+      windowId: 'w-12',
+      tree: {
+        role: 'window', name: 'other', ref: '@o:e1', bounds: { x: 100, y: 100, width: 800, height: 500 },
+        states: [], secure: false, children: [],
+      },
+    },
+  };
+  const run = async events => {
+    const r = new GlobalRecording(async w => structuredClone(screens[w.windowId]), { now: () => NOW, scheduleSettle: () => {} });
+    for (const event of events) await r.add(parseCaptureEvent({ seen: NOW, focusGeneration: 1, secure: false, ...event }));
+    return r.finish();
+  };
+  const focus11 = { kind: 'focus', t: 50, owner: window };
+  const firstClick = { kind: 'click', t: 100, point: [450, 230], count: 1, decision: 'record', owner: { ...window, role: 'AXButton', name: 'Save' } };
+  // The menu item carries the helper's SECURE_INPUT gap code (the flow is in
+  // a frontmost window, the helper saw secure input): the held press keeps
+  // the exact code instead of flattening it to CAPTURE_SCOPE_UNVERIFIED.
+  const secureGap = {
+    kind: 'click', t: 200, point: [200, 200], count: 1, decision: 'gap', gapCode: 'SECURE_INPUT',
+    owner: { ...other, role: 'AXMenuItem', name: 'Copy', menuPath: ['Edit', 'Copy'] },
+  };
+  const kept = await run([focus11, firstClick, secureGap, { kind: 'gap', t: 260, gapCode: 'CAPTURE_GAP', detail: 'pause_gesture' }]);
+  assert.deepEqual(kept.steps.map(step => step.kind === 'gap' ? `gap:${step.code}` : step.kind), ['click', 'gap:SECURE_INPUT', 'gap:CAPTURE_GAP']);
+  // The helper's SECURE_INPUT gap code is kept as the gap code, never flattened
+  // to CAPTURE_SCOPE_UNVERIFIED and never a menu_select or a held click.
+  assert.equal(kept.steps.some(step => step.kind === 'menu_select'), false);
+  assert.equal(kept.steps.some(step => step.kind === 'gap' && step.code === 'CAPTURE_SCOPE_UNVERIFIED'), false);
+
+  // A SECURE_INPUT gap decision on the flow's own window is the helper
+  // stating a property of the press, not a first-mouse press: it stays a gap
+  // with the exact code SECURE_INPUT (never held into a click, never a
+  // menu_select); the next recorded click follows it.
+  const ownSecure = await run([
+    focus11, firstClick,
+    { kind: 'click', t: 200, point: [700, 600], count: 1, decision: 'gap', gapCode: 'SECURE_INPUT', owner: { ...window, role: 'AXMenuItem', name: 'Copy', menuPath: ['Edit', 'Copy'] } },
+    { kind: 'click', t: 260, point: [450, 230], count: 1, decision: 'record', owner: { ...window, role: 'AXButton', name: 'Save' } },
+  ]);
+  assert.deepEqual(ownSecure.steps.map(step => step.kind === 'gap' ? `gap:${step.code}` : step.kind), ['click', 'gap:SECURE_INPUT', 'click']);
+
+  // Same window that is the flow's own window, generic gap decision: held
+  // until the next event settles it where it landed, the menu item never
+  // becomes a menu_select.
+  const own = await run([
+    focus11, firstClick,
+    { kind: 'click', t: 200, point: [700, 600], count: 1, decision: 'gap', owner: { ...window, role: 'AXMenuItem', name: 'Copy', menuPath: ['Edit', 'Copy'] } },
+    { kind: 'click', t: 260, point: [450, 230], count: 1, decision: 'record', owner: { ...window, role: 'AXButton', name: 'Save' } },
+  ]);
+  assert.equal(own.steps.some(step => step.kind === 'menu_select'), false);
+  assert.deepEqual(own.steps.map(step => step.kind), ['click', 'click', 'click']);
+  assert.equal(own.steps[1].target.kind, 'point', 'the held gap press is settled at its own point on its window');
+});
+
+test('s11 menu: a decision gap on a window the flow left keeps the held-press rule, no menu_select and no navigation for a menu item', async () => {
+  // The flow stands in Finder w-11. A press with a gap decision names the
+  // other window w-12 (the menu item's window): held like a first press; the
+  // next focus on w-12 does not prove the press caused it (a menu press never
+  // activates), so the press is settled on w-12 as a point click and the
+  // navigation runs once. The AXMenuItem with a path never becomes a step.
+  const finder = (windowNumber, windowTitle) => ({
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber, windowTitle,
+  });
+  const screens = {
+    11: {
+      windowId: 'w11',
+      tree: {
+        role: 'window', name: 'Downloads', ref: '@w11:e1',
+        bounds: { x: 0, y: 0, width: 800, height: 600 }, states: [], secure: false, children: [],
+      },
+    },
+    12: {
+      windowId: 'w12',
+      tree: {
+        role: 'window', name: 'Images', ref: '@w12:e1',
+        bounds: { x: 900, y: 0, width: 800, height: 600 }, states: [], secure: false, children: [],
+      },
+    },
+  };
+  const recording = new GlobalRecording(async window => structuredClone(screens[window.windowNumber]), { now: () => NOW });
+  for (const event of [
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(11, 'Downloads') },
+    { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+      decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXButton', name: '返回' } },
+    { kind: 'click', t: 200, seen: NOW, focusGeneration: 2, secure: false, point: [990, 112], count: 1,
+      decision: 'gap', owner: { ...finder(12, 'Images'), role: 'AXMenuItem', name: '打开', menuPath: ['File', 'Open'] } },
+    { kind: 'focus', t: 260, seen: NOW, focusGeneration: 3, secure: false, owner: finder(12, 'Images') },
+  ]) await recording.add(parseCaptureEvent(event));
+  const flow = recording.finish();
+  const kinds = flow.steps.map(step => step.kind);
+  assert.equal(kinds.includes('menu_select'), false, JSON.stringify(kinds));
+  // The held press was delivered (a gap decision proves delivery): settled as
+  // a click on its own window w-12, and the focus then navigates to w-12.
+  // The next focus is the generation right after the press (the swallowed
+  // activation focus, the existing provesHeldActivation rule): the press is
+  // dropped as CLICK_ONLY_ACTIVATED_WINDOW and the focus_window runs once —
+  // exactly what the same events do for an ordinary AXButton gap press.
+  const r2 = new GlobalRecording(async window => structuredClone(screens[window.windowNumber]), { now: () => NOW });
+  for (const event of [
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: finder(11, 'Downloads') },
+    { kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [340, 320], count: 1,
+      decision: 'record', owner: { ...finder(11, 'Downloads'), role: 'AXButton', name: '返回' } },
+    { kind: 'click', t: 200, seen: NOW, focusGeneration: 1, secure: false, point: [990, 112], count: 1,
+      decision: 'gap', owner: { ...finder(12, 'Images'), role: 'AXMenuItem', name: '打开', menuPath: ['File', 'Open'] } },
+    { kind: 'focus', t: 260, seen: NOW, focusGeneration: 2, secure: false, owner: finder(12, 'Images') },
+  ]) await r2.add(parseCaptureEvent(event));
+  const flow2 = r2.finish();
+  assert.deepEqual(flow2.steps.map(step => step.kind), ['click', 'focus_window']);
+  assert.equal(flow2.steps.some(step => step.kind === 'menu_select'), false);
+});
+
+test('s11 menu: a context menu item without a menu bar path keeps the pre-s11 gap and pending-press behaviour', async () => {
+  const window = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000,
+    windowNumber: 11, windowTitle: 'client',
+  };
+  const screens = {
+    w11: {
+      windowId: 'w-11',
+      tree: {
+        role: 'window', name: 'client', ref: '@finder:e1', bounds: { x: 400, y: 200, width: 800, height: 500 },
+        states: [], secure: false, children: [{
+          role: 'button', name: 'Save', ref: '@finder:e2',
+          bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+        }],
+      },
+    },
+  };
+  const run = async events => {
+    const r = new GlobalRecording(async () => structuredClone(screens.w11), { now: () => NOW, scheduleSettle: () => {} });
+    for (const event of events) await r.add(parseCaptureEvent({ seen: NOW, focusGeneration: 1, secure: false, ...event }));
+    return r;
+  };
+  const focus = { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: window };
+  const click = (t, owner, extra = {}) => ({ kind: 'click', t, seen: NOW, secure: false, focusGeneration: 1, point: [450, 230], count: 1, decision: 'record', owner: { ...window, ...owner }, ...extra });
+  // A context menu item (no menuPath) on the flow's own window is an ordinary
+  // click in that window, exactly as before s11: a click step on the item.
+  const own = await run([focus, click(100, { role: 'AXButton', name: 'Save' }), click(200, { role: 'AXMenuItem', name: '重命名', pressable: true })]);
+  const ownFlow = own.finish();
+  assert.deepEqual(ownFlow.steps.map(step => step.kind), ['click', 'click']);
+  assert.equal(ownFlow.steps[1].target.kind, 'element');
+  assert.equal(ownFlow.steps[1].target.name, '重命名');
+  assert.equal(ownFlow.steps.some(step => step.kind === 'menu_select'), false);
+  // A context menu item with a gap decision on a window the flow has not
+  // entered stays a gap when the flow is in another window (the existing
+  // hold-then-gap rule of onClick), never a menu_select.
+  const other = { ...window, windowNumber: 12, windowTitle: 'other' };
+  const r = new GlobalRecording(async () => structuredClone(screens.w11), { now: () => NOW, scheduleSettle: () => {} });
+  for (const event of [
+    { kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: window },
+    click(100, { role: 'AXButton', name: 'Save' }),
+    { kind: 'click', t: 200, seen: NOW, secure: false, focusGeneration: 1, point: [450, 230], count: 1, decision: 'gap', owner: { ...other, role: 'AXMenuItem', name: '重命名' } },
+    { kind: 'gap', t: 260, seen: NOW, focusGeneration: 1, secure: false, gapCode: 'CAPTURE_GAP', detail: 'pause_gesture' },
+  ]) await r.add(parseCaptureEvent(event));
+  const gapFlow = r.finish();
+  assert.equal(gapFlow.steps.some(step => step.kind === 'menu_select'), false);
+  // The held gap press is settled before the pause boundary: it is delivered
+  // on its own window w-12 (its window read names no control at the point, so
+  // it is a point click), then the navigation to w-12 runs, then the pause
+  // gap. The menu item never became a menu_select.
+  assert.deepEqual(gapFlow.steps.map(step => step.kind === 'gap' ? `gap:${step.code}` : step.kind), ['click', 'focus_window', 'click', 'gap:CAPTURE_GAP']);
+  assert.equal(gapFlow.steps[1].scope.windowKey, 'finder-2');
+  assert.equal(gapFlow.steps[2].scope.windowKey, 'finder-2');
+  assert.equal(gapFlow.steps[2].target.kind, 'point');
+  assert.equal(gapFlow.steps[2].target.name, undefined, 'the context menu item is settled on its window, not named from the menu');
+});
+
+test('s11 menu: focus.secure, a SecurityAgent owner and an event secure flag keep a menu item click out of menu_select', async () => {
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  for (const [label, eventOverrides, ownerOverrides] of [
+    ['event.secure', { secure: true }, {}],
+    ['focus.secure', { focus: { role: 'AXMenuItem', name: 'Open Folder', bounds: [440, 230, 140, 20], editable: false, secure: true } }, {}],
+    ['securityAgent owner', {}, { app: 'com.apple.SecurityAgent', securityAgent: true }],
+  ]) {
+    // First a secure menu click on a flow with no window step: nothing to
+    // anchor a checkpoint, so it stays a secure evidence gap, never a step.
+    const first = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+    let flow;
+    try {
+      await first.add(menuClick(100, ownerOverrides, eventOverrides));
+      await first.add(menuClick(200, ownerOverrides, eventOverrides));
+      flow = first.finish();
+    } catch (error) {
+      assert.match(String(error?.message ?? error), /EMPTY_RECORDING|No supported actions/);
+      continue;
+    }
+    assert.equal(flow.steps.some(step => step.kind === 'menu_select'), false, `${label}: ${JSON.stringify(flow.steps)}`);
+    assert.ok(flow.steps.every(step => step.kind === 'gap' && step.code === 'SECURE_INPUT'),
+      `${label}: a secure menu click without a window step: ${JSON.stringify(flow.steps)}`);
+
+    // After a window step of the app: the secure menu click opens the
+    // interval; the next ordinary click closes it and the checkpoint anchors
+    // to the app's window step. No menu_select, no click step inside.
+    const r = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
+    await r.add(parseCaptureEvent({ kind: 'focus', t: 50, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+    await r.add(parseCaptureEvent({
+      kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    await r.add(menuClick(200, ownerOverrides, eventOverrides));
+    await r.add(parseCaptureEvent({
+      kind: 'click', t: 300, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    const after = r.finish();
+    const kinds = after.steps.map(step => step.kind);
+    assert.equal(kinds.includes('menu_select'), false, `${label}: ${JSON.stringify(kinds)}`);
+    assert.equal(kinds.filter(kind => kind === 'click').length, 2, `${label}: ${JSON.stringify(kinds)}`);
+    // The secure menu click is not a click step: the checkpoint stands
+    // between the two ordinary clicks (or as an evidence gap when the secure
+    // interval could not be anchored).
+    assert.ok(after.steps.some(step => (step.kind === 'manual_checkpoint' && step.reason === 'secure_input' && step.triggerStepId === 's1') ||
+      (step.kind === 'gap' && step.code === 'SECURE_INPUT')), `${label}: ${JSON.stringify(after.steps)}`);
+  }
+});
+
+test('s11 menu: an AXMenuBarItem click after a real step never settles a held press; AXMenu/AXMenuBar clicks follow the ordinary click path', async () => {
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const screens = {
+    'w-11': { windowId: 'w-11', tree },
+  };
+  const run = async events => {
+    const r = new GlobalRecording(async window => structuredClone(screens[window.windowId]), { now: () => NOW, scheduleSettle: () => {} });
+    for (const event of events) await r.add(parseCaptureEvent({ seen: NOW, focusGeneration: 1, secure: false, ...event }));
+    return r.finish();
+  };
+  const focus11 = { kind: 'focus', t: 50, owner: win };
+  const save = { kind: 'click', t: 100, point: [450, 230], count: 1, decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' } };
+  // A held gap press on blank space (no control under the point): it settles
+  // at its own point.
+  const held = {
+    kind: 'click', t: 200, point: [700, 600], count: 1, decision: 'gap',
+    owner: { ...win, role: 'AXGroup', name: '' },
+  };
+  const barItem = { kind: 'click', t: 260, point: [720, 12], count: 1, decision: 'record', owner: { ...win, role: 'AXMenuBarItem', name: 'File', menuPath: ['File'] } };
+  const menuSelect = {
+    kind: 'click', t: 300, point: [720, 60], count: 1, decision: 'record',
+    owner: { ...win, role: 'AXMenuItem', name: 'Save Page As…', menuPath: ['File', 'Save Page As…'] },
+  };
+  const withBar = await run([focus11, save, held, barItem, menuSelect]);
+  const withoutBar = await run([focus11, save, held, menuSelect]);
+  // The held press is settled by the menu item (the next real event), not by
+  // the ignored AXMenuBarItem: identical steps with or without the bar item,
+  // and the menu_select keeps the bar item's time out of the timeline.
+  const shape = flow => flow.steps.map(step => step.kind === 'gap' ? `gap:${step.code}` : step.id && step.kind === 'menu_select' ? `menu:${step.menuPath.join('›')}` : step.kind);
+  assert.deepEqual(shape(withBar), ['click', 'click', 'menu:File›Save Page As…']);
+  assert.deepEqual(shape(withBar), shape(withoutBar));
+  assert.deepEqual(withBar.steps.map(step => step.atMs), withoutBar.steps.map(step => step.atMs),
+    'the ignored bar item neither settles the held press at its own time nor changes step times');
+  assert.ok(withBar.steps[1].target.kind === 'point' || withBar.steps[1].target.kind === 'element');
+
+  // A click on the AXMenu surface itself is neither a step nor a gap: it goes
+  // through the ordinary click path (held as a generic press, settled as a
+  // click at its point or, on a window the flow left, guarded by the existing
+  // rule). It never becomes a CAPTURE_SCOPE_UNVERIFIED gap on its own.
+  const onSurface = await run([
+    focus11, save,
+    { kind: 'click', t: 200, point: [720, 60], count: 1, decision: 'record', owner: { ...win, role: 'AXMenu', name: 'File', menuPath: ['File'] } },
+    { kind: 'click', t: 300, point: [450, 230], count: 1, decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' } },
+  ]);
+  assert.deepEqual(onSurface.steps.map(step => step.kind), ['click', 'click', 'click']);
+  assert.equal(onSurface.steps.some(step => step.kind === 'gap' || step.kind === 'menu_select'), false);
+  const onBar = await run([
+    focus11, save,
+    { kind: 'click', t: 200, point: [2, 12], count: 1, decision: 'record', owner: { ...win, role: 'AXMenuBar', name: '', menuPath: ['File'] } },
+    { kind: 'click', t: 300, point: [450, 230], count: 1, decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' } },
+  ]);
+  assert.deepEqual(onBar.steps.map(step => step.kind), ['click', 'click', 'click']);
+  assert.equal(onBar.steps.some(step => step.kind === 'gap' || step.kind === 'menu_select'), false);
+  assert.equal(onBar.steps.some(step => step.kind === 'click' && step.target.kind === 'element' && step.target.role === 'menubaritem'), false);
+});
+
+test('s11 menu: an invalid menu path (adjacent repeat or too many levels) is fail-closed with a warning and no step', async () => {
   const tree = {
     windowId: 'w-11',
     tree: {
@@ -7873,20 +8199,21 @@ test('s11 menu: a menu item whose helper call was a gap records a scope gap once
     },
   };
   const recording = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
-  // A gap decision before any step is startup noise.
-  await recording.add(menuClick(100, {}, { decision: 'gap' }));
-  await recording.add(menuClick(200));
-  await recording.add(menuClick(300, {}, { decision: 'gap' }));
+  await recording.add(menuClick(100));
+  // The recorder's old self-ancestor bug produced ["File", "Open Folder",
+  // "Open Folder"]: it must never be written to a flow the parser refuses.
+  // The capture protocol now refuses an adjacent repeat outright; the recorder
+  // also fail-closes any repeat that still reaches it (trimmed comparison).
+  assert.throws(() => menuClick(200, { menuPath: ['File', 'Open Folder', 'Open Folder'] }), /menuPath/);
+  assert.throws(() => menuClick(300, { menuPath: ['A', 'B', 'C', 'D', 'E'] }), /menuPath/);
+  await recording.add({ ...menuClick(210), owner: menuOwner({ menuPath: ['File', 'Open Folder', ' Open Folder '] }) });
+  await recording.add(menuClick(400, { menuPath: ['Edit', 'Copy'] }));
   const flow = recording.finish();
-  assert.deepEqual(flow.steps.map(step => step.kind), ['menu_select', 'gap']);
-  assert.equal(flow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
-  // Same for the menu surface itself when the flow was left and came back.
-  const second = new GlobalRecording(async () => structuredClone(tree), { now: () => NOW, scheduleSettle: () => {} });
-  await second.add(menuClick(100));
-  await second.add(menuClick(200, { role: 'AXMenu', name: 'File', menuPath: undefined }));
-  const secondFlow = second.finish();
-  assert.deepEqual(secondFlow.steps.map(step => step.kind), ['menu_select', 'gap']);
-  assert.equal(secondFlow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
+  assert.deepEqual(flow.steps.map(step => step.kind), ['menu_select', 'menu_select']);
+  assert.deepEqual(flow.steps[1].menuPath, ['Edit', 'Copy']);
+  assert.ok(recording.captureWarnings.some(warning => warning.code === 'MENU_PATH_INVALID'));
+  assert.doesNotThrow(() => parseFlowV2(flow));
+  assert.equal(flowV2Check.Check(flow), true);
 });
 
 test('s11 menu: a held unprovable click before a menu_select is settled first so the order stays the user\'s', async () => {

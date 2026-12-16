@@ -90,37 +90,56 @@ enum CellLabel {
 
     /**
      * The row's label, in the order that keeps the target stable across the
-     * pixels a click can land on:
+     * pixels a click can land on (docs/superpowers/specs/
+     * 2026-12-15-s11-menu-action-design.md R4):
      * (a) the first named cell, static text or text field of the row — the
-     *     name column;
+     *     name column, the row's own children (the cell itself enters here
+     *     with its title/description/value when it carries one);
      * (b) the row's own value or title;
      * (c) a static text whose frame covers the cell;
-     * (d) the cell's own value, title or description.
-     * Each candidate's `name` is the label the helper already chose for that
-     * element (its title, description, or the value of a static text), so the
-     * cell itself enters as a candidate too. Nil when nothing names the row,
-     * so the caller keeps the anonymous hit rather than inventing a label.
+     * (d) a cell's own value/title/description that did not intersect the
+     *     cell's frame (a cell value in a column that still belongs to it).
+     * Candidate frames take part only in (c): a named candidate whose frame
+     * does not intersect `cellBounds` is not of this row and is skipped in
+     * (a), so it can only name the row through (c)/(d). Each candidate's
+     * `name` is the label the helper already chose for that element (its
+     * title, description, or the value of a static text). Nil when nothing
+     * names the row, so the caller keeps the anonymous hit rather than
+     * inventing a label.
      */
     static func resolve(candidates: [Candidate], cellBounds: CGRect? = nil) -> String? {
+        func intersects(_ frame: CGRect) -> Bool {
+            guard let cell = cellBounds else { return true }
+            return frame.origin.x < cell.origin.x + cell.size.width &&
+                frame.origin.x + frame.size.width > cell.origin.x &&
+                frame.origin.y < cell.origin.y + cell.size.height &&
+                frame.origin.y + frame.size.height > cell.origin.y
+        }
+        // (a) the first named cell/static text/text field of the row.
         for candidate in candidates {
             guard let role = candidate.role else { continue }
             if role == "AXCell" || role == "AXStaticText" || role == "AXText" || role == "AXTextField" {
+                if let bounds = candidate.bounds, !intersects(bounds) { continue }
                 if let name = clean(candidate.name) { return name }
             }
         }
+        // (b) the row's own value or title.
         if let row = candidates.first(where: { $0.role == "AXRow" || $0.role == "AXOutlineRow" }),
            let name = clean(row.name) {
             return name
         }
-        if let cell = cellBounds {
+        // (c) a static text whose frame covers the cell.
+        if cellBounds != nil {
             for candidate in candidates where candidate.role == "AXStaticText" {
-                guard let frame = candidate.bounds, frame.origin.x < cell.origin.x + cell.size.width,
-                      frame.origin.x + frame.size.width > cell.origin.x,
-                      frame.origin.y < cell.origin.y + cell.size.height,
-                      frame.origin.y + frame.size.height > cell.origin.y,
-                      let name = clean(candidate.name) else { continue }
+                guard let frame = candidate.bounds, intersects(frame), let name = clean(candidate.name) else { continue }
                 return name
             }
+        }
+        // (d) a cell's own name that is positioned away from the cell frame.
+        for candidate in candidates where candidate.role == "AXCell" {
+            if let bounds = candidate.bounds, intersects(bounds) { continue }
+            if cellBounds == nil, candidate.bounds != nil { continue }
+            if let name = clean(candidate.name) { return name }
         }
         return nil
     }
@@ -156,6 +175,13 @@ enum MenuPath {
                 break
             }
             if role == "AXMenuItem" || role == "AXMenuBarItem" {
+                guard let title = title(ancestor.title) else { return nil }
+                // The clicked item itself is not one of its own ancestors: a
+                // chain walked from the item (instead of from its parent)
+                // repeats the item's title right after it. Skip an adjacent
+                // repeat; a title that repeats a deeper level above is a real
+                // submenu item and stays.
+                if title == path.last { continue }
                 if path.count == maxLevels {
                     // A further menu item sits above the fourth level: the
                     // path is only its deepest four titles. A non-menu
@@ -165,7 +191,6 @@ enum MenuPath {
                     truncated = true
                     continue
                 }
-                guard let title = title(ancestor.title) else { return nil }
                 path.append(title)
             }
         }

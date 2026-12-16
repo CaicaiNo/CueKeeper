@@ -54,25 +54,29 @@ export function isSheetSurface(window: Pick<WindowInfo, 'role'>): boolean {
  * Whether the foreground window is a sheet of the bound host window. Every
  * condition must hold, and a missing field fails closed:
  * - the driver's accessibility read marks it as a sheet (an AXDialog is not);
- * - it belongs to the same process instance as the bound window (an XPC file
- *   panel service is a different pid and is never accepted);
+ * - it belongs to the same process as the bound window (an XPC file panel
+ *   service is a different pid and is never accepted);
  * - the driver reports it as the focused window of the front app;
  * - the driver matched its host window to the bound window's number.
  * The title takes no part in the decision.
+ *
+ * The process-instance marker takes no part either: the binding carries the
+ * JS identity session's launch timestamp and the driver reports the pid, so
+ * the two are never equal on a real host. The pid comparison above is the
+ * same-process proof; a relaunched app has a different pid and is refused by
+ * `confirmForeground` before this check runs. The same shape as
+ * `AppIdentitySession` checks its driver windows (`window.processInstance
+ * === pid`).
  */
 export function isOwnSheetSurface(
-  binding: Pick<WindowBinding, 'pid' | 'processInstance' | 'windowNumber'>,
+  binding: Pick<WindowBinding, 'pid' | 'windowNumber'>,
   focused: WindowInfo | undefined,
 ): boolean {
   if (!focused) return false;
   if (focused.role !== 'sheet') return false;
   if (focused.pid === undefined || focused.pid !== binding.pid) return false;
-  // processInstance is opaque (the Swift driver reports a number, the JS one a
-  // string), so the two are compared only when both are present.
-  const focusedInstance: unknown = focused.processInstance;
-  const boundInstance: unknown = binding.processInstance;
-  if (focusedInstance !== undefined && boundInstance !== undefined &&
-      focusedInstance !== boundInstance) return false;
+  // The driver's process marker, when it reports one, is the pid.
+  if (focused.processInstance !== undefined && focused.processInstance !== binding.pid) return false;
   if (focused.isFocused !== true) return false;
   return focused.ownerWindowNumber !== undefined && focused.ownerWindowNumber === binding.windowNumber;
 }
@@ -1023,14 +1027,6 @@ export class ScopeResolver {
           // (an open panel raised by the app itself): accept it like the
           // sheet observed before the grace started.
           this.expectForeground(again!.id);
-          return;
-        }
-        if (this.expectedForeground === focused.id) {
-          // The accepted sheet closed but the host window has not reported as
-          // focused yet (a background app whose key window is not flagged):
-          // bring the bound window back instead of stopping on our own
-          // hand-off.
-          await this.focus(binding, signal, live);
           return;
         }
         if (again?.id === this.expectedForeground) {

@@ -1813,12 +1813,12 @@ function v2MenuPathDialog(step) {
   });
   openDialog(withStepId('编辑菜单选择', step), [
     field('App 标识', app),
-    field('菜单路径（用 › 或 / 分隔）', path, '从菜单栏顶层项到被选菜单项，按标题精确匹配；例如 File › Open Folder 或 文件 / 打开文件夹'),
+    field('菜单路径（用 › 分隔）', path, '从菜单栏顶层项到被选菜单项，按标题精确匹配；例如 File › Open Folder 或 文件 › 打开文件夹（标题本身含 / 或 > 时也不会被拆开）'),
     muted('回放会在该 App 的菜单栏上逐级展开并选择末项；系统语言或菜单名称变化后需在此修改路径。'),
   ], '应用', () => {
     const appId = app.value.trim();
     if (!appId) throw new Error('填写 App 标识。');
-    const parts = path.value.split(/\s*[›>\/]\s*/).map(part => part.trim()).filter(Boolean);
+    const parts = path.value.split(/\s*›\s*/).map(part => part.trim()).filter(Boolean);
     if (parts.length < 2 || parts.length > 4) throw new Error('菜单路径需 2–4 层，例如 File › Open Folder。');
     if (parts.some(part => part.length > 256)) throw new Error('菜单路径每一层最多 256 个字符。');
     for (let i = 1; i < parts.length; i += 1) {
@@ -2000,22 +2000,48 @@ function v2TargetDialog(step) {
       const state = confirmedPointState(step);
       // A button rather than a checkbox: the coordinate editor keeps exactly
       // its three locator fields, and confirming is a discrete operator action
-      // with visible state.
+      // with visible state. Confirming only applies to a coordinate target as
+      // it stands; editing the locator fields turns the target into an element
+      // and clears any confirmation, so the button is disabled (with a visible
+      // note) while the fields are edited and the confirm is never silently
+      // dropped.
       const chip = pointConfirmChip(step);
+      const note = el('div', { className: 'muted' }, state === 'confirmed'
+        ? `已确认：${owner?.by ?? 'operator'} · ${owner?.at ?? ''}`
+        : state === 'stale'
+          ? '原确认已失效：坐标、作用域或点击参数已变化，需重新确认。'
+          : '未确认：dry-run 会把它标为 UNSAFE_POINT 阻塞；确认后 dry-run 通过（确认只对当前坐标与绑定有效，编辑后失效）。');
       const control = el('button', {
         type: 'button', className: 'btn btn-sm point-confirm-action',
         disabled: state === 'confirmed',
-        onclick: () => { confirmPoint = state !== 'confirmed'; control.textContent = '已勾选确认（应用后写入）'; control.disabled = true; },
+        onclick: () => {
+          if (control.disabled) return;
+          confirmPoint = state !== 'confirmed';
+          control.textContent = '已勾选确认（应用后写入）';
+          control.disabled = true;
+        },
       }, state === 'confirmed' ? '已确认' : '确认该坐标目标');
-      return { info: el('div', { className: 'point-confirm-row' },
-        control, chip,
-        el('div', { className: 'muted' }, state === 'confirmed'
-          ? `已确认：${owner?.by ?? 'operator'} · ${owner?.at ?? ''}`
-          : state === 'stale'
-            ? '原确认已失效：坐标、作用域或点击参数已变化，需重新确认。'
-            : '未确认：dry-run 会把它标为 UNSAFE_POINT 阻塞；确认后 dry-run 通过（确认只对当前坐标与绑定有效，编辑后失效）。')) };
+      const syncConfirm = () => {
+        const edited = !untouched() || picked;
+        if (edited) {
+          // Editing the fields (or picking a control) turns the target into
+          // an element target: confirmation does not apply, so the confirm
+          // choice is dropped and said so instead of being lost silently.
+          if (confirmPoint) note.textContent = '已修改控件字段：目标将改为控件元素，原勾选的坐标确认不会写入；如需确认坐标请不改字段后重新打开。';
+          confirmPoint = false;
+          control.disabled = true;
+        } else if (state !== 'confirmed') {
+          control.disabled = false;
+        }
+      };
+      return { info: el('div', { className: 'point-confirm-row' }, control, chip, note), syncConfirm };
     })()
     : undefined;
+  // A pick fills the fields programmatically (no input event): sync after it.
+  const syncConfirmAfterEdit = () => confirmBox?.syncConfirm?.();
+  for (const fieldInput of [role, name, index]) {
+    fieldInput.addEventListener?.('input', syncConfirmAfterEdit);
+  }
   openDialog(withStepId(step.kind === 'scroll' ? '编辑滚动目标' : '编辑点击目标', step), [
     summary,
     ...(confirmBox ? [confirmBox.info] : []),
@@ -2027,24 +2053,28 @@ function v2TargetDialog(step) {
       baseline = shown();
       indexRespecified = false;
       renderSummary();
+      syncConfirmAfterEdit();
     }, { commit: false }),
     field('控件类型（role）', role, '控件的类别：button 按钮、textfield 输入框、menuitem 菜单项……'),
     field('控件名称（name）', name, '界面上显示的文字，例如按钮「保存」；不改沿用录制值，改成空表示不限定名称'),
     field('同名控件序号（index，可选）', index, '类型与名称相同的控件有多个时取第几个，从 0 开始；留空表示不限定'),
   ], '应用', async () => {
-    if (untouched()) {
-      // A pick the operator accepted without further edits: its locator exactly.
-      // Otherwise the recorded target stays as it is, including a path this
-      // editor does not show.
-      let applied = picked
-        ? await v2Edit({ kind: 'update', id: step.id, patch: { target: pickedTargetPatch(target) } })
-        : undefined;
+    if (untouched() && !picked) {
+      // The recorded target stays as it is, including a path this editor does
+      // not show; a confirmation the operator clicked applies to it.
+      let applied = undefined;
       // Confirming a coordinate is an edit of its own (confirm_point), written
       // after the target patch so the digest covers the target as it now is.
       if (applied !== false && confirmPoint && pointTarget && confirmedPointState(step) !== 'confirmed') {
         applied = await v2Edit({ kind: 'confirm_point', id: step.id });
       }
       return applied;
+    }
+    if (picked && untouched() && !confirmPoint) {
+      // A pick the operator accepted without further edits: its locator
+      // exactly (a coordinate step cannot be picked). Editing a field after
+      // the pick falls through to the field path below.
+      return v2Edit({ kind: 'update', id: step.id, patch: { target: pickedTargetPatch(target) } });
     }
     const now = shown();
     const roleValue = String(now.role ?? '').trim();
@@ -2053,6 +2083,10 @@ function v2TargetDialog(step) {
     if (rawIndex !== '' && (!Number.isSafeInteger(Number(rawIndex)) || Number(rawIndex) < 0)) {
       throw new Error('同名控件序号（index）填 0 或更大的整数，或留空。');
     }
+    // Editing the locator turns a coordinate target into an element target:
+    // a confirmation clicked before the edit does not apply to the new target
+    // and is not written (the dialog said so when the fields were edited).
+    confirmPoint = false;
     // The locator the fields were filled from: the picked control, or the
     // recorded target a coordinate step does not have.
     const source = picked ? target : recorded;

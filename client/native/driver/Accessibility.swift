@@ -175,28 +175,77 @@ func axWindowRole(_ element: AXUIElement) -> String? {
     return nil
 }
 
-/// Matches one AX element's frame to a layer-0 CGWindow of the pid, the same
-/// way `windowNumber(for:)` does.
-private func axWindowNumber(_ element: AXUIElement, owned: [[String: Any]]) -> Int? {
-    if let position = axPoint(element, kAXPositionAttribute as String),
-       let size = axSize(element, kAXSizeAttribute as String) {
+/// Whether a window list entry belongs to the window role: a sheet or a
+/// dialog is a surface of another window, never a window of its own.
+func axWindowIsSurface(role: String?) -> Bool {
+    role == "sheet" || role == "dialog"
+}
+
+/// One layer-0 window of the process: its number and frame from the CGWindow
+/// list.
+struct AXWindowFrame: Equatable {
+    let number: Int
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+}
+
+/// The layer-0 windows of `pid`, read from the CGWindow window list.
+private func axOwnedLayerZeroFrames(pid: pid_t) -> [AXWindowFrame] {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    return axLayerZeroFrames(from: list, pid: Int(pid))
+}
+
+/// The layer-0 windows of one process from a CGWindow window list: number
+/// and frame of each entry whose owner pid and layer 0 match.
+func axLayerZeroFrames(from list: [[String: Any]], pid: Int) -> [AXWindowFrame] {
+    list.compactMap { entry in
+        guard let owner = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.intValue, owner == pid,
+              let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0,
+              let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue,
+              let box = entry[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: box) else { return nil }
+        return AXWindowFrame(number: number, x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+    }
+}
+
+/// Matches one AX frame to a window-list entry of the process: the smallest
+/// entry whose frame is within 4 px in position and 8 px in size of the AX
+/// frame (`position` nil: the AX frame could not be read). A sheet or dialog
+/// is only ever matched by its own frame, never by the single-window
+/// fallback: that would hand it the host window's number. A host window gets
+/// the single-window fallback when the process has exactly one layer-0 window
+/// and the AX frame could not be matched.
+func axMatchWindowFrame(position: (x: CGFloat, y: CGFloat)?, size: (width: CGFloat, height: CGFloat)?,
+                        owned: [AXWindowFrame], fallback: Bool) -> Int? {
+    if let position, let size {
+        var best: (number: Int, distance: CGFloat)?
         for entry in owned {
-            guard let box = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: box),
-                  abs(rect.minX - position.x) <= 4,
-                  abs(rect.minY - position.y) <= 4,
-                  abs(rect.width - size.width) <= 8,
-                  abs(rect.height - size.height) <= 8,
-                  let candidate = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else {
-                continue
-            }
-            return candidate
+            let dx = abs(entry.x - position.x), dy = abs(entry.y - position.y)
+            let dw = abs(entry.width - size.width), dh = abs(entry.height - size.height)
+            guard dx <= 4, dy <= 4, dw <= 8, dh <= 8 else { continue }
+            let distance = dx + dy + dw + dh
+            if best == nil || distance < best!.distance { best = (entry.number, distance) }
         }
+        if let best { return best.number }
     }
-    if owned.count == 1, let only = (owned[0][kCGWindowNumber as String] as? NSNumber)?.intValue {
-        return only
-    }
-    return nil
+    guard fallback, owned.count == 1 else { return nil }
+    return owned[0].number
+}
+
+/// The CGWindow number of an AX window: its own frame match, or the
+/// single-window fallback for a host window of a one-window process.
+func axWindowNumber(_ element: AXUIElement, owned: [AXWindowFrame], fallback: Bool) -> Int? {
+    let position = axPoint(element, kAXPositionAttribute as String)
+    let size = axSize(element, kAXSizeAttribute as String)
+    return axMatchWindowFrame(
+        position: position.map { ($0.x, $0.y) },
+        size: size.map { ($0.width, $0.height) },
+        owned: owned, fallback: fallback)
 }
 
 /// The host AXWindow a sheet hangs from: its AXWindow attribute when that
@@ -219,9 +268,62 @@ private func axHostWindow(_ element: AXUIElement) -> AXUIElement? {
     return nil
 }
 
+/// One AX window (or sheet) as the inventory describes it.
+struct AXWindowCandidate {
+    let number: Int
+    let role: String?
+    let info: [String: Any]
+}
+
+/// Merges the AX windows (hosts first, then the sheets hanging from them)
+/// into one table keyed by CGWindow number.
+///
+/// A number written for a host window is never taken over by a sheet: a sheet
+/// that resolves to the host's number (its own geometry matched the host, or a
+/// driver matched it there) is dropped with no role and no owner recorded
+/// (fail-closed), and the host record stays as the host wrote it. A sheet that
+/// resolves to its own number is recorded on that number. A sheet resolved
+/// before any host (hosts are processed first in practice) is replaced by a
+/// host record on the same number and never contributes role on its own.
+func axMergeWindowCandidates(_ candidates: [AXWindowCandidate]) -> [Int: [String: Any]] {
+    var result: [Int: [String: Any]] = [:]
+    var writtenByWindow: Set<Int> = []
+    for candidate in candidates {
+        let surface = axWindowIsSurface(role: candidate.role)
+        let number = candidate.number
+        if surface {
+            if writtenByWindow.contains(number) {
+                // Never overwrite the host window record with a sheet's.
+                continue
+            }
+            if result[number] != nil {
+                // An earlier surface on this number: the later one is not trusted.
+                continue
+            }
+            if let role = candidate.info["role"] as? String, role == "sheet",
+               let owner = candidate.info["owner_window_number"] as? Int, owner == number {
+                // A sheet that is its own host cannot be described: fail closed.
+                continue
+            }
+            result[number] = candidate.info
+            continue
+        }
+        if writtenByWindow.contains(number) {
+            var merged = result[number] ?? [:]
+            for (key, value) in candidate.info { merged[key] = value }
+            result[number] = merged
+            continue
+        }
+        // A window record replaces any surface record on the same number.
+        result[number] = candidate.info
+        writtenByWindow.insert(number)
+    }
+    return result
+}
+
 /// Records one AX window's title/minimized/focused flags and its role (and,
 /// for a sheet, the host window's number) under its CGWindow number.
-private func axWindowInfoRecord(_ window: AXUIElement, number: Int, owned: [[String: Any]]) -> [String: Any] {
+private func axWindowInfoRecord(_ window: AXUIElement, number: Int, owned: [AXWindowFrame]) -> [String: Any] {
     var info: [String: Any] = [:]
     if let title = axString(window, kAXTitleAttribute as String), !title.isEmpty {
         info["title"] = title
@@ -234,7 +336,8 @@ private func axWindowInfoRecord(_ window: AXUIElement, number: Int, owned: [[Str
     }
     if let role = axWindowRole(window) {
         info["role"] = role
-        if role == "sheet", let host = axHostWindow(window), let owner = axWindowNumber(host, owned: owned) {
+        if role == "sheet", let host = axHostWindow(window),
+           let owner = axWindowNumber(host, owned: owned, fallback: true), owner != number {
             info["owner_window_number"] = owner
         }
     }
@@ -255,28 +358,43 @@ func axWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
         let window = unsafeBitCast(element, to: AXUIElement.self)
         if !windows.contains(where: { CFEqual($0, window) }) { windows.append(window) }
     }
-    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
-                                                kCGNullWindowID) as? [[String: Any]] else {
-        return [:]
+    let owned = axOwnedLayerZeroFrames(pid: pid)
+    var hosts: [AXUIElement] = []
+    var sheets: [AXUIElement] = []
+    func addHost(_ window: AXUIElement) {
+        if !hosts.contains(where: { CFEqual($0, window) }) { hosts.append(window) }
     }
-    let owned = list.filter {
-        ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
-        ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
-    }
-    var result: [Int: [String: Any]] = [:]
-    var expanded: [AXUIElement] = []
     for window in windows {
-        expanded.append(window)
+        // A sheet may be listed in AXWindows on its own; it is not a host.
+        if axWindowIsSurface(role: axWindowRole(window)) {
+            if !sheets.contains(where: { CFEqual($0, window) }) { sheets.append(window) }
+            // A sheet listed in AXWindows still hangs from its host window in
+            // the tree: its host keeps its own record and the sheet is matched
+            // by its own frame like any other sheet.
+            continue
+        }
+        addHost(window)
         for child in axElements(window, kAXChildrenAttribute as String, timeout: 0.5) {
-            if axString(child, kAXRoleAttribute as String) == "AXSheet" { expanded.append(child) }
+            if axString(child, kAXRoleAttribute as String) == "AXSheet", !sheets.contains(where: { CFEqual($0, child) }) {
+                sheets.append(child)
+            }
         }
     }
-    for window in expanded {
-        guard let number = axWindowNumber(window, owned: owned) else { continue }
-        let info = axWindowInfoRecord(window, number: number, owned: owned)
-        if !info.isEmpty { result[number] = info }
+    var candidates: [AXWindowCandidate] = []
+    // Hosts first: a host window is matched by frame or, when it is the only
+    // window, by the single-window fallback.
+    for host in hosts {
+        guard let number = axWindowNumber(host, owned: owned, fallback: true) else { continue }
+        candidates.append(AXWindowCandidate(number: number, role: axWindowRole(host),
+                                            info: axWindowInfoRecord(host, number: number, owned: owned)))
     }
-    return result
+    // Sheets after: matched by their own frame only, never by the fallback.
+    for sheet in sheets {
+        guard let number = axWindowNumber(sheet, owned: owned, fallback: false) else { continue }
+        candidates.append(AXWindowCandidate(number: number, role: axWindowRole(sheet),
+                                            info: axWindowInfoRecord(sheet, number: number, owned: owned)))
+    }
+    return axMergeWindowCandidates(candidates)
 }
 
 private var axWindowInfoCache: [pid_t: (Date, [Int: [String: Any]])] = [:]

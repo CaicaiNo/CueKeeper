@@ -126,14 +126,10 @@ func processInstance(_ app: AppRecord?) -> Int? {
     return Int(pid)
 }
 
-func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
-    let apps = runningApps()
-    let byPid = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, $0) })
-    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
-    guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-        return []
-    }
+/// The CGWindow list of the driver: windows in layers 0–3 large enough to
+/// carry content, before AX enrichment. Split out so the sheet merge rules
+/// below are testable on plain dictionaries without a window server.
+func rawWindowRecords(raw: [[String: Any]], byPid: [pid_t: AppRecord]) -> [WindowRecord] {
     var records: [WindowRecord] = []
     for item in raw {
         guard let number = integer(item[kCGWindowNumber as String]), number > 0,
@@ -170,64 +166,48 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
             processInstance: processInstance(app)
         ))
     }
-    // CGWindowName is empty without Screen Recording. Enrich every visible
-    // app through AX so a background app's title is still addressable; a
-    // one-second cache keeps repeated inventories cheap. Focus is accepted
-    // only from the system-frontmost app: AX `focused` is the app's key window,
-    // which can be true in the background too.
-    var pids = Set<pid_t>()
-    if let appFilter {
-        for record in records where record.bundleId == appFilter { pids.insert(record.pid) }
-    } else {
-        for record in records where record.visible { pids.insert(record.pid) }
+    return records
+}
+
+/// The AX facts recorded for one CGWindow number of a pid: title, minimized,
+/// focused, role and, for a sheet, the host window's number. A window record
+/// of the process whose AX info carries a sheet/dialog role never loses it to
+/// the surface: when the value came from `axMergeWindowCandidates` such a
+/// record does not exist (the colliding surface is dropped there), and a
+/// caller merging raw info dicts directly gets the same fail-closed answer:
+/// the window keeps no role/owner while the surface is unproven.
+func enrichedWindowRecords(_ records: [WindowRecord], infoFor: (pid_t) -> [Int: [String: Any]]) -> [WindowRecord] {
+    records.map { record in
+        let info = infoFor(record.pid)
+        guard !info.isEmpty, let enriched = info[Int(record.number)] else { return record }
+        let role = enriched["role"] as? String
+        return WindowRecord(
+            id: record.id,
+            number: record.number,
+            title: (enriched["title"] as? String) ?? record.title,
+            appName: record.appName,
+            bundleId: record.bundleId,
+            pid: record.pid,
+            bounds: record.bounds,
+            isFocused: record.isFocused,
+            visible: record.visible,
+            minimized: (enriched["minimized"] as? Bool) ?? record.minimized,
+            processInstance: record.processInstance,
+            role: role,
+            ownerWindowNumber: enriched["owner_window_number"] as? Int
+        )
     }
-    if let frontPid { pids.insert(frontPid) }
-    for pid in pids {
-        let info = cachedAXWindowInfo(pid: pid)
-        guard !info.isEmpty else { continue }
-        records = records.map { record in
-            guard record.pid == pid,
-                  let number = Int(record.id.dropFirst(2)),
-                  let enriched = info[number] else { return record }
-            let minimized = (enriched["minimized"] as? Bool) ?? record.minimized
-            return WindowRecord(
-                id: record.id,
-                number: record.number,
-                title: (enriched["title"] as? String) ?? record.title,
-                appName: record.appName,
-                bundleId: record.bundleId,
-                pid: record.pid,
-                bounds: record.bounds,
-                isFocused: false,
-                visible: record.visible,
-                minimized: minimized,
-                processInstance: record.processInstance,
-                role: enriched["role"] as? String,
-                ownerWindowNumber: enriched["owner_window_number"] as? Int
-            )
-        }
-    }
-    // Focus: the topmost visible window is the system front window, even when
-    // the window owner is a helper process whose PID differs from
-    // NSWorkspace.frontmostApplication. The frontmost app's AX key window wins
-    // when it is in the list; otherwise the topmost visible window is the
-    // truthful answer. A background app's key window is never marked.
-    let axFocused = frontPid.flatMap { pid -> Int? in
-        cachedAXWindowInfo(pid: pid).first { entry in
-            (entry.value["focused"] as? Bool) == true
-        }?.key
-    }
-    // The frontmost app's own window wins even when the window is on another
-    // Space (visible=false) and another app's window is the first visible
-    // record. The global topmost window is only the last resort for an app
-    // with no window at all (a menu-bar-only process). A key window on another
-    // Space cannot receive a physical click, so it must not be reported as the
-    // foreground: an invisible key window would make a bound window look
-    // frontmost while the click lands in whatever window is actually shown.
+}
+
+/// Marks the front window of the inventory (the system-frontmost app). The
+/// frontmost app's AX key window wins when it is in the list; otherwise the
+/// topmost visible window of that app is the truthful answer. A background
+/// app's key window is never marked.
+func markFocusedWindow(_ records: [WindowRecord], frontPid: pid_t?, keyWindow: Int?) -> [WindowRecord] {
     let frontWindows = frontPid.map { pid in records.filter { $0.pid == pid } } ?? []
     let frontVisible = frontWindows.filter { $0.visible }
     let frontFocus = (frontVisible.first ?? frontWindows.first).map { Int($0.number) }
-    let focusNumber: Int? = axFocused.flatMap { number in
+    let focusNumber: Int? = keyWindow.flatMap { number in
         records.contains { Int($0.number) == number && $0.visible } ? number : nil
     } ?? frontFocus ?? records.first(where: { $0.visible }).map { Int($0.number) }
     return records.map { record in
@@ -247,6 +227,36 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
             ownerWindowNumber: record.ownerWindowNumber
         )
     }
+}
+
+func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
+    let apps = runningApps()
+    let byPid = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, $0) })
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+    guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    // CGWindowName is empty without Screen Recording. Enrich every visible
+    // app through AX so a background app's title is still addressable; a
+    // one-second cache keeps repeated inventories cheap. Focus is accepted
+    // only from the system-frontmost app: AX `focused` is the app's key window,
+    // which can be true in the background too. The enrichment also carries
+    // the window role and a sheet's host number, merged fail-closed per pid.
+    let records = rawWindowRecords(raw: raw, byPid: byPid)
+    var pids = Set<pid_t>()
+    if let appFilter {
+        for record in records where record.bundleId == appFilter { pids.insert(record.pid) }
+    } else {
+        for record in records where record.visible { pids.insert(record.pid) }
+    }
+    if let frontPid { pids.insert(frontPid) }
+    let info: [pid_t: [Int: [String: Any]]] = Dictionary(uniqueKeysWithValues: pids.map { ($0, cachedAXWindowInfo(pid: $0)) })
+    let enriched = enrichedWindowRecords(records, infoFor: { info[$0] ?? [:] })
+    let axFocused = frontPid.flatMap { pid -> Int? in
+        (info[pid] ?? [:]).first { entry in (entry.value["focused"] as? Bool) == true }?.key
+    }
+    return markFocusedWindow(enriched, frontPid: frontPid, keyWindow: axFocused)
 }
 
 func windowInventory(_ records: [WindowRecord]) -> [[String: Any]] {

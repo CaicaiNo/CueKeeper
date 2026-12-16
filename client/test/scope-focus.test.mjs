@@ -164,9 +164,19 @@ test('HAOC-222 review 2: a deadline that passed during the foreground read start
 
 // --- s11: a sheet of the bound host window keeps the foreground -------------
 
+// The real driver shape: the binding's processInstance is the JS identity
+// session's launch timestamp (a string) and the driver's WindowInfo carries
+// the pid as a number (desktop.ts windowList). sheetWorld keeps that shape so
+// the sheet acceptance is tested on what a real host reports.
+const HOST_STARTED_AT = '2026-12-16T08:00:00.000Z';
+const HOST_PID = 42;
+const HOST_NUMBER = 11;
+
 function sheetWorld(focusedWindowInfo, { ownedWindows } = {}) {
   const state = { focusCalls: [], reads: 0 };
-  const host = { id: 'w-11', title: 'Notes', pid: 42, processInstance: 'instance-1', role: 'window', windowNumber: 11 };
+  const host = {
+    id: 'w-11', title: 'Notes', pid: HOST_PID, processInstance: HOST_PID, role: 'window', windowNumber: HOST_NUMBER,
+  };
   const desktop = {
     async focusedWindow() { state.reads += 1; return state.focused; },
     async focusWindow(windowId) {
@@ -175,9 +185,9 @@ function sheetWorld(focusedWindowInfo, { ownedWindows } = {}) {
     },
   };
   const identity = {
-    pid: 42,
-    processInstance: 'instance-1',
-    async prepare() { return { pid: 42, startedAt: 'instance-1' }; },
+    pid: HOST_PID,
+    processInstance: HOST_STARTED_AT,
+    async prepare() { return { pid: HOST_PID, startedAt: HOST_STARTED_AT }; },
     async ownedWindows() { return ownedWindows ?? [host]; },
     async focusOwnedWindow(target) { await target.focusWindow('w-11'); },
   };
@@ -188,18 +198,24 @@ function sheetWorld(focusedWindowInfo, { ownedWindows } = {}) {
     wait: async () => {},
   });
   const binding = {
-    app: 'com.example.Notes', windowKey: 'main', pid: 42, processInstance: 'instance-1',
-    windowNumber: 11, windowId: 'w-11', title: 'Notes', observedTitle: 'Notes', focusGeneration: 1,
+    app: 'com.example.Notes', windowKey: 'main', pid: HOST_PID, processInstance: HOST_STARTED_AT,
+    windowNumber: HOST_NUMBER, windowId: 'w-11', title: 'Notes', observedTitle: 'Notes', focusGeneration: 1,
   };
   return { state, resolver, binding };
 }
 
-test('a sheet of the bound host window passes confirmForeground at once and becomes the expected foreground', async () => {
-  const sheet = {
-    id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', role: 'sheet',
-    isFocused: true, ownerWindowNumber: 11,
+/** A focused WindowInfo as desktop.focusedWindow() parses it from the driver. */
+function focusedSheet(overrides = {}) {
+  return {
+    id: 'w-12', title: '保存', pid: HOST_PID, processInstance: HOST_PID, role: 'sheet',
+    isFocused: true, ownerWindowNumber: HOST_NUMBER, ...overrides,
   };
-  const { state, resolver, binding } = sheetWorld(sheet);
+}
+
+test('a sheet of the bound host window passes confirmForeground at once and becomes the expected foreground', async () => {
+  // Real driver shape: string binding instance vs numeric focused pid.
+  const { state, resolver, binding } = sheetWorld(focusedSheet());
+  assert.equal(typeof binding.processInstance, 'string');
   const startedAt = performance.now();
   await resolver.confirmForeground(binding);
   assert.equal(state.reads, 1, 'a single foreground read; no same-app grace wait, no focus call');
@@ -209,11 +225,7 @@ test('a sheet of the bound host window passes confirmForeground at once and beco
 });
 
 test('a sheet of the bound host window stays accepted across a second confirmForeground read', async () => {
-  const sheet = {
-    id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', role: 'sheet',
-    isFocused: true, ownerWindowNumber: 11,
-  };
-  const { state, resolver, binding } = sheetWorld(sheet);
+  const { state, resolver, binding } = sheetWorld(focusedSheet());
   await resolver.confirmForeground(binding);
   await resolver.confirmForeground(binding);
   assert.equal(state.reads, 2);
@@ -221,20 +233,31 @@ test('a sheet of the bound host window stays accepted across a second confirmFor
   assert.equal(resolver.foreground, 'w-12');
 });
 
+test('a sheet reported without a processInstance (older driver) is still accepted for the same pid', async () => {
+  const sheet = focusedSheet();
+  delete sheet.processInstance;
+  const { state, resolver, binding } = sheetWorld(sheet);
+  await resolver.confirmForeground(binding);
+  assert.equal(state.reads, 1);
+  assert.deepEqual(state.focusCalls, []);
+  assert.equal(resolver.foreground, 'w-12');
+});
+
 test('a sheet of another pid, a dialog, a background sheet, or a sheet of another host is not accepted', async () => {
   const cases = [
-    ['xpc service sheet: different pid', { id: 'w-12', title: '打开', pid: 77, processInstance: 'xpc-1', role: 'sheet', isFocused: true, ownerWindowNumber: 11 }],
-    ['dialog is not a sheet', { id: 'w-12', title: '警告', pid: 42, processInstance: 'instance-1', role: 'dialog', isFocused: true, ownerWindowNumber: 11 }],
-    ['sheet not focused', { id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', role: 'sheet', isFocused: false, ownerWindowNumber: 11 }],
-    ['sheet of another host window', { id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', role: 'sheet', isFocused: true, ownerWindowNumber: 99 }],
-    ['sheet whose host number the driver did not report', { id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', role: 'sheet', isFocused: true }],
-    ['sheet from another process instance of the same app', { id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-2', role: 'sheet', isFocused: true, ownerWindowNumber: 11 }],
-    ['window whose role the driver did not report', { id: 'w-12', title: '保存', pid: 42, processInstance: 'instance-1', isFocused: true, ownerWindowNumber: 11 }],
-    ['normal second window', { id: 'w-12', title: '笔记', pid: 42, processInstance: 'instance-1', role: 'window', isFocused: true }],
-    ['untitled window', { id: 'w-12', title: '', pid: 42, processInstance: 'instance-1', role: 'window', isFocused: true }],
+    ['xpc service sheet: different pid', focusedSheet({ id: 'w-12', title: '打开', pid: 77, processInstance: 77 })],
+    ['sheet whose driver pid marker disagrees with its pid', focusedSheet({ processInstance: 77 })],
+    ['dialog is not a sheet', focusedSheet({ role: 'dialog' })],
+    ['sheet not focused', focusedSheet({ isFocused: false })],
+    ['sheet of another host window', focusedSheet({ ownerWindowNumber: 99 })],
+    ['sheet whose host number the driver did not report', (() => { const s = focusedSheet(); delete s.ownerWindowNumber; return s; })()],
+    ['window whose role the driver did not report', (() => { const s = focusedSheet(); delete s.role; return s; })()],
+    ['normal second window', focusedSheet({ role: 'window' })],
+    ['untitled window', focusedSheet({ title: '', role: 'window' })],
   ];
   for (const [label, focused] of cases) {
-    assert.equal(isOwnSheetSurface({ pid: 42, processInstance: 'instance-1', windowNumber: 11 }, focused), false, label);
+    assert.equal(isOwnSheetSurface({ pid: HOST_PID, processInstance: HOST_STARTED_AT, windowNumber: HOST_NUMBER }, focused),
+      false, label);
     // A same-app window that is not an own sheet goes through the existing
     // same-app grace: it is never accepted as the expected foreground at once.
     // When it stays in front the grace brings the bound window back instead of
@@ -245,14 +268,27 @@ test('a sheet of another pid, a dialog, a background sheet, or a sheet of anothe
     assert.notEqual(resolver.foreground, 'w-12', `${label}: another window is not accepted as the sheet surface`);
     assert.deepEqual(state.focusCalls, ['w-11'], `${label}: the bound window is raised back after the grace`);
     assert.equal(resolver.foreground, 'w-11', `${label}: the expected foreground is the bound window, never w-12`);
-    assert.ok(state.reads < 3 || resolver.foreground === 'w-11', label);
   }
 });
 
+test('with an expected foreground set, a same-app window that is not an own sheet goes through the grace and the bound window is raised back', async () => {
+  // The run already expects the bound host window w-11 (an earlier step stood
+  // in it); the step's own window is read from the binding passed in. A
+  // same-app window that is not an own sheet holding focus takes the grace
+  // (waited reads, then the bound window is raised back), never the removed
+  // dead branch that raised on an already-expected window.
+  const other = focusedSheet({ role: 'window', id: 'w-13', title: '笔记' });
+  delete other.ownerWindowNumber;
+  const { state, resolver, binding } = sheetWorld(other);
+  await resolver.confirmForeground(binding);
+  assert.ok(state.reads >= 2, 'the same-app grace waited instead of accepting at once');
+  assert.deepEqual(state.focusCalls, ['w-11'], 'the bound host window was raised back after the grace');
+  assert.equal(resolver.foreground, 'w-11', 'the expected foreground is the bound window, not the other window');
+});
+
 test('isOwnSheetSurface and isSheetSurface expose the sheet contract directly', async () => {
-  const binding = { pid: 42, processInstance: 'instance-1', windowNumber: 11 };
-  const sheet = { id: 'w-12', title: '', pid: 42, processInstance: 'instance-1', role: 'sheet', isFocused: true, ownerWindowNumber: 11 };
-  assert.equal(isOwnSheetSurface(binding, sheet), true);
+  const binding = { pid: HOST_PID, processInstance: HOST_STARTED_AT, windowNumber: HOST_NUMBER };
+  assert.equal(isOwnSheetSurface(binding, focusedSheet({ title: '' })), true);
   assert.equal(isOwnSheetSurface(binding, undefined), false);
   assert.equal(isSheetSurface({ role: 'sheet' }), true);
   assert.equal(isSheetSurface({ role: 'dialog' }), true);

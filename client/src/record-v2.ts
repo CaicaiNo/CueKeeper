@@ -570,6 +570,8 @@ export class GlobalRecording {
   private secureOpen = false;
   /** The trigger window a secure click is replayed in. */
   private secureScope?: WindowScope;
+  /** When the open secure interval's menu click happened (the evidence gap's time). */
+  private secureGapAt?: number;
   /** Safe cancel/close clicks seen inside the secure interval, emitted after it. */
   private secureClicks: Array<{
     at: number; scope: WindowScope; target: ClickTarget;
@@ -871,6 +873,7 @@ export class GlobalRecording {
       this.endBursts();
       if (event.visible) {
         this.secureOpen = false;
+        this.secureGapAt = undefined;
         this.warn('SYSTEM_DIALOG',
           'A macOS system dialog was detected. Handle it at the manual checkpoint during replay.');
         this.pushCheckpoint('system_dialog');
@@ -903,25 +906,19 @@ export class GlobalRecording {
     // the menu and is never a step; the menu item becomes a menu_select step.
     const menuRole = event.kind === 'click' ? bareRole(nativeLabel(event.owner?.role) ?? '') : '';
     if (menuRole === 'menubaritem') {
-      if (this.pendingGapClick) {
-        await this.settleReadLanded(this.pendingGapClick.binding);
-        this.flushPendingGap();
-      }
+      // The bar's own item opens the menu; it is ignored and triggers no
+      // binding logic (docs 2026-12-15-s11-menu-action-design §2.4: only an
+      // AXMenuItem and an AXMenuBarItem are recognised). It is not a gap, not
+      // a startup drop and not a CAPTURE_STARTUP warning.
       return;
     }
     if (menuRole === 'menuitem') {
       await this.recordMenuSelect(event as Extract<CaptureEvent, { kind: 'click' }>);
       return;
     }
-    // A menu surface other than an item (the menu itself, a menu bar) is not a
-    // window click: unless its helper call could not attribute it to the app
-    // (a gap), the flow was left and came back to it — the gap rule that
-    // applies to any press that cannot be proven keeps it a gap.
-    if ((menuRole === 'menu' || menuRole === 'menubarmenu' || menuRole === 'menubar') &&
-        event.decision !== 'gap' && event.decision !== 'navigate') {
-      await this.recordMenuRoleGap(event as Extract<CaptureEvent, { kind: 'click' }>);
-      return;
-    }
+    // Any other role (the menu surface itself, a window control) follows the
+    // ordinary click path below, exactly as before s11: the helper's gap /
+    // navigate / record decision, the held first press, the secure boundary.
     // Before the front window is provable, an event with no window at all is
     // startup noise (a click that dismissed a dialog, a queued gap); it must not
     // become the first thing the flow reports. A scope gap is dropped later
@@ -938,7 +935,10 @@ export class GlobalRecording {
 
     // The system authorization UI is evidence of a secure boundary even when the
     // system-wide flag has not caught up yet; its own window never becomes a scope.
-    const secureBoundary = event.secure || event.owner?.securityAgent === true;
+    // A click whose focused element is a secure control carries `focus.secure`
+    // as well (the helper read the protected control under focus), so it is a
+    // secure boundary too even when the event flag lags behind.
+    const secureBoundary = event.secure || event.owner?.securityAgent === true || event.focus?.secure === true;
     if (event.kind === 'gap') {
       if (secureBoundary) {
         this.openSecure(event);
@@ -1181,33 +1181,70 @@ export class GlobalRecording {
    * the menu bar; a menu selection never binds a window, never takes a window
    * key, and never moves the flow's current window or focus generation.
    *
-   * A click that is not a record decision (the helper saw another app's menu or
-   * could not attribute it) is a scope gap like any other unprovable click. A
-   * path that is missing, shorter than two levels or truncated records no step,
-   * and no gap either: a click on a menu bar item or a too-deep item is not a
-   * window gap. A click whose app is missing or excluded is dropped before the
-   * first step and reported as outside a window after it, like a click that
-   * named no window.
+   * The rules, in order (docs 2026-12-15-s11-menu-action-design §2.4):
+   * - a menu item with no menu bar path (an item of a context menu or a
+   *   popup) is an ordinary press on the window that opened the menu and
+   *   goes through `onClick` exactly as before s11 — its gap decision keeps
+   *   the held first press, its settle read, `gapCode` and the navigation it
+   *   proves;
+   * - a secure menu click (`event.secure`, `event.focus.secure` or a
+   *   SecurityAgent owner) never becomes a step: it opens the secure interval
+   *   (the same rule as `onClick` and `recordClick`) and reads nothing;
+   * - a click whose helper call was not `record` (a `gap` or a `navigate`
+   *   decision) is handled as the ordinary unprovable press of that window:
+   *   it goes through `onClick`'s held-press rules, keeps its `gapCode` when
+   *   the helper named one (for example `SECURE_INPUT`), and never becomes a
+   *   `menu_select`;
+   * - a `menu_select` is recorded only with `decision: 'record'`, not secure,
+   *   and a valid menu bar path: 2 to 4 non-empty trimmed titles of at most
+   *   256 characters with no two adjacent titles equal (the flow parser
+   *   rejects an adjacent repeat). An invalid path is fail-closed: a warning
+   *   (`MENU_PATH_INVALID`) and no step, so a flow the parser refuses is never
+   *   written. A truncated path warns `MENU_PATH_TOO_DEEP`; a one-level path
+   *   (the bar item alone) is not selectable and is dropped silently.
+   * - a click whose app is missing or excluded is dropped before the first
+   *   step and reported as outside a window after it, like a click that named
+   *   no window.
    */
   private async recordMenuSelect(event: Extract<CaptureEvent, { kind: 'click' }>) {
     const owner = event.owner;
-    if (event.decision !== 'record' || event.secure === true) {
-      if (!this.steps.length) {
-        this.startupDropped += 1;
-        return;
-      }
-      this.endBursts();
-      this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
-      return;
-    }
-    const menuPath = owner?.menuPath;
     const menuRole = bareRole(nativeLabel(owner?.role) ?? '');
+    if (menuRole !== 'menuitem') return;
+    const menuPath = owner?.menuPath;
     const hasMenuBarPath = owner?.menuPathTruncated === true || (Array.isArray(menuPath) && menuPath.length > 0);
-    if (menuRole === 'menuitem' && !hasMenuBarPath) {
+    if (!hasMenuBarPath) {
       // A menu item inside a context menu or a popup has no menu bar path: it
       // belongs to the window that opened the menu and is recorded as an
-      // ordinary menu-item press of that window, exactly as before.
-      await this.onClick(event as Extract<CaptureEvent, { kind: 'click' }>);
+      // ordinary menu-item press of that window, exactly as before s11
+      // (including its gap decision and held first press).
+      await this.onClick(event);
+      return;
+    }
+    if (event.secure === true || event.focus?.secure === true || owner?.securityAgent === true) {
+      // The secure boundary rule: nothing in a secure interval is ever a
+      // menu step, and no tree is read. A secure menu click opens the
+      // interval without a trigger step; the closing checkpoint takes the
+      // window of the app's last window step as its scope (falling back to an
+      // evidence gap when the app has no window step: a menu step is an app
+      // scope and cannot anchor a window checkpoint). A secure menu item is
+      // never a cancel/close button of the prompt, so it adds no secure click.
+      const trigger = this.steps.at(-1);
+      // The evidence gap pushed when the interval closes keeps the time of the
+      // click that opened the interval.
+      if (!this.secureOpen) this.secureGapAt = event.t;
+      if (!this.secureScope && trigger?.kind === 'menu_select' && trigger.scope.app === owner?.app) {
+        const windowScope = [...this.steps].reverse()
+          .map(step => 'scope' in step ? step.scope : undefined)
+          .find(scope => scope?.kind === 'window' && scope.app === trigger.scope.app);
+        if (windowScope && windowScope.kind === 'window') this.secureScope = { ...windowScope };
+      }
+      this.openSecure(event);
+      return;
+    }
+    if (event.decision !== 'record') {
+      // Not a proven menu selection: the existing click path (held first
+      // press, navigation or gap, gapCode) decides what it is.
+      await this.onClick(event);
       return;
     }
     const app = owner?.app;
@@ -1229,7 +1266,14 @@ export class GlobalRecording {
     // Fewer than two levels is a menu bar item without a chosen item; a path
     // that is missing is not a selectable menu. Neither is a window gap.
     if (!Array.isArray(path) || path.length < 2) return;
-    if (path.length > 4 || path.some(title => typeof title !== 'string' || !title.trim() || title.length > 256)) return;
+    const valid = path.length <= 4 && path.every((title, index) =>
+      typeof title === 'string' && title.trim() !== '' && title.length <= 256 &&
+      (index === 0 || title.trim() !== path[index - 1].trim()));
+    if (!valid) {
+      this.warn('MENU_PATH_INVALID',
+        'A menu item click was not recorded because its menu path would not satisfy the flow rules (2 to 4 non-empty levels, no adjacent repeat)');
+      return;
+    }
     // A held unprovable click from before is flushed first, so the timeline
     // stays the user's order; the menu step never merges into a click anchor.
     if (this.pendingGapClick) {
@@ -1240,18 +1284,8 @@ export class GlobalRecording {
     }
     this.endBursts();
     this.push({
-      kind: 'menu_select', scope: { kind: 'app', app }, menuPath: [...path],
+      kind: 'menu_select', scope: { kind: 'app', app }, menuPath: path.map(title => title.trim()),
     } as unknown as StepDraft);
-  }
-
-  /** Records the existing menu-gap rule for a menu role that is not a menu item. */
-  private async recordMenuRoleGap(event: Extract<CaptureEvent, { kind: 'click' }>) {
-    if (!this.steps.length) {
-      this.startupDropped += 1;
-      return;
-    }
-    this.endBursts();
-    this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
   }
 
   private async onClick(event: Extract<CaptureEvent, { kind: 'click' }>) {
@@ -1297,6 +1331,26 @@ export class GlobalRecording {
     // for the next click; the poll starts after the click, not at focus time.
     this.startWindowPoll(binding);
     if (event.decision === 'gap') {
+      // A helper that names a gap code other than the generic unverified scope
+      // (for example SECURE_INPUT) is stating a property of the press itself,
+      // not a first-mouse press: it stays a gap with that code and is never
+      // held or replayed as a click.
+      const explicitGap = event.gapCode !== undefined && event.gapCode !== 'CAPTURE_SCOPE_UNVERIFIED';
+      if (explicitGap) {
+        // A held press from before settled first so the timeline stays the
+        // user's; a stale helper code (STALE_CAPTURE) becomes a plain
+        // unverified scope gap like every other click, the helper's own
+        // evidence code is kept.
+        if (this.pendingGapClick) {
+          await this.settleReadLanded(this.pendingGapClick.binding);
+          this.flushPendingGap();
+        }
+        this.endBursts();
+        const code = event.gapCode === 'STALE_CAPTURE' || event.gapCode === 'CAPTURE_GAP'
+          ? 'CAPTURE_SCOPE_UNVERIFIED' : event.gapCode!;
+        this.pushGap(code);
+        return;
+      }
       // The click landed in a known window but its target could not be proven,
       // which is what a first-mouse press on an unfocused window looks like.
       // Hold the press until the focus that names this window proves the press
@@ -3467,6 +3521,7 @@ export class GlobalRecording {
     const clicks = this.secureClicks;
     this.secureClicks = [];
     this.secureScope = undefined;
+    this.secureGapAt = undefined;
     const checkpoint = this.secureNeedsCheckpoint;
     this.secureNeedsCheckpoint = false;
     if (checkpoint) {
@@ -3499,16 +3554,19 @@ export class GlobalRecording {
     // A menu selection opens its dialog on the window this flow already
     // recorded in the same app: the checkpoint keeps that flow's window scope
     // (the one the app's last window step recorded), and the app must agree.
-    if (trigger?.kind === 'menu_select') {
+    if (trigger?.kind === 'menu_select' && !this.secureScope) {
       if (reason !== 'system_dialog') {
-        this.pushGap('SECURE_INPUT', { evidence: true });
+        // The checkpoint anchor is the last window step of the same app; an
+        // app with no window step cannot anchor a window checkpoint, so the
+        // interval stays visible as a secure evidence gap.
+        this.pushGap('SECURE_INPUT', { evidence: true, at: this.secureGapAt });
         return;
       }
       const windowScope = [...this.steps].reverse()
         .map(step => 'scope' in step ? step.scope : undefined)
         .find(scope => scope?.kind === 'window' && scope.app === trigger.scope.app);
       if (!windowScope || windowScope.kind !== 'window') {
-        this.pushGap('CAPTURE_SCOPE_UNVERIFIED', { evidence: true });
+        this.pushGap('CAPTURE_SCOPE_UNVERIFIED', { evidence: true, at: this.secureGapAt });
         return;
       }
       const scope = { ...windowScope };
@@ -4190,6 +4248,12 @@ export class GlobalRecording {
   private async flushBefore(event: CaptureEvent) {
     const pending = this.pendingGapClick;
     if (!pending || event.kind === 'focus' || event.kind === 'hover') return;
+    // A click on the menu bar's own item (AXMenuBarItem) is ignored and
+    // triggers no binding logic: it neither settles nor supplies a tree read
+    // for a held press, which waits for the next real event (docs 2026-12-15
+    // s11-menu-action §2.4: AXMenuBarItem is silently ignored).
+    if (event.kind === 'click' &&
+        bareRole(nativeLabel(event.owner?.role) ?? '') === 'menubaritem') return;
     // The read of the window this press landed in is the one that describes
     // the screen it landed on; older trees describe the screen before it.
     await this.settleReadLanded(pending.binding);
@@ -4236,8 +4300,9 @@ export class GlobalRecording {
       this.warn('RIGHT_CLICK_UNPROVEN',
         `A right click on ${pending.where} at ${pending.point[0]},${pending.point[1]} could not be proven to target an element; it blocks the flow instead of becoming a left click`);
       // The gap is the press's, not the settling event's: it keeps the press's
-      // own time and evidence, so a focus, a hover or a boundary that merely
-      // triggered this settlement is never named as what lost the input.
+      // own time and evidence (and the gap code the helper named), so a focus,
+      // a hover or a boundary that merely triggered this settlement is never
+      // named as what lost the input.
       this.pushGap('CAPTURE_SCOPE_UNVERIFIED', {
         at: pending.at,
         origin: {

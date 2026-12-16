@@ -138,8 +138,10 @@ function fakeWorld(options = {}) {
     },
     async focusedWindow() {
       const window = byId(state.focused);
+      // The real driver's inventory shape (desktop.ts windowList): the
+      // process marker is the pid as a number, like listAllWindows below.
       return window ? {
-        id: window.id, title: window.title, pid: window.pid, bundleId: window.app,
+        id: window.id, title: window.title, pid: window.pid, processInstance: window.pid, bundleId: window.app,
         ...(window.role === undefined ? {} : { role: window.role }),
         ...(window.ownerWindowNumber === undefined ? {} : { ownerWindowNumber: window.ownerWindowNumber }),
         isFocused: window.id === state.focused,
@@ -6152,6 +6154,48 @@ test('menu_select: two visible items with the same title are MENU_ITEM_AMBIGUOUS
   assert.deepEqual(visibleOnly.clicks.length, 1, 'only the one visible item is pressed');
 });
 
+
+test('menu_select: an ambiguous intermediate level of a multi-level path is MENU_ITEM_AMBIGUOUS and presses nothing', async t => {
+  // File › Open appears twice in File's menu and both are expanded, each
+  // holding a visible Sub. The path File › Open › Sub is ambiguous at level 1:
+  // no item is pressed (not even the bar item).
+  const bar = menubarEnvelope([{
+    title: 'File',
+    items: [
+      { title: 'Open', open: true, items: [{ title: 'Sub', open: true }] },
+      { title: 'Open', open: true, items: [{ title: 'Sub', open: true }] },
+    ],
+  }]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open', 'Sub'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_AMBIGUOUS');
+  assert.deepEqual(clicks, []);
+});
+
+test('menu_select: while a level is being waited for, a hidden or collapsed item in another menu never satisfies the match', async t => {
+  // Read 1: File closed; Calculator › Export › Sub is visible in Calculator's
+  // closed menu (no bounds). After the bar item is pressed, File's Export is
+  // open and its Sub becomes visible only on read 3. The Calculator Sub is
+  // never pressed even though it exists in the tree from the start.
+  const bar = reads => menubarEnvelope([
+    { title: 'File', items: [{ title: 'Export', open: reads >= 2, items: [{ title: 'Sub', open: reads >= 3 }] }] },
+    { title: 'Calculator', items: [{ title: 'Export', open: false, items: [{ title: 'Sub', open: false }] }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Export', 'Sub'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // File bar item e1, File › Export e3, File › Export › Sub e5. Calculator's
+  // Export e7 and Sub e9 are never pressed.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3', '@mb:e5']);
+});
+
 test('menu_select: an uncertain press delivery stops the run and is never repeated', async t => {
   const { report, clicks } = await runMenu(
     t,
@@ -6512,6 +6556,130 @@ test('menu_select: the three MENU_* codes block the run and carry a readable pat
   assert.equal(item.code, 'MENU_NOT_FOUND');
   assert.match(item.message, /Edit › Copy/);
   assert.equal(reportV2Check.Check(missing.report), true);
+});
+
+test('menu_select: matching is scoped to the path prefix; a same-titled item in another menu is never pressed', async t => {
+  // Two top-level menus both carry a visible "Copy" (both menus pre-expanded,
+  // as after an earlier action or a keyboard shortcut). The recorded path
+  // Edit › Copy must press only the Copy inside Edit's own `menu` subtree
+  // (the prefix chain), never Color's Copy, and never the Edit bar item.
+  const bar = menubarEnvelope([
+    { title: 'Edit', items: [{ title: 'Copy', open: true }] },
+    { title: 'Color', items: [{ title: 'Copy', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // menubar e0, Edit bar item e1, Edit menu e2, Edit › Copy e3, Color bar
+  // item e4, Color menu e5, Color › Copy e6. The shortcut presses e3 (inside
+  // Edit's `menu` child, ancestor chain Edit › Copy), never e6.
+  assert.deepEqual(clicks, ['@mb:e3']);
+});
+
+test('menu_select: a same-titled item visible in another menu does not satisfy the path; the target parent must open first', async t => {
+  // Edit is closed (its Copy has no bounds); Color's Copy is visible (open).
+  // Seeking Edit › Copy must press the Edit bar item and find Copy in Edit's
+  // own menu once it opens — never press Color's visible Copy directly.
+  const bar = reads => menubarEnvelope([
+    { title: 'Edit', items: [{ title: 'Copy', open: reads >= 2 }] },
+    { title: 'Color', items: [{ title: 'Copy', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3'], 'Edit bar item, then Copy inside the Edit menu; Color Copy is never pressed');
+});
+
+test('menu_select: the final item is matched only through the recorded prefix chain (a parent-titled item is not the final item)', async t => {
+  // View has an item "Export" whose submenu holds "As PDF"; File has an item
+  // "Export" whose submenu also holds "As PDF". The recorded menuPath is
+  // View › Export › As PDF: only the As PDF inside View › Export's own menu
+  // is pressed, never File › Export › As PDF and never a parent item.
+  const bar = menubarEnvelope([
+    { title: 'View', items: [{ title: 'Export', open: true, items: [{ title: 'As PDF', open: true }] }] },
+    { title: 'File', items: [{ title: 'Export', open: true, items: [{ title: 'As PDF', open: true }] }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['View', 'Export', 'As PDF'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // The helper numbers the bar root e0, the first child e1. View bar item
+  // e1, View menu e2, View › Export e3, its submenu e4 (inside e3), As PDF e5;
+  // File bar item e6, File menu e7, File › Export e8, its submenu e9, As PDF
+  // e10. Only e5 is pressed: the File branch's As PDF is never pressed.
+  assert.deepEqual(clicks, ['@mb:e5'], 'only the item through the View prefix chain is pressed');
+});
+
+test('menu_select: two visible items with the final title under the same parent are MENU_ITEM_AMBIGUOUS even when others are hidden/disabled', async t => {
+  const bar = menubarEnvelope([{
+    title: 'File',
+    items: [
+      { title: 'Open', open: true, items: [{ title: 'Recent', open: true }, { title: 'Recent', open: true }] },
+    ],
+  }]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open', 'Recent'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_AMBIGUOUS');
+  assert.deepEqual(clicks, [], 'nothing was pressed');
+});
+
+test('menu_select: a closed parent chain does not match through another menu; the recorded prefix is followed level by level', async t => {
+  // View › Export is closed (no bounds on the child "As PDF"), and Calculator
+  // has a visible As PDF. Path View › Export › As PDF must open View, open
+  // Export, then find the As PDF inside Export's submenu — not Calculator's.
+  const bar = reads => menubarEnvelope([
+    { title: 'View', items: [{ title: 'Export', open: reads >= 2, items: [{ title: 'As PDF', open: reads >= 3 }] }] },
+    { title: 'Calculator', items: [{ title: 'As PDF', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['View', 'Export', 'As PDF'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // Read 1: View bar item e1; Calculator bar item e6, its As PDF e8 (no
+  // bounds? Calculator As PDF is open, so it has bounds). Read 2: View menu
+  // open: View › Export e3, Calculator As PDF e8 visible. Press e3 (opens its
+  // submenu, e4). Read 3: As PDF e5 visible; press e5.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3', '@mb:e5']);
+});
+
+test('menu_select: the real wall-clock reread budget is bounded (a missing item fails after the budget, not forever)', async t => {
+  // One test keeps the wall-clock path with the production default budget
+  // shortened to 250 ms so the file stays fast while the loop is real.
+  const started = performance.now();
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld();
+  let reads = 0;
+  world.desktop.snapshotSurface = async (surface) => {
+    world.state.calls.push(['snapshotSurface', surface]);
+    reads += 1;
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: false }] }]));
+  };
+  const report = await runFlowV2(menuFlow([
+    { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+  ]), {
+    desktop: world.desktop, signal: new AbortController().signal, identityFor: identityFactory(world), leaseDirectory: dir,
+    menuRereadBudgetMs: 250, menuRereadIntervalMs: 20,
+  });
+  const elapsed = performance.now() - started;
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  assert.ok(elapsed >= 200 && elapsed < 3000, `the reread waited within its wall-clock budget (${Math.round(elapsed)} ms)`);
+  assert.ok(reads >= 2, 'the bar was re-read while waiting');
 });
 
 test('menu_select: a menu step followed by a sheet step (host window holds the sheet subtree) replays through the opened sheet', async t => {

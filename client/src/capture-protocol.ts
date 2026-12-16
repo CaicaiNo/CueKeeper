@@ -242,11 +242,21 @@ function owner(value: unknown): CaptureOwner | undefined {
     // A truncated path is reported as collected (up to the four-level limit)
     // together with `menuPathTruncated`; a path that is not a list of short
     // titles is a malformed event, not an empty path.
-    if (!Array.isArray(input.menuPath) || input.menuPath.length > 4 ||
-        !input.menuPath.every(entry => typeof entry === 'string' && entry.trim().length > 0 && entry.length <= 256)) {
+    const titles = Array.isArray(input.menuPath) ? input.menuPath as unknown[] : undefined;
+    // The flow parser refuses the same shapes (2 to 4 levels once a step is
+    // written, adjacent levels never the same title). A list the parser would
+    // reject is not a valid menu path: a one-level list, an adjacent repeat
+    // or a blank/over-long title fails the event here, like a too-deep one.
+    if (titles === undefined || titles.length > 4 ||
+        !titles.every(entry => typeof entry === 'string' && entry.trim().length > 0 && entry.trim().length <= 256)) {
       fail('owner.menuPath must be up to four non-empty titles');
     }
-    parsed.menuPath = [...input.menuPath] as string[];
+    for (let index = 1; index < titles.length; index += 1) {
+      if ((titles[index] as string).trim() === (titles[index - 1] as string).trim()) {
+        fail('owner.menuPath must not repeat an adjacent title');
+      }
+    }
+    parsed.menuPath = [...(titles as string[])];
   }
   if (input.menuPathTruncated !== undefined) {
     if (typeof input.menuPathTruncated !== 'boolean') fail('owner.menuPathTruncated must be a boolean');

@@ -437,3 +437,143 @@ test('s11: a menu_select step shows its path and is edited through the menu path
   assert.match(v2Row(document, 'menu-open').textContent, /菜单 File › Export › As PDF/);
   void title;
 });
+
+test('s11: model.js digest/state mirror agrees with shared for button, count and secure variants', async () => {
+  const model = await import('../workbench/model.js');
+  let next = 0;
+  const flowFor = (target, extra = {}) => parseFlowV2({
+    version: 2, id: 'digest-mirror', name: 'Digest mirror',
+    steps: [
+      { id: 'launch', kind: 'launch_app', scope: { kind: 'app', app: 'com.apple.Safari' } },
+      {
+        id: 'click-x', kind: 'click', scope: { kind: 'window', app: 'com.apple.Safari', windowKey: 'win', windowTitle: 'Safari' },
+        target, ...extra,
+      },
+    ],
+  }).steps[1];
+  const scope = flowFor({ kind: 'point', point: [10, 20] }).scope;
+  const confirmOf = () => new Date(Date.UTC(2026, 11, 16, 0, 0, 0, next++)).toISOString();
+  // The digest covers scope, point, button, count and secure; the model's
+  // copy must agree with the shared helper on each variant (and on a
+  // confirmed object that lacks the optional `safe` field the shared
+  // canonicalizer skips).
+  const base = { scope, point: [10, 20], button: 'left', count: 1, secure: false };
+  for (const variant of [
+    base,
+    { ...base, button: 'right' },
+    { ...base, count: 2 },
+    { ...base, secure: true },
+    { ...base, point: [11, 20] },
+    { ...base, safe: undefined },
+  ]) {
+    const at = confirmOf();
+    const expected = createHash('sha256').update(canonicalJson({
+      scope: variant.scope, point: variant.point, button: variant.button, count: variant.count, secure: variant.secure,
+    })).digest('hex');
+    // secure: true never carries a confirmation in a valid flow
+    // (confirmedPointState is 'absent' regardless); the other variants are
+    // parsed flows with the marker written and the digest recomputed.
+    const step = flowFor(
+      { kind: 'point', point: variant.point, confirmed: { by: 'operator', at, stepDigest: expected } },
+      { button: variant.button, count: variant.count },
+    );
+    if (variant.secure) step.secure = true;
+    assert.equal(pointConfirmDigest(step), expected);
+    assert.equal(model.pointConfirmDigest(step), expected);
+    assert.equal(model.pointConfirmDigest(step), pointConfirmDigest(step));
+    const want = variant.secure ? 'absent' : 'confirmed';
+    assert.equal(confirmedPointState(step), want);
+    assert.equal(model.confirmedPointState(step), want);
+  }
+  // A confirmed object carrying a wrong digest is stale per both, and secure
+  // is always absent.
+  const staleDigest = '0'.repeat(64);
+  const stale = flowFor({ kind: 'point', point: [10, 20], confirmed: { by: 'operator', at: '2026-12-16T00:00:00.000Z', stepDigest: staleDigest } });
+  assert.equal(confirmedPointState(stale), 'stale');
+  assert.equal(model.confirmedPointState(stale), 'stale');
+});
+
+/** Dispatch an event on the DOM stand-in: its listeners and on<type> handler both run. */
+function fire(node, type) {
+  for (const handler of node.listeners?.get(type) ?? []) handler({ type, target: node });
+  const inline = node[`on${type}`];
+  if (typeof inline === 'function') inline({ type, target: node });
+}
+
+test('s11: editing the locator fields after clicking 确认该坐标目标 drops the confirmation and disables the button', async t => {
+  const { document, started } = await bootPage(t);
+  buttonByText(v2Row(document, 'click-a'), '编辑').click();
+  await tick();
+  const confirm = buttonByText(dialog(document), '确认该坐标目标');
+  confirm.click();
+  await tick();
+  assert.equal(confirm.disabled, true, 'the clicked confirm locks the button');
+  assert.match(confirm.textContent, /已勾选确认/);
+  const role = dialog(document).querySelectorAll('input').find(input => input.getAttribute('placeholder') === '例如 button');
+  const name = dialog(document).querySelectorAll('input').find(input => input.getAttribute('placeholder') === '例如 保存');
+  assert.ok(role && name);
+  role.value = 'button';
+  fire(role, 'input');
+  name.value = '保存';
+  fire(name, 'input');
+  assert.equal(confirm.disabled, true, 'an edited locator keeps the confirm disabled');
+  assert.match(JSON.stringify(dialog(document).textContent ?? ''), /原勾选的坐标确认不会写入|原确认|控件字段/);
+  await submitDialog(document);
+  await tick(250);
+  const live = await sessionState(started);
+  const saved = await readFlow(live.directory);
+  const step = saved.steps.find(entry => entry.id === 'click-a');
+  assert.equal(step.target.kind, 'element');
+  assert.equal(step.target.role, 'button');
+  assert.equal(step.target.name, '保存');
+  assert.equal(step.target.confirmed, undefined, 'the earlier confirm click is never written for an element target');
+
+  // Reopening the coordinate editor: the button starts enabled again and the
+  // note says why an edited target carries no confirmation.
+  buttonByText(v2Row(document, 'click-b'), '编辑').click();
+  await tick();
+  const box = dialog(document);
+  const confirmB = buttonByText(box, '确认该坐标目标');
+  assert.equal(confirmB.disabled, false);
+  const roleB = box.querySelectorAll('input').find(input => input.getAttribute('placeholder') === '例如 button');
+  roleB.value = 'button';
+  fire(roleB, 'input');
+  assert.equal(confirmB.disabled, true, 'editing without clicking confirm also disables it');
+  const nameB = box.querySelectorAll('input').find(input => input.getAttribute('placeholder') === '例如 保存');
+  nameB.value = '取消';
+  fire(nameB, 'input');
+  // Restoring the fields exactly re-enables the button (nothing changed).
+  roleB.value = '';
+  fire(roleB, 'input');
+  nameB.value = '';
+  fire(nameB, 'input');
+  assert.equal(confirmB.disabled, false, 'an untouched locator keeps the confirm available');
+});
+
+test('s11: the menu path dialog splits only on › so titles containing / or > stay whole', async t => {
+  const { document, started } = await bootPage(t, { menu: true });
+  buttonByText(v2Row(document, 'menu-open'), '编辑').click();
+  await tick();
+  const pathInput = dialog(document).querySelectorAll('input').find(input => /File › Open Folder/.test(input.value));
+  assert.ok(pathInput);
+  const form = dialog(document).children.find(node => node.tagName === 'FORM');
+  assert.match(JSON.stringify(dialog(document).textContent ?? ''), /用 › 分隔/);
+  pathInput.value = '文件 › 打开/关闭 › A > B';
+  await form.onsubmit({ preventDefault() {} });
+  await tick(250);
+  const live = await sessionState(started);
+  const saved = await readFlow(live.directory);
+  const edited = saved.steps.find(entry => entry.id === 'menu-open');
+  assert.deepEqual(edited.menuPath, ['文件', '打开/关闭', 'A > B']);
+  // A slash-only separator is no longer accepted: it is one level, rejected.
+  buttonByText(v2Row(document, 'menu-open'), '编辑').click();
+  await tick();
+  const again = dialog(document).querySelectorAll('input').find(input => /文件 › 打开\/关闭/.test(input.value));
+  assert.ok(again);
+  again.value = 'File / Open Folder';
+  const form2 = dialog(document).children.find(node => node.tagName === 'FORM');
+  await form2.onsubmit({ preventDefault() {} });
+  await tick(150);
+  const still = (await readFlow(live.directory)).steps.find(entry => entry.id === 'menu-open');
+  assert.deepEqual(still.menuPath, ['文件', '打开/关闭', 'A > B'], 'a slash-separated path is refused as one level');
+});

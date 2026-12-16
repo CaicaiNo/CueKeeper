@@ -20,7 +20,8 @@ struct RecordingFocusTests {
         aMenuPathRunsFromTheBarItemToTheItem()
         aDeepMenuPathIsTruncatedAtFourLevels()
         aMenuPathNeedsTheMenuBarAndTitledLevels()
-        print("Recording focus: 16/16 passed")
+        theClickedItemIsNeverItsOwnAncestor()
+        print("Recording focus: 17/17 passed")
     }
 
     /// Finder's inline rename field makes the window probe fail. The app and its
@@ -195,6 +196,26 @@ struct RecordingFocusTests {
             CellLabel.Candidate(role: "AXStaticText", name: nil, bounds: CGRect(x: 340, y: 460, width: 120, height: 30)),
         ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
         precondition(noCover == nil, "an unnamed covering label named the cell: \(String(describing: noCover))")
+        // A named cell whose frame does not intersect the clicked cell is a
+        // neighbour column, not this row's label: (b) the row value and then
+        // (c) a covering static text come first, then (d) the cell's own
+        // name that sits away from the frame.
+        let neighbour = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXRow", name: "行值"),
+            CellLabel.Candidate(role: "AXCell", name: "名称列", bounds: CGRect(x: 100, y: 466, width: 120, height: 20)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(neighbour == "行值", "a neighbour column beat the row value: \(String(describing: neighbour))")
+        let ownCell = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: "名称列", bounds: CGRect(x: 100, y: 466, width: 120, height: 20)),
+            CellLabel.Candidate(role: "AXCell", name: "大小列", bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(ownCell == "大小列", "the clicked cell's own name was not used: \(String(describing: ownCell))")
+        // A covering static text beats a named cell of another column too.
+        let covered = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: "名称列", bounds: CGRect(x: 100, y: 466, width: 120, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: "覆盖标签", bounds: CGRect(x: 340, y: 460, width: 120, height: 30)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(covered == "覆盖标签", "the covering label lost to a neighbour column: \(String(describing: covered))")
     }
 
     /// A cell with no named candidate and no covering label stays unnamed: the
@@ -280,6 +301,47 @@ struct RecordingFocusTests {
 
     /// An empty title at any level, a single-level path, or a chain without a
     /// menu bar yields no path.
+    /// The recorder's walk used to start at the clicked AXMenuItem itself and
+    /// hand the item to MenuPath.collect as an ancestor too, producing
+    /// ["File", "Open Folder", "Open Folder"] (rejected by the flow parser).
+    /// collect skips an adjacent repeat of the item's own title; a real
+    /// submenu item with the same title two levels up is not adjacent and
+    /// stays. Starting the walk at the item's parent already prevents the
+    /// repeat (see menuPathSelection in recorder.swift).
+    static func theClickedItemIsNeverItsOwnAncestor() {
+        let selfListed = MenuPath.collect(item: "Open Folder", ancestors: [
+            (role: "AXMenuItem", title: "Open Folder"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuBarItem", title: "File"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(selfListed?.path == ["File", "Open Folder"] && selfListed?.truncated == false,
+            "the item itself leaked into the path: \(String(describing: selfListed))")
+        let deepSelf = MenuPath.collect(item: "As PDF", ancestors: [
+            (role: "AXMenuItem", title: "As PDF"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "Export"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuBarItem", title: "File"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(deepSelf?.path == ["File", "Export", "As PDF"] && deepSelf?.truncated == false,
+            "a repeated self on a submenu item: \(String(describing: deepSelf))")
+        // A real submenu item whose title repeats the one two levels up
+        // ("Export" > "As PDF" > "Export"): it is not adjacent, so both stay.
+        let repeatedDeeper = MenuPath.collect(item: "Export", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "As PDF"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "Export"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuBarItem", title: "File"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(repeatedDeeper?.path == ["File", "Export", "As PDF", "Export"] && repeatedDeeper?.truncated == false,
+            "a title repeated deeper in the path: \(String(describing: repeatedDeeper))")
+    }
+
     static func aMenuPathNeedsTheMenuBarAndTitledLevels() {
         let emptyItem = MenuPath.collect(item: "  ", ancestors: [
             (role: "AXMenuBarItem", title: "File"), (role: "AXMenuBar", title: nil),
