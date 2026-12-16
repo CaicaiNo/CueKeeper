@@ -1619,7 +1619,7 @@ export class GlobalRecording {
     // was still open described the state before this click.
     this.endBursts();
     if (event.focus?.secure) {
-      this.enterSecure();
+      this.enterSecure(event);
       return false;
     }
     const hitRole = nativeLabel(event.owner?.role);
@@ -1654,10 +1654,10 @@ export class GlobalRecording {
         };
         if (finder) await this.settledBefore(binding);
         target = this.completeFromCache(binding, event, named) ?? named;
-        if (binding.cache && this.hit(binding.cache.snapshot, event.point)?.node.secure) { this.enterSecure(); return false; }
+        if (binding.cache && this.hit(binding.cache.snapshot, event.point)?.node.secure) { this.enterSecure(event); return false; }
       } else {
         if (finder) await this.awaitPrewarm(binding, this.snapshotBudgetMs);
-        if (this.hit(binding.cache!.snapshot, event.point)?.node.secure) { this.enterSecure(); return false; }
+        if (this.hit(binding.cache!.snapshot, event.point)?.node.secure) { this.enterSecure(event); return false; }
         const before = this.settledLookup(binding, event);
         if (finder && before.target) {
           // The screen the press was made on names it, and its title is the
@@ -1744,7 +1744,7 @@ export class GlobalRecording {
           recordedTitleValue: priorTitle,
         });
         if (hit?.node.secure) {
-          this.enterSecure();
+          this.enterSecure(event);
           return false;
         }
         if (finder && before.target) {
@@ -1768,7 +1768,7 @@ export class GlobalRecording {
           // but the deepest hit is a container, the control is the replay target.
           const treeField = editableRole(hit.node.role) ? undefined : this.focusedField(snapshot, event.point);
           if (treeField?.node.secure) {
-            this.enterSecure();
+            this.enterSecure(event);
             return false;
           }
           const identity = treeField ? undefined : clickIdentity(snapshot.tree, hit);
@@ -1823,7 +1823,7 @@ export class GlobalRecording {
           // The second read has to honour the same secure rule as the first;
           // naming a protected control from here would replay a click on it.
           if (hit?.node.secure) {
-            this.enterSecure();
+            this.enterSecure(event);
             return false;
           }
           if (captured && finder && this.describesOtherWindow(binding, event, captured.snapshot, {
@@ -2771,7 +2771,7 @@ export class GlobalRecording {
       return;
     }
     if (hit.node.secure) {
-      this.enterSecure();
+      this.enterSecure(event);
       return;
     }
     this.endBursts();
@@ -2950,7 +2950,7 @@ export class GlobalRecording {
       return;
     }
     if (from.node.secure || to.node.secure) {
-      this.enterSecure();
+      this.enterSecure(event);
       return;
     }
     this.push({
@@ -3086,7 +3086,7 @@ export class GlobalRecording {
       return;
     }
     if (event.focus?.secure) {
-      this.enterSecure();
+      this.enterSecure(event);
       return;
     }
     // The helper's focused-element evidence is the normal path: role, label and
@@ -3327,7 +3327,7 @@ export class GlobalRecording {
     }
     const focused = flatten(snapshot.tree).filter(entry => entry.node.states.includes('focused'));
     if (focused.some(entry => entry.node.secure)) {
-      this.enterSecure();
+      this.enterSecure({ t: pending.at } as CaptureEvent);
       return;
     }
     const [single] = focused;
@@ -3486,8 +3486,8 @@ export class GlobalRecording {
     });
   }
 
-  private enterSecure() {
-    this.openSecure();
+  private enterSecure(event?: CaptureEvent) {
+    this.openSecure(event);
   }
 
   /**
@@ -3502,12 +3502,13 @@ export class GlobalRecording {
         'A system authorization surface was handled as a manual checkpoint; no content was read');
     }
     if (this.secureOpen) return;
-    // Every click that opens a secure interval (menu item or ordinary window
-    // click, event.secure / focus.secure / SecurityAgent) keeps its own time
-    // as the interval's evidence timestamp, so SECURE_INPUT and fallback
-    // evidence gaps are stamped at the secure click rather than at the click
-    // that closes the interval.
-    if (event?.kind === 'click') this.secureGapAt = event.t;
+    // Every event that opens a secure interval (menu item or ordinary click,
+    // tree-secure hit, event.secure / focus.secure / SecurityAgent, or a
+    // secure text/gap/scroll/drag) keeps its own time as the interval's
+    // evidence timestamp, so SECURE_INPUT and fallback evidence gaps are
+    // stamped at the secure event rather than at the event that closes the
+    // interval.
+    if (event) this.secureGapAt = event.t;
     this.secureOpen = true;
     this.secureNeedsCheckpoint = false;
     if (!this.secureScope) {
@@ -4355,7 +4356,7 @@ export class GlobalRecording {
       if (read.source === 'settled') {
         if (this.hit(read.snapshot!, pending.point)?.node.secure) {
           // The press reached a protected control: no click may replay it.
-          this.enterSecure();
+          this.enterSecure(click);
           return;
         }
         target = this.settledLookup(pending.binding, click, { cache: false }).target;
@@ -4369,12 +4370,12 @@ export class GlobalRecording {
         const held = this.preClickTree(pending.binding, click);
         const at = held.snapshot ? this.hit(held.snapshot, pending.point) : undefined;
         if (at?.node.secure) {
-          this.enterSecure();
+          this.enterSecure(click);
           return;
         } else if (pending.recovered) {
           const content = held.snapshot ? this.contentHit(held.snapshot, pending.point) : undefined;
           if (content?.node.secure) {
-            this.enterSecure();
+            this.enterSecure(click);
             return;
           }
           if (!content) {

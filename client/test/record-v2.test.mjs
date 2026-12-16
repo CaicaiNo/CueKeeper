@@ -8634,3 +8634,162 @@ test('s11 menu: a system dialog after a non-menu secure click keeps the secure c
   assert.deepEqual(checkpointFlow.steps.map(step => step.atMs), [0, 100, 300]);
   assert.equal(checkpointFlow.steps.some(step => step.kind === 'gap'), false);
 });
+
+test('s11 menu: a tree-secure anonymous click after a menu_select keeps the secure click time on the SECURE_INPUT evidence gap', async () => {
+  // focus -> click s1 -> menu_select s2 -> anonymous click on a secure tree
+  // node at t=300 -> closing click t=500. event.secure is false, focus is not
+  // secure and the owner is not SecurityAgent: only the window tree marks the
+  // hit secure (recordClick's hit.node.secure -> enterSecure(event)). The
+  // secure interval opened by that tree hit must still stamp the closing
+  // SECURE_INPUT evidence gap at the safe click time t=300 (atMs 200), not at
+  // the closing click t=500 (atMs 400).
+  const secureTree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }, {
+        role: 'textfield', name: 'Password', ref: '@finder:e3',
+        bounds: { x: 440, y: 300, width: 200, height: 24 }, states: [], secure: true, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  for (const [label, owner] of [
+    ['anonymous AXButton', { ...win, role: 'AXButton' }],
+    ['role-less hit', { ...win }],
+  ]) {
+    const settles = [];
+    const recording = new GlobalRecording(async () => structuredClone(secureTree), {
+      now: () => NOW, scheduleSettle: task => { settles.push(task); },
+    });
+    const add = async event => {
+      await recording.add(event);
+      while (settles.length) await settles.shift()();
+    };
+    await add(parseCaptureEvent({ kind: 'focus', t: 0, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+    await add(parseCaptureEvent({
+      kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    await add(menuClick(200));
+    await add(parseCaptureEvent({
+      kind: 'click', t: 300, seen: NOW, focusGeneration: 1, secure: false, point: [520, 312], count: 1,
+      decision: 'record', owner,
+    }));
+    await add(parseCaptureEvent({
+      kind: 'click', t: 500, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    const flow = recording.finish();
+    assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'menu_select', 'gap', 'click'],
+      `${label}: ${JSON.stringify(flow.steps)}`);
+    assert.equal(flow.steps[2].code, 'SECURE_INPUT', label);
+    assert.deepEqual(flow.steps.map(step => step.atMs), [0, 100, 200, 400],
+      `${label}: the evidence gap is stamped at the secure tree-hit click time, not the closing click time`);
+  }
+});
+
+test('s11 menu: a tree-secure anonymous click before a system dialog keeps the secure click time for the CAPTURE_SCOPE_UNVERIFIED gap', async () => {
+  // First step menu_select@200 (app scope only), an anonymous click on a secure
+  // tree node at t=300 opens the secure interval, and system_dialog visible@400
+  // has no same-app window scope: the fallback CAPTURE_SCOPE_UNVERIFIED
+  // evidence gap keeps the secure tree hit time t=300 (atMs 100), not the
+  // dialog event time t=400 (atMs 200).
+  const secureTree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'textfield', name: 'Password', ref: '@finder:e2',
+        bounds: { x: 440, y: 300, width: 200, height: 24 }, states: [], secure: true, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const settles = [];
+  const recording = new GlobalRecording(async () => structuredClone(secureTree), {
+    now: () => NOW, scheduleSettle: task => { settles.push(task); },
+  });
+  const add = async event => {
+    await recording.add(event);
+    while (settles.length) await settles.shift()();
+  };
+  await add(parseCaptureEvent({ kind: 'focus', t: 0, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+  await add(menuClick(200));
+  await add(parseCaptureEvent({
+    kind: 'click', t: 300, seen: NOW, focusGeneration: 1, secure: false, point: [520, 312], count: 1,
+    decision: 'record', owner: { ...win, role: 'AXButton' },
+  }));
+  await add(parseCaptureEvent({
+    kind: 'system_dialog', visible: true, t: 400, seen: NOW, focusGeneration: 1, secure: false,
+  }));
+  const flow = recording.finish();
+  assert.deepEqual(flow.steps.map(step => step.kind), ['menu_select', 'gap'], JSON.stringify(flow.steps));
+  assert.equal(flow.steps[1].code, 'CAPTURE_SCOPE_UNVERIFIED');
+  assert.deepEqual(flow.steps.map(step => step.atMs), [0, 100],
+    'the fallback evidence gap keeps the secure tree-hit click time, not the system dialog time');
+});
+
+test('s11 menu: secure text and gap events after a menu_select keep their opening time on the SECURE_INPUT evidence gap', async () => {
+  // The same opening-time rule applies when a non-click secure event opens the
+  // interval: secure text (focus.secure) and a secure gap (SecurityAgent owner)
+  // at t=300, closed by an ordinary click at t=500, stamp the evidence gap at
+  // t=300 (atMs 200) instead of the closing click t=500 (atMs 400).
+  const tree = {
+    windowId: 'w-11',
+    tree: {
+      role: 'window', name: 'client', ref: '@finder:e1',
+      bounds: { x: 400, y: 200, width: 800, height: 500 }, states: [], secure: false, children: [{
+        role: 'button', name: 'Save', ref: '@finder:e2',
+        bounds: { x: 420, y: 220, width: 80, height: 24 }, states: [], secure: false, children: [],
+      }],
+    },
+  };
+  const win = {
+    app: 'com.apple.finder', pid: 100, processInstance: 1700000000000, windowNumber: 11, windowTitle: 'client',
+  };
+  const cases = [
+    ['secure text', parseCaptureEvent({
+      kind: 'text', t: 300, seen: NOW, focusGeneration: 1, secure: false, chars: 'x', owner: win,
+      focus: { role: 'AXTextField', name: 'Password', bounds: [440, 300, 200, 24], editable: false, secure: true },
+    })],
+    ['secure gap', parseCaptureEvent({
+      kind: 'gap', gapCode: 'CAPTURE_SCOPE_UNVERIFIED', t: 300, seen: NOW, focusGeneration: 1, secure: false,
+      owner: { ...win, securityAgent: true },
+    })],
+  ];
+  for (const [label, opener] of cases) {
+    const settles = [];
+    const recording = new GlobalRecording(async () => structuredClone(tree), {
+      now: () => NOW, scheduleSettle: task => { settles.push(task); },
+    });
+    const add = async event => {
+      await recording.add(event);
+      while (settles.length) await settles.shift()();
+    };
+    await add(parseCaptureEvent({ kind: 'focus', t: 0, seen: NOW, focusGeneration: 1, secure: false, owner: win }));
+    await add(parseCaptureEvent({
+      kind: 'click', t: 100, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    await add(menuClick(200));
+    await add(opener);
+    await add(parseCaptureEvent({
+      kind: 'click', t: 500, seen: NOW, focusGeneration: 1, secure: false, point: [450, 230], count: 1,
+      decision: 'record', owner: { ...win, role: 'AXButton', name: 'Save' },
+    }));
+    const flow = recording.finish();
+    assert.deepEqual(flow.steps.map(step => step.kind), ['click', 'menu_select', 'gap', 'click'],
+      `${label}: ${JSON.stringify(flow.steps)}`);
+    assert.equal(flow.steps[2].code, 'SECURE_INPUT', label);
+    assert.deepEqual(flow.steps.map(step => step.atMs), [0, 100, 200, 400],
+      `${label}: the evidence gap is stamped at the secure event time, not the closing click time`);
+  }
+});
