@@ -749,24 +749,14 @@ final class Capture {
             up += 1
         }
         guard let item else { return nil }
-        var ancestors: [(role: String?, title: String?)] = []
-        var parent = axElement(item, kAXParentAttribute as String)
-        var depth = 0
-        while let current = parent, depth < 12 {
-            let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
-            if let role {
-                if role == "AXMenuBar" {
-                    ancestors.append((role, nil))
-                    break
-                }
-                let title = nonEmpty(axString(current, kAXTitleAttribute as String, cap: Self.hitReadCapSeconds)) ??
-                    nonEmpty(axString(current, kAXDescriptionAttribute as String, cap: Self.hitReadCapSeconds))
-                ancestors.append((role, title))
-            }
-            if role == "AXWindow" || role == "AXApplication" { break }
-            parent = axElement(current, kAXParentAttribute as String)
-            depth += 1
-        }
+        let ancestors = MenuPath.ancestorChain(
+            from: item,
+            parent: { self.axElement($0, kAXParentAttribute as String) },
+            role: { self.axString($0, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds) },
+            title: { element in
+                self.nonEmpty(self.axString(element, kAXTitleAttribute as String, cap: Self.hitReadCapSeconds)) ??
+                    self.nonEmpty(self.axString(element, kAXDescriptionAttribute as String, cap: Self.hitReadCapSeconds))
+            })
         let itemTitle = pointerName(item, role: "AXMenuItem")
         return MenuPath.collect(item: itemTitle, ancestors: ancestors)
     }
@@ -849,15 +839,18 @@ final class Capture {
         if let cell {
             candidates.append(candidate(cell))
         }
-        func collect(_ element: AXUIElement, depth: Int, limit: Int) {
-            guard depth < limit else { return }
-            for child in axElements(element, kAXChildrenAttribute as String) {
-                if let cell, CFEqual(child, cell) { continue }
-                candidates.append(candidate(child))
-                if depth + 1 < limit { collect(child, depth: depth + 1, limit: limit) }
-            }
+        // The clicked cell itself is already a candidate; its subtree is still
+        // walked because the row label lives inside it on the anonymous-cell
+        // layout `AXRow > AXCell > AXStaticText` (CellLabel.descendants).
+        let descendants = CellLabel.descendants(
+            of: container,
+            skipping: cell,
+            same: { CFEqual($0, $1) },
+            children: { self.axElements($0, kAXChildrenAttribute as String) },
+            limit: 3)
+        for child in descendants {
+            candidates.append(candidate(child))
         }
-        collect(container, depth: 0, limit: 3)
         if let containerRole = axString(container, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds) {
             candidates.append(CellLabel.Candidate(
                 role: containerRole,

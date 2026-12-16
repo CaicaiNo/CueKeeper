@@ -2006,6 +2006,7 @@ function v2TargetDialog(step) {
       // note) while the fields are edited and the confirm is never silently
       // dropped.
       const chip = pointConfirmChip(step);
+      const idleLabel = state === 'confirmed' ? '已确认' : '确认该坐标目标';
       const note = el('div', { className: 'muted' }, state === 'confirmed'
         ? `已确认：${owner?.by ?? 'operator'} · ${owner?.at ?? ''}`
         : state === 'stale'
@@ -2020,7 +2021,7 @@ function v2TargetDialog(step) {
           control.textContent = '已勾选确认（应用后写入）';
           control.disabled = true;
         },
-      }, state === 'confirmed' ? '已确认' : '确认该坐标目标');
+      }, idleLabel);
       const syncConfirm = () => {
         const edited = !untouched() || picked;
         if (edited) {
@@ -2030,8 +2031,10 @@ function v2TargetDialog(step) {
           if (confirmPoint) note.textContent = '已修改控件字段：目标将改为控件元素，原勾选的坐标确认不会写入；如需确认坐标请不改字段后重新打开。';
           confirmPoint = false;
           control.disabled = true;
+          if (state !== 'confirmed') control.textContent = idleLabel;
         } else if (state !== 'confirmed') {
           control.disabled = false;
+          control.textContent = idleLabel;
         }
       };
       return { info: el('div', { className: 'point-confirm-row' }, control, chip, note), syncConfirm };

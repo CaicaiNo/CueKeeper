@@ -5954,6 +5954,7 @@ function menubarEnvelope(menus) {
     const states = item.enabled === false ? ['disabled'] : item.hidden ? ['hidden'] : [];
     const out = {
       role: item.role ?? 'menuitem', name: item.title, ref_id: `@mb:e${refs++}`, states,
+      ...(item.value === undefined ? {} : { value: item.value }),
       ...(open ? { bounds: { x: 10, y: 24 + depth * 20, width: 140, height: 20 } } : {}),
     };
     if (item.items) {
@@ -6012,6 +6013,10 @@ async function runMenu(t, flow, barRead, { onClick, failMenubar, ...worldOptions
     signal: new AbortController().signal,
     identityFor: identityFactory(world),
     leaseDirectory: dir,
+    // The fake menu bar answers synchronously, so the wall-clock reread budget
+    // stays short here; one dedicated test keeps a real 250 ms budget.
+    menuRereadBudgetMs: 120,
+    menuRereadIntervalMs: 10,
   });
   return { report, world, clicks, dir };
 }
@@ -6616,6 +6621,24 @@ test('menu_select: the final item is matched only through the recorded prefix ch
   // File bar item e6, File menu e7, File › Export e8, its submenu e9, As PDF
   // e10. Only e5 is pressed: the File branch's As PDF is never pressed.
   assert.deepEqual(clicks, ['@mb:e5'], 'only the item through the View prefix chain is pressed');
+});
+
+test('menu_select: a menu item whose value equals the title but whose name differs is not a candidate', async t => {
+  // Matching is by the item's title (AXTitle/AXDescription -> name), not its
+  // value: a neighbour whose value happens to equal the recorded title must
+  // not be pressed.
+  const bar = menubarEnvelope([
+    { title: 'File', items: [{ title: 'Other', value: 'Open Folder', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  // View: File bar item e1, File menu e2, the value-only item e3.
+  assert.ok(clicks.every(ref => ref !== '@mb:e3'), 'the value-only item is never pressed');
 });
 
 test('menu_select: two visible items with the final title under the same parent are MENU_ITEM_AMBIGUOUS even when others are hidden/disabled', async t => {

@@ -548,6 +548,21 @@ test('s11: editing the locator fields after clicking 确认该坐标目标 drops
   nameB.value = '';
   fire(nameB, 'input');
   assert.equal(confirmB.disabled, false, 'an untouched locator keeps the confirm available');
+  assert.equal(confirmB.textContent, '确认该坐标目标', 'restoring the fields restores the confirm label');
+  // The confirm button label also returns to the idle wording after a
+  // checked-then-edited-then-restored cycle, not the "checked" wording.
+  confirmB.click();
+  await tick();
+  assert.equal(confirmB.disabled, true);
+  assert.match(confirmB.textContent, /已勾选确认/);
+  roleB.value = 'button';
+  fire(roleB, 'input');
+  assert.equal(confirmB.disabled, true);
+  assert.equal(confirmB.textContent, '确认该坐标目标', 'editing drops the checked wording too');
+  roleB.value = '';
+  fire(roleB, 'input');
+  assert.equal(confirmB.disabled, false);
+  assert.equal(confirmB.textContent, '确认该坐标目标');
 });
 
 test('s11: the menu path dialog splits only on › so titles containing / or > stay whole', async t => {

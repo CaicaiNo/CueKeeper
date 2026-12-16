@@ -17,11 +17,14 @@ struct RecordingFocusTests {
         anAnonymousCellIsNamedFromItsRow()
         cellLabelPrefersTheRowLabelOverTheCellName()
         anUnnamedCellResolvesToNil()
+        aCellLabelWalksIntoTheClickedCellsSubtree()
         aMenuPathRunsFromTheBarItemToTheItem()
         aDeepMenuPathIsTruncatedAtFourLevels()
+        aDeepMenuPathWithAnEmptyFifthLevelIsStillTruncated()
         aMenuPathNeedsTheMenuBarAndTitledLevels()
         theClickedItemIsNeverItsOwnAncestor()
-        print("Recording focus: 17/17 passed")
+        aMenuPathWalkStartsAtTheClickedItemsParent()
+        print("Recording focus: 20/20 passed")
     }
 
     /// Finder's inline rename field makes the window probe fail. The app and its
@@ -233,6 +236,38 @@ struct RecordingFocusTests {
         precondition(tooLong == nil, "an over-long label was accepted")
     }
 
+    /// The clicked anonymous cell is not listed twice, but its subtree is
+    /// walked: on `AXRow > AXCell (anonymous) > AXStaticText "下载"` the label
+    /// sits inside the skipped cell, so skipping the cell's descendants would
+    /// leave the row unnamed.
+    static func aCellLabelWalksIntoTheClickedCellsSubtree() {
+        let tree: [String: [String]] = [
+            "row": ["cell"],
+            "cell": ["label"],
+            "label": [],
+        ]
+        let visited = CellLabel.descendants(
+            of: "row", skipping: "cell", same: { $0 == $1 }, children: { tree[$0] ?? [] })
+        precondition(visited == ["label"],
+            "the clicked cell's label was not collected: \(visited)")
+        let wider: [String: [String]] = [
+            "row": ["cell", "other"],
+            "cell": ["label"],
+            "label": [],
+            "other": [],
+        ]
+        let order = CellLabel.descendants(
+            of: "row", skipping: "cell", same: { $0 == $1 }, children: { wider[$0] ?? [] })
+        precondition(order == ["label", "other"], "collect order was \(order)")
+        let resolved = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: nil,
+                bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: "下载",
+                bounds: CGRect(x: 360, y: 470, width: 80, height: 16)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(resolved == "下载", "the anonymous cell label was \(String(describing: resolved))")
+    }
+
     // MARK: - s11: menu path
 
     /// [clicked item, …ancestors upward] -> path from the top-level bar item to
@@ -340,6 +375,40 @@ struct RecordingFocusTests {
         ])
         precondition(repeatedDeeper?.path == ["File", "Export", "As PDF", "Export"] && repeatedDeeper?.truncated == false,
             "a title repeated deeper in the path: \(String(describing: repeatedDeeper))")
+    }
+
+    /// A fifth menu-item ancestor with an empty title is still deeper than the
+    /// four recorded levels: the valid four-level prefix stays and truncation
+    /// is reported instead of discarding the whole path.
+    static func aDeepMenuPathWithAnEmptyFifthLevelIsStillTruncated() {
+        let path = MenuPath.collect(item: "E", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "D"),
+            (role: "AXMenuItem", title: "C"),
+            (role: "AXMenuItem", title: "B"),
+            (role: "AXMenuBarItem", title: "   "),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(path?.path == ["B", "C", "D", "E"] && path?.truncated == true,
+            "an empty fifth level discarded the path: \(String(describing: path))")
+    }
+
+    /// The ancestor walk starts at the clicked item's parent, so the clicked
+    /// item is never its own ancestor and the recorded path has no adjacent
+    /// duplicate (the PR #55 B2 root cause in menuPathSelection).
+    static func aMenuPathWalkStartsAtTheClickedItemsParent() {
+        let parents: [Int: Int] = [0: 1, 1: 2, 2: 3, 3: 4]
+        let roles: [Int: String] = [1: "AXMenu", 2: "AXMenuBarItem", 3: "AXMenuBar", 4: "AXApplication"]
+        let titles: [Int: String] = [0: "Open Folder", 2: "File"]
+        let ancestors = MenuPath.ancestorChain(
+            from: 0, parent: { parents[$0] }, role: { roles[$0] }, title: { titles[$0] })
+        precondition(ancestors.count == 3 &&
+            ancestors[0].role == "AXMenu" && ancestors[1].role == "AXMenuBarItem" &&
+            ancestors[1].title == "File" && ancestors[2].role == "AXMenuBar",
+            "the ancestor walk was \(ancestors)")
+        let path = MenuPath.collect(item: titles[0], ancestors: ancestors)
+        precondition(path?.path == ["File", "Open Folder"] && path?.truncated == false,
+            "the walked menu path was \(String(describing: path))")
     }
 
     static func aMenuPathNeedsTheMenuBarAndTitledLevels() {

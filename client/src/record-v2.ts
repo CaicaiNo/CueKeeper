@@ -1182,14 +1182,16 @@ export class GlobalRecording {
    * key, and never moves the flow's current window or focus generation.
    *
    * The rules, in order (docs 2026-12-15-s11-menu-action-design §2.4):
+   * - a secure menu click (`event.secure`, `event.focus.secure` or a
+   *   SecurityAgent owner) never becomes a step and never a normal click,
+   *   whichever role it has: it opens the secure interval and reads nothing.
+   *   A secure_input interval triggered by a menu_select stays a SECURE_INPUT
+   *   evidence gap at the secure click's own time;
    * - a menu item with no menu bar path (an item of a context menu or a
    *   popup) is an ordinary press on the window that opened the menu and
    *   goes through `onClick` exactly as before s11 — its gap decision keeps
    *   the held first press, its settle read, `gapCode` and the navigation it
    *   proves;
-   * - a secure menu click (`event.secure`, `event.focus.secure` or a
-   *   SecurityAgent owner) never becomes a step: it opens the secure interval
-   *   (the same rule as `onClick` and `recordClick`) and reads nothing;
    * - a click whose helper call was not `record` (a `gap` or a `navigate`
    *   decision) is handled as the ordinary unprovable press of that window:
    *   it goes through `onClick`'s held-press rules, keeps its `gapCode` when
@@ -1212,33 +1214,33 @@ export class GlobalRecording {
     if (menuRole !== 'menuitem') return;
     const menuPath = owner?.menuPath;
     const hasMenuBarPath = owner?.menuPathTruncated === true || (Array.isArray(menuPath) && menuPath.length > 0);
+    if (event.secure === true || event.focus?.secure === true || owner?.securityAgent === true) {
+      // The secure boundary rule comes before the context-menu delegation: a
+      // secure context menu item (`event.secure`, `focus.secure` or a
+      // SecurityAgent owner) is not an ordinary window click either. Nothing
+      // in a secure interval is ever a menu step, no tree is read and no
+      // normal click is recorded. A secure menu item is never a cancel/close
+      // button of the prompt, so it adds no secure click.
+      //
+      // A menu step is an app scope and cannot anchor a window checkpoint
+      // (§2.1: a secure_input checkpoint does not accept a menu_select
+      // trigger); the interval closes as a SECURE_INPUT evidence gap at the
+      // time of this secure click. When the previous step is a window click
+      // the ordinary trigger rule still anchors the checkpoint to it.
+      if (!this.secureOpen) this.secureGapAt = event.t;
+      this.openSecure(event);
+      return;
+    }
+    // A non-secure event closes a secure interval still open from before,
+    // exactly as the ordinary consume path does; the interval becomes its
+    // checkpoint or evidence gap before this menu event is handled.
+    if (this.secureOpen) this.closeSecure();
     if (!hasMenuBarPath) {
       // A menu item inside a context menu or a popup has no menu bar path: it
       // belongs to the window that opened the menu and is recorded as an
       // ordinary menu-item press of that window, exactly as before s11
       // (including its gap decision and held first press).
       await this.onClick(event);
-      return;
-    }
-    if (event.secure === true || event.focus?.secure === true || owner?.securityAgent === true) {
-      // The secure boundary rule: nothing in a secure interval is ever a
-      // menu step, and no tree is read. A secure menu click opens the
-      // interval without a trigger step; the closing checkpoint takes the
-      // window of the app's last window step as its scope (falling back to an
-      // evidence gap when the app has no window step: a menu step is an app
-      // scope and cannot anchor a window checkpoint). A secure menu item is
-      // never a cancel/close button of the prompt, so it adds no secure click.
-      const trigger = this.steps.at(-1);
-      // The evidence gap pushed when the interval closes keeps the time of the
-      // click that opened the interval.
-      if (!this.secureOpen) this.secureGapAt = event.t;
-      if (!this.secureScope && trigger?.kind === 'menu_select' && trigger.scope.app === owner?.app) {
-        const windowScope = [...this.steps].reverse()
-          .map(step => 'scope' in step ? step.scope : undefined)
-          .find(scope => scope?.kind === 'window' && scope.app === trigger.scope.app);
-        if (windowScope && windowScope.kind === 'window') this.secureScope = { ...windowScope };
-      }
-      this.openSecure(event);
       return;
     }
     if (event.decision !== 'record') {
@@ -1267,7 +1269,7 @@ export class GlobalRecording {
     // that is missing is not a selectable menu. Neither is a window gap.
     if (!Array.isArray(path) || path.length < 2) return;
     const valid = path.length <= 4 && path.every((title, index) =>
-      typeof title === 'string' && title.trim() !== '' && title.length <= 256 &&
+      typeof title === 'string' && title.trim() !== '' && title.trim().length <= 256 &&
       (index === 0 || title.trim() !== path[index - 1].trim()));
     if (!valid) {
       this.warn('MENU_PATH_INVALID',
@@ -3520,26 +3522,31 @@ export class GlobalRecording {
     this.dropTrees();
     const clicks = this.secureClicks;
     this.secureClicks = [];
-    this.secureScope = undefined;
-    this.secureGapAt = undefined;
     const checkpoint = this.secureNeedsCheckpoint;
     this.secureNeedsCheckpoint = false;
-    if (checkpoint) {
-      // The password field/confirm was part of the interval; keep the
-      // checkpoint even when a later cancel click is also retained.
-      this.pushCheckpoint('secure_input');
-    }
-    if (clicks.length) {
-      for (const click of clicks) {
-        this.push({
-          kind: 'click', scope: click.scope, target: click.target, secure: true,
-          ...(click.button === undefined ? {} : { button: click.button }),
-          ...(click.count === undefined ? {} : { count: click.count }),
-        }, click.at);
+    try {
+      if (checkpoint) {
+        // The password field/confirm was part of the interval; keep the
+        // checkpoint even when a later cancel click is also retained.
+        this.pushCheckpoint('secure_input');
       }
-      return;
+      if (clicks.length) {
+        for (const click of clicks) {
+          this.push({
+            kind: 'click', scope: click.scope, target: click.target, secure: true,
+            ...(click.button === undefined ? {} : { button: click.button }),
+            ...(click.count === undefined ? {} : { count: click.count }),
+          }, click.at);
+        }
+        return;
+      }
+      if (!checkpoint) this.pushCheckpoint('secure_input');
+    } finally {
+      // The interval's scope and opening time stay readable while the
+      // checkpoint (or evidence gap) is emitted, then leave with the interval.
+      this.secureScope = undefined;
+      this.secureGapAt = undefined;
     }
-    if (!checkpoint) this.pushCheckpoint('secure_input');
   }
 
   /**
@@ -3554,11 +3561,11 @@ export class GlobalRecording {
     // A menu selection opens its dialog on the window this flow already
     // recorded in the same app: the checkpoint keeps that flow's window scope
     // (the one the app's last window step recorded), and the app must agree.
-    if (trigger?.kind === 'menu_select' && !this.secureScope) {
+    // A secure_input checkpoint never accepts a menu_select trigger (§2.1):
+    // a menu step is an app scope, so its secure interval stays visible as a
+    // SECURE_INPUT evidence gap at the time of the secure click.
+    if (trigger?.kind === 'menu_select') {
       if (reason !== 'system_dialog') {
-        // The checkpoint anchor is the last window step of the same app; an
-        // app with no window step cannot anchor a window checkpoint, so the
-        // interval stays visible as a secure evidence gap.
         this.pushGap('SECURE_INPUT', { evidence: true, at: this.secureGapAt });
         return;
       }
@@ -3582,7 +3589,8 @@ export class GlobalRecording {
     }
     if (!trigger || !('scope' in trigger) || trigger.scope.kind !== 'window' ||
         (reason === 'system_dialog' && trigger.kind !== 'click' && trigger.kind !== 'key')) {
-      this.pushGap(reason === 'secure_input' ? 'SECURE_INPUT' : 'CAPTURE_SCOPE_UNVERIFIED', { evidence: true });
+      this.pushGap(reason === 'secure_input' ? 'SECURE_INPUT' : 'CAPTURE_SCOPE_UNVERIFIED',
+        { evidence: true, at: this.secureGapAt });
       return;
     }
     const scope = trigger.scope;

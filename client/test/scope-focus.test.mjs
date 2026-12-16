@@ -201,7 +201,7 @@ function sheetWorld(focusedWindowInfo, { ownedWindows } = {}) {
     app: 'com.example.Notes', windowKey: 'main', pid: HOST_PID, processInstance: HOST_STARTED_AT,
     windowNumber: HOST_NUMBER, windowId: 'w-11', title: 'Notes', observedTitle: 'Notes', focusGeneration: 1,
   };
-  return { state, resolver, binding };
+  return { state, resolver, binding, desktop, host };
 }
 
 /** A focused WindowInfo as desktop.focusedWindow() parses it from the driver. */
@@ -258,32 +258,50 @@ test('a sheet of another pid, a dialog, a background sheet, or a sheet of anothe
   for (const [label, focused] of cases) {
     assert.equal(isOwnSheetSurface({ pid: HOST_PID, processInstance: HOST_STARTED_AT, windowNumber: HOST_NUMBER }, focused),
       false, label);
-    // A same-app window that is not an own sheet goes through the existing
-    // same-app grace: it is never accepted as the expected foreground at once.
-    // When it stays in front the grace brings the bound window back instead of
-    // leaving the other window as the expected foreground.
-    const { state, resolver, binding } = sheetWorld(focused);
+    // With the bound host window established as the expected foreground (set
+    // through confirmForeground, not poked in), a same-app window that is not
+    // an own sheet holding focus must walk the same-app grace: it is never
+    // accepted at once, and when it stays in front the grace fails closed with
+    // FOCUS_INTERRUPTED instead of treating it as the sheet surface.
+    const { state, resolver, binding, host } = sheetWorld(focused);
+    state.focused = host;
     await resolver.confirmForeground(binding);
-    assert.ok(state.reads >= 2, `${label}: the same-app grace waited instead of accepting at once`);
+    assert.equal(resolver.foreground, 'w-11', `${label}: the bound window is expected before the case`);
+    state.focused = focused;
+    const before = state.reads;
+    await assert.rejects(
+      resolver.confirmForeground(binding),
+      error => error.code === 'FOCUS_INTERRUPTED',
+      `${label}: another window is not accepted as the sheet surface and the grace fails closed`);
+    assert.ok(state.reads > before, `${label}: the same-app grace polled the foreground`);
+    assert.deepEqual(state.focusCalls, [], `${label}: no focus call is issued for a window that is not an own sheet`);
     assert.notEqual(resolver.foreground, 'w-12', `${label}: another window is not accepted as the sheet surface`);
-    assert.deepEqual(state.focusCalls, ['w-11'], `${label}: the bound window is raised back after the grace`);
     assert.equal(resolver.foreground, 'w-11', `${label}: the expected foreground is the bound window, never w-12`);
   }
 });
 
-test('with an expected foreground set, a same-app window that is not an own sheet goes through the grace and the bound window is raised back', async () => {
+test('with an expected foreground set, a same-app window that is not an own sheet walks the grace and stops at FOCUS_INTERRUPTED', async () => {
   // The run already expects the bound host window w-11 (an earlier step stood
-  // in it); the step's own window is read from the binding passed in. A
-  // same-app window that is not an own sheet holding focus takes the grace
-  // (waited reads, then the bound window is raised back), never the removed
-  // dead branch that raised on an already-expected window.
+  // in it). A same-app window that is not an own sheet takes focus and stays
+  // there: the removed dead branch must not raise on it, and the surviving
+  // grace path waits (polled reads, no focus call) until it fails closed.
   const other = focusedSheet({ role: 'window', id: 'w-13', title: '笔记' });
   delete other.ownerWindowNumber;
-  const { state, resolver, binding } = sheetWorld(other);
+  const { state, resolver, binding, host } = sheetWorld(other);
+  state.focused = host;
   await resolver.confirmForeground(binding);
-  assert.ok(state.reads >= 2, 'the same-app grace waited instead of accepting at once');
-  assert.deepEqual(state.focusCalls, ['w-11'], 'the bound host window was raised back after the grace');
-  assert.equal(resolver.foreground, 'w-11', 'the expected foreground is the bound window, not the other window');
+  assert.equal(resolver.foreground, 'w-11', 'the expected foreground is set to the bound host window');
+  const readsAfterSet = state.reads;
+  state.focused = other;
+  const startedAt = performance.now();
+  await assert.rejects(
+    resolver.confirmForeground(binding),
+    error => error.code === 'FOCUS_INTERRUPTED' && /same-app sheet or window/.test(error.message),
+  );
+  assert.ok(state.reads - readsAfterSet >= 2, 'the same-app grace polled the foreground instead of accepting at once');
+  assert.deepEqual(state.focusCalls, [], 'no focus call is issued while the same-app grace runs');
+  assert.ok(performance.now() - startedAt >= 40, 'the same-app grace was actually waited out');
+  assert.equal(resolver.foreground, 'w-11', 'the expected foreground stays the bound host window, not the other window');
 });
 
 test('isOwnSheetSurface and isSheetSurface expose the sheet contract directly', async () => {

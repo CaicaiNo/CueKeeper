@@ -89,6 +89,35 @@ enum CellLabel {
     }
 
     /**
+     * The descendant elements the label collector walks, depth-first in the
+     * order `resolve` weighs candidates: every child of `container` down to
+     * `limit` levels. The clicked cell itself is skipped (the caller already
+     * holds it as a candidate), but its subtree is still walked: an
+     * NSOpenPanel row can be `AXRow > AXCell > AXStaticText "下载"`, and the
+     * label lives inside the anonymous cell. Kept generic so the traversal
+     * can be tested offline without an accessibility tree.
+     */
+    static func descendants<T>(
+        of container: T,
+        skipping skipped: T?,
+        same: (T, T) -> Bool,
+        children: (T) -> [T],
+        limit: Int = 3
+    ) -> [T] {
+        var found: [T] = []
+        func collect(_ element: T, depth: Int) {
+            guard depth < limit else { return }
+            for child in children(element) {
+                let isSkipped = skipped.map { same(child, $0) } ?? false
+                if !isSkipped { found.append(child) }
+                if depth + 1 < limit { collect(child, depth: depth + 1) }
+            }
+        }
+        collect(container, depth: 0)
+        return found
+    }
+
+    /**
      * The row's label, in the order that keeps the target stable across the
      * pixels a click can land on (docs/superpowers/specs/
      * 2026-12-15-s11-menu-action-design.md R4):
@@ -160,6 +189,38 @@ enum CellLabel {
 enum MenuPath {
     static let maxLevels = 4
 
+    /**
+     * The ancestor chain to hand to `collect`, walked upward from the clicked
+     * item's parent (never from the item itself: the item is the deepest
+     * level, so listing it as its own ancestor repeats its title). Generic over
+     * the element type so the walk can be tested offline.
+     */
+    static func ancestorChain<T>(
+        from item: T,
+        parent: (T) -> T?,
+        role: (T) -> String?,
+        title: (T) -> String?,
+        limit: Int = 12
+    ) -> [(role: String?, title: String?)] {
+        var chain: [(role: String?, title: String?)] = []
+        var current = parent(item)
+        var depth = 0
+        while let element = current, depth < limit {
+            let elementRole = role(element)
+            if let elementRole {
+                if elementRole == "AXMenuBar" {
+                    chain.append((elementRole, nil))
+                    break
+                }
+                chain.append((elementRole, title(element)))
+            }
+            if elementRole == "AXWindow" || elementRole == "AXApplication" { break }
+            current = parent(element)
+            depth += 1
+        }
+        return chain
+    }
+
     static func collect(item: String?, ancestors: [(role: String?, title: String?)]) -> (path: [String], truncated: Bool)? {
         guard let itemTitle = title(item) else { return nil }
         // The clicked item is level 1 (the deepest title). Walk up: each
@@ -175,22 +236,24 @@ enum MenuPath {
                 break
             }
             if role == "AXMenuItem" || role == "AXMenuBarItem" {
-                guard let title = title(ancestor.title) else { return nil }
                 // The clicked item itself is not one of its own ancestors: a
                 // chain walked from the item (instead of from its parent)
                 // repeats the item's title right after it. Skip an adjacent
                 // repeat; a title that repeats a deeper level above is a real
                 // submenu item and stays.
-                if title == path.last { continue }
                 if path.count == maxLevels {
                     // A further menu item sits above the fourth level: the
-                    // path is only its deepest four titles. A non-menu
-                    // ancestor after it (the menu bar) is still scanned for,
-                    // so a stray extra item that is not above a bar is not
-                    // mistaken for a deeper submenu.
+                    // path is only its deepest four titles. An empty title at
+                    // this deeper level does not discard the valid four-level
+                    // prefix; a duplicate of the last kept title is still the
+                    // defensive adjacent-repeat skip. A non-menu ancestor after
+                    // it (the menu bar) is still scanned for.
+                    if let title = title(ancestor.title), title == path.last { continue }
                     truncated = true
                     continue
                 }
+                guard let title = title(ancestor.title) else { return nil }
+                if title == path.last { continue }
                 path.append(title)
             }
         }

@@ -2304,7 +2304,7 @@ class StepRunner {
     const visibleNode = (node: Node): boolean =>
       node.bounds !== undefined && node.bounds.width > 0 && node.bounds.height > 0 &&
       !node.states.includes('hidden') && !node.states.includes('disabled');
-    const named = (node: Node, title: string): boolean => node.name === title || node.value === title;
+    const named = (node: Node, title: string): boolean => node.name === title;
 
     // The menu bar root: AXMenuBar is the snapshot root, its children are the
     // top-level AXMenuBarItem nodes. A bar that nests its items under a single
@@ -2464,11 +2464,6 @@ class StepRunner {
         // `menu` of the item at `level` searched for path[level + 1]. The
         // reread waits for the level to appear; an ambiguity at the level
         // stops the reread as its accept condition and is reported below.
-        const levelMatches = (candidate: Snapshot): Node[] => {
-          const tops = topShown(candidate, path[0]);
-          if (tops.length !== 1) return [];
-          return matchesAt(tops[0], level + 1);
-        };
         const probe = (candidate: Snapshot): { matches: Node[]; prefixAmbiguous: number; levelAmbiguous: boolean } => {
           // Walk the prefix to the pressed level; the prefix must still be
           // unique. If an intermediate level turned ambiguous, report it.
