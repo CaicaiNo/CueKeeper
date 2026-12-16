@@ -100,7 +100,7 @@ test('a pause boundary is emitted at the transition and a resume refreshes dialo
     'the pause toggle applies its own steps at the transition');
   assert.match(recorder, /func togglePauseForTest\(at now: TimeInterval, dialogVisible: Bool\)/,
     'the offline integration seam drives the same togglePause');
-  assert.match(recorder, /func receivePointerForTest\(eventKind: PointerObservation\.Event,\s*\n\s*sample: PointerSample\) -> PointerObservation\.Reason/,
+  assert.match(recorder, /func receivePointerForTest\(eventKind: PointerObservation\.Event,\s*\n\s*sample: PointerSample,\s*\n\s*modifiers: CGEventFlags = \[\]\) -> PointerObservation\.Reason/,
     'the offline integration seam drives the real receive/receivePointer path');
   assert.match(recorder, /PauseToggle\.dialogStep\(visible: visible, reading: systemDialogVisible\)/,
     'the resume reads the dialog once and reuses that reading for the step and the emit');

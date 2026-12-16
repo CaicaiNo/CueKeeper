@@ -7040,12 +7040,18 @@ test('a pause boundary and its gaps land in stream order with their own reasons'
   const flow = recording.finish();
   assert.deepEqual(flow.steps.map(step => `${step.kind}:${step.code ?? ''}`),
     ['click:', 'gap:CAPTURE_GAP', 'gap:CAPTURE_GAP', 'click:', 'activate_app:']);
+  // Each gap step keeps the helper's own reason, so the flow alone tells a
+  // cut gesture from paused input; it is diagnostic and never relaxes the gap.
+  assert.deepEqual(flow.steps.filter(step => step.kind === 'gap').map(step => step.detail),
+    ['pause_gesture', 'pause_input']);
+  assert.equal(flowV2Check.Check(flow), true);
   const codes = recording.captureWarnings.map(warning => warning.code);
   assert.ok(codes.includes('PAUSE_GESTURE_CUT'), codes.join(','));
   assert.ok(codes.includes('PAUSE_INPUT_IGNORED'), codes.join(','));
   // A pause gap blocks replay like any capture gap: it stands for input that
-  // was not recorded.
-  assert.throws(() => parseFlowV2(flow), { code: 'CAPTURE_GAP' });
+  // was not recorded, and the refusal still names the step and the code.
+  assert.throws(() => parseFlowV2(flow), error =>
+    error.code === 'CAPTURE_GAP' && /s2: CAPTURE_GAP/.test(error.message) && /s3: CAPTURE_GAP/.test(error.message));
 
   // The protocol keeps the pause reasons but treats an unknown detail as no
   // reason rather than rejecting the gap.
@@ -7054,6 +7060,109 @@ test('a pause boundary and its gaps land in stream order with their own reasons'
   const unknown = parseCaptureEvent(gap(10, 'something_else'));
   assert.equal(unknown.kind, 'gap');
   assert.equal(unknown.detail, undefined);
+});
+
+test('a gap step carries only the bounded helper reasons the schema names; an unknown one is left off', async () => {
+  const data = fixture('two-apps-three-windows');
+  // A non-editable click keeps the flow to one click step, so the gap is step
+  // s2 and the assertions below name it directly.
+  const click = { ...data.events[0], owner: { ...data.events[0].owner, role: 'AXButton', editable: undefined } };
+  const gapAt = detail => parseCaptureEvent({
+    kind: 'gap', gapCode: 'CAPTURE_GAP', ...(detail === undefined ? {} : { detail }),
+    t: 400, seen: NOW, focusGeneration: 1, secure: false,
+  });
+  // Every reason the protocol accepts is accepted on a gap step and survives a
+  // parse round trip; the step stays a gap the parser refuses to replay.
+  for (const detail of ['pause_input', 'pause_gesture', 'tap_interrupted', 'event_lag', 'text_unverifiable']) {
+    const recording = new GlobalRecording(readerFor(data), { now: () => NOW });
+    await recording.add(parseCaptureEvent(click));
+    await recording.add(gapAt(detail));
+    const flow = recording.finish();
+    const step = flow.steps[1];
+    assert.equal(step.kind, 'gap', detail);
+    assert.equal(step.code, 'CAPTURE_GAP', detail);
+    assert.equal(step.detail, detail);
+    assert.equal(flowV2Check.Check(flow), true, detail);
+    const parsed = parseFlowV2(structuredClone(flow), { allowGaps: true });
+    assert.equal(parsed.steps[1].detail, detail);
+    assert.throws(() => parseFlowV2(flow), { code: 'CAPTURE_GAP' });
+  }
+  // A gap event without a reason stays a bare gap: older helpers and flows
+  // recorded before detail existed parse and look exactly as before.
+  const bare = new GlobalRecording(readerFor(data), { now: () => NOW });
+  await bare.add(parseCaptureEvent(click));
+  await bare.add(gapAt(undefined));
+  const bareFlow = bare.finish();
+  assert.equal('detail' in bareFlow.steps[1], false);
+  assert.equal(flowV2Check.Check(bareFlow), true);
+  // The schema rejects a detail outside the bounded set, so a hand-edited or
+  // future-helper value cannot ride into a flow unnoticed.
+  const forged = structuredClone(bareFlow);
+  forged.steps[1].detail = 'something_else';
+  assert.equal(flowV2Check.Check(forged), false);
+  assert.throws(() => parseFlowV2(forged, { allowGaps: true }), /Invalid flow version 2/);
+  // An unknown reason on the wire is dropped at the protocol boundary (the
+  // gap itself is kept) and is never written onto the flow step.
+  const ignored = new GlobalRecording(readerFor(data), { now: () => NOW });
+  await ignored.add(parseCaptureEvent(click));
+  await ignored.add(gapAt('something_else'));
+  const ignoredFlow = ignored.finish();
+  assert.equal(ignoredFlow.steps[1].kind, 'gap');
+  assert.equal('detail' in ignoredFlow.steps[1], false);
+  assert.equal(flowV2Check.Check(ignoredFlow), true);
+});
+
+test('an UNSUPPORTED_CLICK helper warning keeps its detail in the record warnings', { skip: process.platform !== 'darwin' }, t => {
+  const data = fixture('two-apps-three-windows');
+  const click = { ...data.events[0], owner: { ...data.events[0].owner, role: 'AXButton', editable: undefined } };
+  const detail = 'point=800,560 phase=recording scope=content cause=modifiers hit=13316 app=com.apple.TextEdit focus=13316 window=focused modifiers=cmd';
+  const run = globalCliFixture(t, {
+    events: [
+      click,
+      { kind: 'warning', code: 'UNSUPPORTED_CLICK', detail },
+    ],
+    snapshots: data.snapshots,
+  });
+  assert.equal(run.code, 0, (run.stderr || '') + JSON.stringify(run.response));
+  const warnings = run.response.data.warnings;
+  const warning = warnings.find(entry => entry.code === 'UNSUPPORTED_CLICK');
+  assert.ok(warning, JSON.stringify(warnings));
+  // The detail is appended to the warning message the CLI and workbench show,
+  // so it stays inside the 500-character workbench cap.
+  assert.equal(warning.message, `UNSUPPORTED_CLICK: ${detail}`);
+  assert.ok(warning.message.length <= 500);
+  // The warning is diagnostic only: it never becomes a step.
+  const flow = JSON.parse(run.written);
+  assert.deepEqual(flow.steps.map(step => step.kind), ['click']);
+});
+
+test('a record --global run keeps a pause gap detail in the written flow file', { skip: process.platform !== 'darwin' }, t => {
+  const data = fixture('two-apps-three-windows');
+  const click = { ...data.events[0], owner: { ...data.events[0].owner, role: 'AXButton', editable: undefined } };
+  // The shape the helper emits around a pause: a boundary, the pause_gesture
+  // gap, a boundary, then pause_input on resume, followed by the next click.
+  // globalCliFixture stamps t/seen onto every row; the fixture's own t stays
+  // where the row already carries one.
+  const events = [
+    click,
+    { kind: 'boundary' },
+    { kind: 'gap', gapCode: 'CAPTURE_GAP', detail: 'pause_gesture', t: 200, focusGeneration: 1, secure: false },
+    { kind: 'boundary' },
+    { kind: 'gap', gapCode: 'CAPTURE_GAP', detail: 'pause_input', t: 400, focusGeneration: 1, secure: false },
+    { ...click, t: 600 },
+  ];
+  const run = globalCliFixture(t, { events, snapshots: data.snapshots });
+  assert.equal(run.code, 0, (run.stderr || '') + JSON.stringify(run.response));
+  const flow = JSON.parse(run.written);
+  const gaps = flow.steps.filter(step => step.kind === 'gap');
+  assert.deepEqual(gaps.map(step => [step.code, step.detail]),
+    [['CAPTURE_GAP', 'pause_gesture'], ['CAPTURE_GAP', 'pause_input']]);
+  // The resolver warnings are still emitted alongside, unchanged.
+  const codes = run.response.data.warnings.map(entry => entry.code);
+  assert.ok(codes.includes('PAUSE_GESTURE_CUT'), codes.join(','));
+  assert.ok(codes.includes('PAUSE_INPUT_IGNORED'), codes.join(','));
+  // A gap still blocks replay.
+  assert.throws(() => parseFlowV2(flow), { code: 'CAPTURE_GAP' });
 });
 
 test('a pause with an open gesture names it once; the resume marks only paused input and the dialog is read at resume', async () => {

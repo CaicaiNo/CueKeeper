@@ -459,6 +459,50 @@ struct PointerObservation {
         return .awaitingRelease
     }
 
+    /// Why the press was classified `.unsupportedClick` instead of a plain
+    /// click: `modifiers` when a command/control/option/shift flag was held,
+    /// `mouse_button` when no modifier was held (a press of a button other than
+    /// a plain left click or right click). The scope was already
+    /// `overlay`/`other_window`/`no_window` if the press left the window, so the
+    /// caller's warning can name both without re-deriving which branch was
+    /// taken.
+    func unsupportedClickCause(heldModifiers: [String]) -> String {
+        !plainClick && event == .down && !heldModifiers.isEmpty ? "modifiers" : "mouse_button"
+    }
+
+    /// The one-line detail an UNSUPPORTED_CLICK / UNSUPPORTED_EVENT warning
+    /// carries so "why was this click not recorded" is answerable from the
+    /// warning alone: where it landed, on which native window under the
+    /// pointer, which focused owner the helper last saw, in which phase, with
+    /// which scope and which held flags. It is diagnostic text only; nothing in
+    /// it changes a decision, and it carries no screen content beyond the point
+    /// the click already happened at. An absent focused owner is spelled `-`.
+    func unsupportedDetail(point: CGPoint, heldModifiers: [String],
+                           focusApp: String? = nil, focusWindow: Int? = nil) -> String {
+        let x = Int(point.x.rounded()), y = Int(point.y.rounded())
+        let hit = hitWindow.map(String.init) ?? "-"
+        // Window under the pointer vs. the focused window the helper last saw:
+        // equal is the focused window itself, different names the window the
+        // press hit while another was focused. This is the field that tells a
+        // click on a background window from one on the focused app.
+        let relation: String
+        if hitWindow == nil { relation = "none" }
+        else if let focusWindow, hitWindow == focusWindow { relation = "focused" }
+        else { relation = "other" }
+        let flags = heldModifiers.isEmpty ? "-" : heldModifiers.joined(separator: ",")
+        return [
+            "point=\(x),\(y)",
+            "phase=\(phase.rawValue)",
+            "scope=\(scope.rawValue)",
+            "cause=\(unsupportedClickCause(heldModifiers: heldModifiers))",
+            "hit=\(hit)",
+            "app=\(focusApp ?? "-")",
+            "focus=\(focusWindow.map(String.init) ?? "-")",
+            "window=\(relation)",
+            "modifiers=\(flags)",
+        ].joined(separator: " ")
+    }
+
     func trace(sample: PointerSample, reason: Reason, down: PointerSample? = nil,
                seenAtMs: Int, button: Int64, modifierFlags: UInt64, quartzWindow: Int64) -> [String: Any] {
         let decision: String

@@ -445,7 +445,17 @@ const gapCodes = T.Union([
   T.Literal('SECURE_INPUT'), T.Literal('IME_COMMIT_UNVERIFIED'), T.Literal('CAPTURE_GAP'),
   T.Literal('WINDOW_MOVE_UNPROVEN'),
 ]);
-const gapStep = object({ ...stepBase, kind: T.Literal('gap'), code: gapCodes });
+// The helper's own bounded reason for the gap (pause_input, pause_gesture,
+// tap_interrupted, event_lag, text_unverifiable). Diagnostic only: it says why
+// the gap exists and never changes what the gap blocks. Optional so every flow
+// recorded before it still parses.
+const gapDetail = T.Union([
+  T.Literal('pause_input'), T.Literal('pause_gesture'),
+  T.Literal('tap_interrupted'), T.Literal('event_lag'), T.Literal('text_unverifiable'),
+]);
+const gapStep = object({
+  ...stepBase, kind: T.Literal('gap'), code: gapCodes, detail: T.Optional(gapDetail),
+});
 
 const step = T.Union([
   clickStep, typeStep, keyStep, scrollStep, dragStep, moveWindowStep, windowHoverStep, screenHoverStep, pasteStep,

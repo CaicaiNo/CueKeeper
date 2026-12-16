@@ -480,6 +480,55 @@ final class HelperPausePathIntegration {
     static func run() -> Int {
         let helper = HelperPausePathIntegration()
         return helper.pauseInputResumeInput() + helper.pressThenLateRelease() + helper.cleanPause()
+            + helper.unsupportedClickNamesWhereAndWhy()
+    }
+
+    /// A modifier-held press never becomes a click in the helper. Driven
+    /// through the helper's real `receivePointer`, the press over a window is
+    /// classified `.unsupportedClick` and the warning now carries the point,
+    /// phase, scope, cause, hit window, focused owner and held flags so "why no
+    /// click" is answerable from the warning alone. A plain press over the same
+    /// window is still an ordinary click: nothing about the classification
+    /// changed. The screen hit test is overridden so the test does not depend
+    /// on what is on this machine's screen.
+    func unsupportedClickNamesWhereAndWhy() -> Int {
+        defer { capture.testHitWindowOverride = nil }
+        // An unstarted helper drops the press without a warning.
+        rowsCleanup()
+        let phase = capture.receivePointerForTest(eventKind: .down, sample: sample(1, 100, number: 1),
+                                                  modifiers: [.maskCommand])
+        check(phase != .accepted && phase != .awaitingRelease && phase != .unsupportedClick,
+              "unstarted helper classified a modified press as \(phase)")
+        check(!box.rows.contains { ($0["kind"] as? String) == "warning" }, "unstarted helper warned")
+
+        capture.startForTest(now: 10.0)
+        capture.testHitWindowOverride = 4242
+        rowsCleanup()
+        // Hold Option so the press is not a plain click.
+        let down = capture.receivePointerForTest(eventKind: .down, sample: sample(2, 100, number: 2),
+                                                 modifiers: [.maskAlternate])
+        check(down == .unsupportedClick, "a modified press over a window should be unsupported, got \(down)")
+        check(!box.rows.contains { ($0["kind"] as? String) == "click" }, "unsupported press produced a click row")
+        let warning = box.rows.first {
+            ($0["kind"] as? String) == "warning" && ($0["code"] as? String) == "UNSUPPORTED_CLICK"
+        }
+        check(warning != nil, "no UNSUPPORTED_CLICK warning row: \(box.rows)")
+        let detail = warning?["detail"] as? String ?? ""
+        for field in ["point=100,165", "phase=recording", "scope=content", "cause=modifiers",
+                      "hit=4242", "window=", "modifiers=alt", "app=", "focus="] {
+            check(detail.contains(field), "detail lacks \(field): \(detail)")
+        }
+        // The release that follows the unsupported press does not become a click.
+        let afterUnsupported = capture.receivePointerForTest(eventKind: .up, sample: sample(3, 100, number: 2))
+        check(afterUnsupported == .unmatchedUp, "release after an unsupported press went through \(afterUnsupported)")
+        // A plain press without modifiers over the same window is still a click.
+        rowsCleanup()
+        let plainDown = capture.receivePointerForTest(eventKind: .down, sample: sample(4, 100, number: 4))
+        check(plainDown == .awaitingRelease, "a plain press over the same window should await release, got \(plainDown)")
+        let plainUp = capture.receivePointerForTest(eventKind: .up, sample: sample(5, 100, number: 4))
+        check(plainUp == .accepted, "plain click over the same window should be accepted, got \(plainUp)")
+        check(box.rows.contains { ($0["kind"] as? String) == "click" }, "plain click was not recorded")
+        return 1
     }
 
     /// pause → input while paused → resume → input after resume, all pointer

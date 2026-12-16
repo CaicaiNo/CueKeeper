@@ -44,8 +44,67 @@ struct RecordingPointerTests {
         let count = cases.count + (try testSequences(emitTrace: emitTrace)) + testHover() + testHoverEmission()
             + testGlobalClickEvidence() + testPointerIdentity() + testFileItemIdentity()
             + testTapGuard() + testTapCallbackPath() + testFocusVerdict() + testHasOpenGesture()
-            + testRecordedPath()
+            + testRecordedPath() + testUnsupportedDetail()
         if !emitTrace { print("Recording pointer: \(count)/\(count) passed") }
+    }
+
+    /// The UNSUPPORTED_CLICK warning's detail says why a press was not a plain
+    /// click and where it landed: the point, phase, scope, whether a modifier
+    /// was held or the button was unsupported, the window under the pointer and
+    /// the focused owner the helper last saw. The classification itself is
+    /// unchanged: a modified press is still `.unsupportedClick`.
+    private static func testUnsupportedDetail() -> Int {
+        func observation(_ phase: PointerObservation.Phase = .recording, event: PointerObservation.Event = .down,
+                         plain: Bool = false, hit: Int? = 700, target: Int = 700,
+                         frontmost: Bool? = true, frontWindow: Int? = nil, button: Int64 = 0) -> PointerObservation {
+            PointerObservation(phase: phase, event: event, plainClick: plain, recorderEvent: false,
+                               overIndicator: false, hitWindow: hit, targetWindow: target,
+                               targetAppFrontmost: frontmost, frontWindow: frontWindow, button: button)
+        }
+        let point = CGPoint(x: 450.4, y: 300.6)
+        // A command-click on the focused window: the modifier is the cause, the
+        // hit window is the focused one.
+        let modified = observation()
+        precondition(modified.reason == .unsupportedClick)
+        precondition(modified.unsupportedClickCause(heldModifiers: ["meta"]) == "modifiers")
+        let modifiedDetail = modified.unsupportedDetail(point: point, heldModifiers: ["meta"],
+                                                        focusApp: "com.apple.finder", focusWindow: 700)
+        precondition(modifiedDetail ==
+            "point=450,301 phase=recording scope=content cause=modifiers hit=700 app=com.apple.finder focus=700 window=focused modifiers=meta",
+            "modified detail \(modifiedDetail)")
+        // A press of a mouse button other than left/right (a middle-button
+        // press reaches the pointer path from `.otherMouseDown`): the button is
+        // the cause, and with no focused owner the detail says so with `-`.
+        let otherButton = observation(event: .down, plain: false, hit: 700, target: 700, frontmost: nil, button: 2)
+        precondition(otherButton.reason == .unsupportedClick)
+        precondition(otherButton.unsupportedClickCause(heldModifiers: []) == "mouse_button")
+        let buttonDetail = otherButton.unsupportedDetail(point: point, heldModifiers: [])
+        precondition(buttonDetail ==
+            "point=450,301 phase=recording scope=content cause=mouse_button hit=700 app=- focus=- window=other modifiers=-",
+            "button detail \(buttonDetail)")
+        // The hit window differs from the focused window the helper last saw:
+        // the press landed on another window, which is what `window=other` says.
+        let background = observation(hit: 700, target: 700, frontmost: true)
+        precondition(background.reason == .unsupportedClick)
+        precondition(background.unsupportedDetail(point: point, heldModifiers: ["ctrl", "shift"],
+                                                  focusApp: "com.apple.TextEdit", focusWindow: 900)
+                                               .contains("scope=content cause=modifiers hit=700 app=com.apple.TextEdit focus=900 window=other modifiers=ctrl,shift"))
+        // A plain click with a frontmost background app is an activation, not
+        // an unsupported click: the detail must not claim a different cause.
+        let activation = observation(plain: true, hit: 700, target: 700, frontmost: false)
+        precondition(activation.scope == .activation && activation.reason == .awaitingRelease)
+        // A press that left the window is classified by its scope, not as
+        // unsupported.
+        let outside = observation(hit: 5678, target: 700, frontmost: true)
+        precondition(outside.reason == .otherWindow)
+        // No window under the pointer: `hit=-` and `window=none`, not a match.
+        let noHit = observation(hit: nil, target: 700, frontmost: nil)
+        precondition(noHit.reason == .noWindow)
+        let none = noHit.unsupportedDetail(point: point, heldModifiers: [], focusWindow: nil)
+        precondition(none.contains("hit=- ") && none.contains("window=none "), "no-hit detail \(none)")
+        // The detail never changes a decision: a plain click stays a click.
+        precondition(observation(plain: true).reason == .awaitingRelease)
+        return 1
     }
 
     /// One deadline bounds the callback's work; the two facts it reports are
