@@ -70,6 +70,9 @@ final class Capture {
     private var focusApp: String?
     private var focusInstance: Int?
     private var focusWindowNumber: Int?
+    /// CGWindow numbers of the sheets that belong to the focused window while
+    /// a sheet holds focus. Empty otherwise; replaced by every focus probe.
+    private var focusSheetNumbers: Set<Int> = []
     private var focusTitle: String?
     private var focusChangedAtNs: UInt64 = 0
     // The pointer evidence frozen on mouse-down; release uses it unchanged.
@@ -134,6 +137,9 @@ final class Capture {
     private struct FocusedWindow {
         let number: Int?
         let title: String
+        /// The reported window's own native number(s) when it is a sheet or a
+        /// dialog attached to the host window (empty otherwise).
+        var sheetNumbers: Set<Int> = []
     }
 
     /// The timeout one accessibility read may use right now, or nil when the
@@ -332,8 +338,23 @@ final class Capture {
             return FocusedWindow(number: nil, title: "")
         }
         let title = axString(axWindow, kAXTitleAttribute as String) ?? ""
+        // A sheet folded into its host window keeps the host window's number
+        // and title; the sheet's own CGWindow numbers are kept separately so a
+        // click that lands on the sheet still counts as the focused surface.
+        // A dialog counts like a sheet only when it hangs under a host window.
+        var sheetNumbers: Set<Int> = []
+        if transient {
+            let role = axString(reported, kAXRoleAttribute as String)
+            let subrole = axString(reported, kAXSubroleAttribute as String)
+            if role == "AXSheet" || subrole == "AXSheet" ||
+                ((role == "AXDialog" || subrole == "AXDialog") && !CFEqual(axWindow, reported)) {
+                if let number = windowNumber(for: reported, pid: application.processIdentifier) {
+                    sheetNumbers.insert(number)
+                }
+            }
+        }
         return FocusedWindow(number: windowNumber(for: axWindow, pid: application.processIdentifier),
-                             title: title)
+                             title: title, sheetNumbers: sheetNumbers)
     }
 
     /** The layer-0 CGWindow of one AX window, matched by its frame. */
@@ -402,12 +423,16 @@ final class Capture {
      * window number replaces it. Clearing it made a whole typing burst a scope
      * gap per character (Finder's inline rename field).
      */
-    private func noteFocus(pid: Int32?, app: String?, window: Int?, title: String?, instance: Int?, report: Bool) {
+    private func noteFocus(pid: Int32?, app: String?, window: Int?, title: String?, instance: Int?, report: Bool,
+                           sheetNumbers: Set<Int> = []) {
         let effectiveWindow = FocusEvidence.windowNumber(
             probed: window, pid: pid, app: app,
             previousPid: focusPid, previousApp: focusApp, previousWindow: focusWindowNumber)
         let changed = pid != focusPid || app != focusApp || effectiveWindow != focusWindowNumber
         if !changed {
+            // The sheet set is not carried over from an earlier probe: each
+            // probe's set replaces it, so a sheet that closed stops counting.
+            focusSheetNumbers = sheetNumbers
             // A probe that could not read a title says nothing about the window
             // it kept; an empty title must not retitle a proved window.
             if let title, !title.isEmpty, title != focusTitle {
@@ -420,6 +445,7 @@ final class Capture {
         focusPid = pid
         focusApp = app
         focusWindowNumber = effectiveWindow
+        focusSheetNumbers = sheetNumbers
         focusTitle = title
         focusInstance = instance
         guard report, let pid, let app else { return }
@@ -452,7 +478,8 @@ final class Capture {
         // Focus changes while paused update evidence but never become steps.
         noteFocus(pid: frontmost.processIdentifier, app: app, window: window?.number,
                   title: window?.title, instance: instance,
-                  report: pauseState.pausedAt == nil)
+                  report: pauseState.pausedAt == nil,
+                  sheetNumbers: window?.sheetNumbers ?? [])
         return frontmost
     }
 
@@ -530,8 +557,12 @@ final class Capture {
         }
         let targetMatches = stackApp != nil && !excluded(stackApp) &&
             (stackPid.map { target.matches(ownerPID: $0) } ?? false)
-        let isFocused = stackWindow != nil && stackWindow == focusWindowNumber &&
-            stackPid != nil && stackPid == focusPid
+        // A click on a sheet folded into the focused window is a click on the
+        // focused surface: the Quartz stack names the sheet's own window,
+        // which the focus probe recorded alongside the host window.
+        let isFocused = FocusEvidence.onFocusedSurface(
+            stackWindow: stackWindow, focusWindow: focusWindowNumber,
+            sheetNumbers: focusSheetNumbers, stackPid: stackPid, focusPid: focusPid)
         var axOwnerMatches: Bool?
         var role: String?
         var hitRole: String?
@@ -542,6 +573,8 @@ final class Capture {
         var hitEditable: Bool?
         var identityElement: AXUIElement?
         var menuAction = false
+        var menuPath: [String]?
+        var menuPathTruncated = false
         var pointerHit: PointerIdentity?
         // A menu is its own Quartz window with no relation to the window the
         // user clicked in. Its item still names the action the user chose, and
@@ -582,6 +615,10 @@ final class Capture {
                            let number = menuScopeWindow(pid: stackPid, title: &windowTitle) {
                             ownerWindow = number
                             menuAction = true
+                            if forClick, let menu = menuPathSelection(hit) {
+                                menuPath = menu.path
+                                menuPathTruncated = menu.truncated
+                            }
                         }
                     } else {
                         let selection = pointerIdentitySelection(hit)
@@ -589,13 +626,14 @@ final class Capture {
                         let identity = selection?.identity
                         role = identity?.role ?? hitRole
                         name = identity?.name
-                        // The hit is consumed only when a click becomes a
-                        // scope gap: a focused click is already named from its
-                        // own evidence, and hover/scroll never emit a hit. Read
-                        // this optional metadata only for that case, with a
-                        // small cap, so a slow AX answer cannot hold the tap
-                        // callback or disable it.
-                        let wantsHit = forClick && !isFocused && targetMatches && axOwnerMatches == true
+                        // Optional hit metadata: the element's identifier and
+                        // frame, reported on every click that reaches AX (a
+                        // scope gap needs it to be named later, and a focused
+                        // click keeps it as evidence for an anonymous item such
+                        // as a list cell). Never read for hover/scroll or a
+                        // menu item, and with a small cap, so a slow AX answer
+                        // cannot hold the tap callback or disable it.
+                        let wantsHit = forClick && targetMatches && axOwnerMatches == true && !menuAction
                         if wantsHit, var identity = selection?.identity, let element = selection?.element {
                             identity.identifier = axString(element, "AXIdentifier", cap: Self.hitReadCapSeconds)
                             if let position = axPoint(element, kAXPositionAttribute as String,
@@ -605,6 +643,26 @@ final class Capture {
                                 identity.bounds = CGRect(origin: position, size: size)
                             }
                             pointerHit = identity
+                        }
+                        // An ancestor of an anonymous cell can carry the row's
+                        // label (the natively named row/cell above the hit).
+                        // The label travels in the hit metadata only; the
+                        // owner stays anonymous so the recorder still names the
+                        // control from its window tree, which keeps the replay
+                        // target the tree's own element.
+                        if forClick, identity?.name == nil, let cellLabel = cellLabelSelection(hit) {
+                            if pointerHit?.name == nil {
+                                pointerHit = PointerIdentity(role: cellLabel.role, name: cellLabel.name)
+                                if let element = cellLabel.element {
+                                    pointerHit?.identifier = axString(element, "AXIdentifier", cap: Self.hitReadCapSeconds)
+                                    if let position = axPoint(element, kAXPositionAttribute as String,
+                                                              cap: Self.hitReadCapSeconds),
+                                       let size = axSize(element, kAXSizeAttribute as String,
+                                                         cap: Self.hitReadCapSeconds) {
+                                        pointerHit?.bounds = CGRect(origin: position, size: size)
+                                    }
+                                }
+                            }
                         }
                     }
                     if windowTitle?.isEmpty != false, let axWindow = axElement(hit, kAXWindowAttribute as String) {
@@ -627,6 +685,10 @@ final class Capture {
         if forClick, !menuAction, let identityElement, let path = axPath(identityElement),
            path.count > 1 {
             owner["path"] = path
+        }
+        if let menuPath {
+            owner["menuPath"] = menuPath
+            if menuPathTruncated { owner["menuPathTruncated"] = true }
         }
         if isSecurityAgent(stackApp) { owner["securityAgent"] = true }
 
@@ -663,6 +725,37 @@ final class Capture {
     }
 
     /**
+     * The menu path of a click on a menu item: walks up from the item through
+     * its AXMenuItem / AXMenuBarItem ancestors until the AXMenuBar. Bounded to
+     * the four levels the flow records; a deeper chain is reported truncated.
+     */
+    private func menuPathSelection(_ hit: AXUIElement) -> (path: [String], truncated: Bool)? {
+        var node: AXUIElement? = hit
+        var depth = 0
+        var item: AXUIElement?
+        var ancestors: [(role: String?, title: String?)] = []
+        while let current = node, depth < 12 {
+            let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+            if item == nil, role == "AXMenuItem" { item = current }
+            if let role {
+                if role == "AXMenuBar" {
+                    ancestors.append((role, nil))
+                    break
+                }
+                let title = nonEmpty(axString(current, kAXTitleAttribute as String, cap: Self.hitReadCapSeconds)) ??
+                    nonEmpty(axString(current, kAXDescriptionAttribute as String, cap: Self.hitReadCapSeconds))
+                ancestors.append((role, title))
+            }
+            if role == "AXApplication" { break }
+            node = axElement(current, kAXParentAttribute as String)
+            depth += 1
+        }
+        guard let item else { return nil }
+        let itemTitle = pointerName(item, role: "AXMenuItem")
+        return MenuPath.collect(item: itemTitle, ancestors: ancestors)
+    }
+
+    /**
      * The app window a menu action belongs to: the window that had focus when
      * the menu opened. A menu never becomes a scope of its own, so the window is
      * proved the same way a focus probe would prove it.
@@ -677,6 +770,83 @@ final class Capture {
               let number = windowNumber(for: main, pid: pid) else { return nil }
         if let label = axString(main, kAXTitleAttribute as String), !label.isEmpty { title = label }
         return number
+    }
+
+    /**
+     * The label of an anonymous cell (or a row that holds one): the visible
+     * text of the row the click landed in. An NSOpenPanel-style list puts the
+     * title on a static text child of the row while the element under the
+     * pointer is a cell without a name; the name is read from the row's own
+     * children so the hit metadata can carry it.
+     */
+    private func cellLabelSelection(_ hit: AXUIElement) -> (role: String, name: String, element: AXUIElement?)? {
+        // Walk up from the hit to the nearest cell or row the click landed in.
+        var node: AXUIElement? = hit
+        var depth = 0
+        var cell: AXUIElement?
+        var row: AXUIElement?
+        while let current = node, depth < 6 {
+            let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+            if role == "AXWindow" || role == "AXApplication" { break }
+            if cell == nil, role == "AXCell" { cell = current }
+            if row == nil, role == "AXRow" || role == "AXOutlineRow" { row = current; break }
+            node = axElement(current, kAXParentAttribute as String)
+            depth += 1
+        }
+        let carrier = cell ?? row
+        guard let carrier else { return nil }
+        let carrierRole = axString(carrier, kAXRoleAttribute as String) ?? ""
+        // Walk to the enclosing row of the cell if one was not seen yet.
+        if row == nil, let cell {
+            var up = axElement(cell, kAXParentAttribute as String)
+            var upDepth = 0
+            while let current = up, upDepth < 4 {
+                let role = axString(current, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+                if role == "AXRow" || role == "AXOutlineRow" { row = current; break }
+                if role == "AXWindow" || role == "AXApplication" { break }
+                up = axElement(current, kAXParentAttribute as String)
+                upDepth += 1
+            }
+        }
+        guard let container = row ?? cell else { return nil }
+        var candidates: [CellLabel.Candidate] = []
+        if let cell {
+            candidates.append(CellLabel.Candidate(role: "AXCell", name: pointerName(cell, role: "AXCell")))
+        }
+        func collect(_ element: AXUIElement, depth: Int, limit: Int) {
+            guard depth < limit else { return }
+            for child in axElements(element, kAXChildrenAttribute as String) {
+                let role = axString(child, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds)
+                let name = pointerName(child, role: role) ?? nonEmpty(axString(child, kAXValueAttribute as String, cap: Self.hitReadCapSeconds))
+                var bounds: CGRect?
+                if let position = axPoint(child, kAXPositionAttribute as String, cap: Self.hitReadCapSeconds),
+                   let size = axSize(child, kAXSizeAttribute as String, cap: Self.hitReadCapSeconds) {
+                    bounds = CGRect(origin: position, size: size)
+                }
+                candidates.append(CellLabel.Candidate(role: role, name: name, bounds: bounds))
+                if depth + 1 < limit { collect(child, depth: depth + 1, limit: limit) }
+            }
+        }
+        collect(container, depth: 0, limit: 3)
+        if let containerRole = axString(container, kAXRoleAttribute as String, cap: Self.hitReadCapSeconds) {
+            candidates.append(CellLabel.Candidate(
+                role: containerRole,
+                name: pointerName(container, role: containerRole) ??
+                    nonEmpty(axString(container, kAXValueAttribute as String, cap: Self.hitReadCapSeconds))))
+        }
+        var cellBounds: CGRect?
+        if let cell,
+           let position = axPoint(cell, kAXPositionAttribute as String, cap: Self.hitReadCapSeconds),
+           let size = axSize(cell, kAXSizeAttribute as String, cap: Self.hitReadCapSeconds) {
+            cellBounds = CGRect(origin: position, size: size)
+        }
+        guard let label = CellLabel.resolve(candidates: candidates, cellBounds: cellBounds) else {
+            return nil
+        }
+        // The nearest AXCell (or the row that holds it) is the element the
+        // label stands for, matching the tree's `cell` role.
+        let role = cell != nil ? "AXCell" : (carrierRole.isEmpty ? "AXRow" : carrierRole)
+        return (role, label, cell ?? row)
     }
 
     /**

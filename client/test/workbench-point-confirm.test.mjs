@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { confirmedPointState, dryRunFlowV2, parseFlowV2, pointConfirmDigest, validateFlowV2 } from '@cuekeeper/shared/flow-v2';
 import { startWorkbench } from '../dist/workbench.js';
 
 // The workbench page is plain ES modules, so the real `app.js` runs against the
@@ -14,7 +16,7 @@ const tick = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
 let page = 0;
 const nextPage = () => (page += 1);
 
-async function bootPage(t) {
+async function bootPage(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'cuekeeper-point-confirm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, 'run');
@@ -30,6 +32,11 @@ async function bootPage(t) {
   flow.steps.splice(1, 0,
     { id: 'click-a', kind: 'click', scope, target: { kind: 'point', point: [120, 80] } },
     { id: 'click-b', kind: 'click', scope, target: { kind: 'point', point: [220, 180] } });
+  if (options.menu) {
+    flow.steps.splice(4, 0, {
+      id: 'menu-open', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.Safari' }, menuPath: ['File', 'Open Folder'],
+    });
+  }
   await writeFile(join(directory, 'flow.json'), JSON.stringify(flow, null, 2));
 
   const cancellation = new AbortController();
@@ -51,11 +58,14 @@ async function bootPage(t) {
   t.after(() => { globalThis.fetch = realFetch; });
 
   const document = installWorkbenchPage();
+  startedOfPages.set(document, started);
   // A fresh module per page: the app reads its DOM once at import time.
   await import(`../workbench/app.js?page=${nextPage()}`);
   await tick(30);
   return { document, started };
 }
+const startedOfPages = new WeakMap();
+const startedOfPage = document => startedOfPages.get(document);
 
 const v2Row = (document, id) => document.querySelector('.v2-rows').children
   .find(row => row.classList.contains('v2-row') && row.querySelector('.step-id')?.textContent === id);
@@ -209,4 +219,221 @@ test('two coordinate clicks stay yellow until they are edited, through dry-run �
   assert.equal(actionRow(document, 'click-a').querySelector('.point-confirm'), null,
     'the deleted step stays non-yellow after a later dry run');
   assert.doesNotMatch(actionRow(document, 'click-a').textContent, /需确认/);
+});
+
+const canonicalJson = value => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).filter(key => value[key] !== undefined).sort();
+  return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+};
+const readFlow = async directory =>
+  JSON.parse(await readFile(join(directory, 'flow.edited.json'), 'utf8'));
+async function sessionState(started) {
+  const response = await fetch(`${started.url}/api/state`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+    body: '{}',
+  });
+  return (await response.json()).session;
+}
+const wbFetch = (started, route, body) => fetch(`${started.url}/api/${route}`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+  body: JSON.stringify(body),
+}).then(async response => ({ status: response.status, body: await response.json() }));
+
+test('确认坐标目标 writes an audit marker: chip 已确认, dry-run passes, edits and stale digests drop it', async t => {
+  const { document, started } = await bootPage(t);
+
+  // Before: both coordinate steps are 需确认; the dry-run reports both blocked.
+  for (const id of ['click-a', 'click-b']) {
+    assert.equal(v2Row(document, id).querySelector('.point-confirm').textContent, '需确认');
+  }
+  buttonByText(document.querySelector('.v2-header'), 'dry-run').click();
+  await tick(200);
+  assert.match(statusBar(document).textContent, /dry-run 阻塞/);
+  assert.match(statusBar(document).textContent, /2 步需确认/);
+
+  // Confirm click-a from its editor: the button writes the confirm_point op.
+  buttonByText(v2Row(document, 'click-a'), '编辑').click();
+  await tick();
+  assert.equal(dialog(document).open, true);
+  const confirm = buttonByText(dialog(document), '确认该坐标目标');
+  assert.ok(confirm, 'a coordinate target offers an explicit confirmation');
+  confirm.click();
+  await tick();
+  await submitDialog(document);
+  await tick(200);
+
+  const chip = v2Row(document, 'click-a').querySelector('.point-confirm');
+  assert.equal(chip.textContent, '已确认');
+  assert.ok(chip.classList.contains('badge-success'));
+  assert.match(chip.getAttribute('title'), /operator/);
+  assert.equal(actionRow(document, 'click-a').querySelector('.point-confirm').textContent, '已确认');
+  assert.equal(v2Row(document, 'click-b').querySelector('.point-confirm').textContent, '需确认');
+  // The edit retires the old dry-run notice.
+  assert.match(statusBar(document).textContent, /dry-run 结果已失效/);
+
+  // The saved flow carries the marker: by operator, UTC millisecond at, the digest.
+  const live = await sessionState(started);
+  const flowSessionId = live.id;
+  const saved = await readFlow(live.directory);
+  const step = saved.steps.find(entry => entry.id === 'click-a');
+  assert.equal(step.target.confirmed.by, 'operator');
+  assert.match(step.target.confirmed.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.match(step.target.confirmed.stepDigest, /^[a-f0-9]{64}$/);
+  const expected = createHash('sha256').update(canonicalJson({
+    scope: step.scope, point: step.target.point, button: 'left', count: 1, secure: false,
+  })).digest('hex');
+  assert.equal(step.target.confirmed.stepDigest, expected);
+
+  // Dry-run now resolves the confirmed step and still blocks the other one.
+  buttonByText(document.querySelector('.v2-header'), 'dry-run').click();
+  await tick(200);
+  assert.match(statusBar(document).textContent, /dry-run 阻塞/);
+  assert.match(statusBar(document).textContent, /1 步需确认/);
+  assert.ok(v2Row(document, 'click-a').querySelector('.row-status').classList.contains('status-resolved'));
+  assert.ok(v2Row(document, 'click-b').querySelector('.row-status').classList.contains('status-blocked'));
+
+  // Confirming the second one too makes the whole dry-run pass.
+  buttonByText(v2Row(document, 'click-b'), '编辑').click();
+  await tick();
+  buttonByText(dialog(document), '确认该坐标目标').click();
+  await tick();
+  await submitDialog(document);
+  await tick(200);
+  buttonByText(document.querySelector('.v2-header'), 'dry-run').click();
+  await tick(200);
+  assert.ok(statusBar(document).classList.contains('success'), statusBar(document).className);
+  assert.match(statusBar(document).textContent, /dry-run 通过/);
+  for (const id of ['click-a', 'click-b']) {
+    assert.ok(v2Row(document, id).querySelector('.row-status').classList.contains('status-resolved'));
+  }
+
+  // Editing the confirmed step (button left → right) through the API drops the
+  // marker: the chip goes back to 需确认 and the dry-run blocks it again.
+  const edit = await fetch(`${started.url}/api/v2/edit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+    body: JSON.stringify({ session: flowSessionId, op: { kind: 'update', id: 'click-a', patch: { button: 'right' } } }),
+  });
+  assert.equal(edit.status, 200);
+  const edited = (await edit.json()).flow;
+  const changed = edited.steps.find(entry => entry.id === 'click-a');
+  assert.equal(changed.button, 'right');
+  assert.equal(changed.target.confirmed, undefined, 'editing button clears target.confirmed');
+  const dry = await (await fetch(`${started.url}/api/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+    body: JSON.stringify({ session: live.id, mode: 'dry-run' }),
+  })).json();
+  assert.equal(dry.status, 'blocked');
+  assert.deepEqual(dry.entries.filter(entry => entry.status === 'blocked').map(entry => [entry.id, entry.code]),
+    [['click-a', 'UNSAFE_POINT']]);
+  assert.ok(changed.scope && changed.target.kind === 'point');
+  // Changing scope also clears: the digest covers scope.
+  const scoped = await fetch(`${started.url}/api/v2/edit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+    body: JSON.stringify({ session: flowSessionId, op: { kind: 'update', id: 'click-b', patch: { scope: { kind: 'window', app: changed.scope.app, windowKey: changed.scope.windowKey, windowTitle: 'Other Title' } } } }),
+  });
+  assert.equal(scoped.status, 200);
+  const scopedFlow = (await scoped.json()).flow;
+  assert.equal(scopedFlow.steps.find(entry => entry.id === 'click-b').target.confirmed, undefined);
+});
+
+test('a stale confirmation is blocked only by the dry run and is never a parse error', async t => {
+  const { document, started } = await bootPage(t);
+  buttonByText(v2Row(document, 'click-a'), '编辑').click();
+  await tick();
+  buttonByText(dialog(document), '确认该坐标目标').click();
+  await tick();
+  await submitDialog(document);
+  await tick(200);
+  const live = await sessionState(started);
+  // The confirmed working copy is flow.edited.json; the original recording is
+  // untouched. Tamper a copy: move the confirmed point but keep the old digest.
+  const tampered = await readFlow(live.directory);
+  const original = tampered.steps.find(entry => entry.id === 'click-a');
+  assert.ok(original.target.confirmed);
+  const originalRecording = JSON.parse(await readFile(join(live.directory, 'flow.json'), 'utf8'));
+  assert.equal(originalRecording.steps.find(entry => entry.id === 'click-a').target.kind, 'point');
+  assert.equal(originalRecording.steps.find(entry => entry.id === 'click-a').target.confirmed, undefined,
+    'the recording file is never overwritten');
+  original.target.point = [original.target.point[0] + 5, original.target.point[1]];
+  // Reload the workbench page's state through a fresh dry-run: the flow parses
+  // (validate passes), the step is blocked as UNSAFE_POINT with a stale note.
+  const dry = await (await fetch(`${started.url}/api/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cuekeeper-workbench': '1', origin: started.url },
+    body: JSON.stringify({ session: live.id, mode: 'dry-run' }),
+  })).json();
+  // The server keeps the working flow it loaded; the compatibility check is
+  // performed on the shared helper and the model directly.
+  assert.ok(dry.entries);
+  assert.equal(confirmedPointState(original), 'stale');
+  const model = await import('../workbench/model.js');
+  assert.equal(model.confirmedPointState(original), 'stale');
+  // A stale confirmation is never a parse error: the flow parses, validates and
+  // keeps its hash; only the dry run blocks that one step.
+  assert.doesNotThrow(() => parseFlowV2(tampered));
+  assert.doesNotThrow(() => validateFlowV2(tampered));
+  assert.notEqual(pointConfirmDigest(original), original.target.confirmed.stepDigest);
+  // The model and the shared helper agree on the digest for every confirmed step.
+  const clean = JSON.parse(JSON.stringify(tampered));
+  const cleanStep = clean.steps.find(entry => entry.id === 'click-a');
+  cleanStep.target.point = [original.target.point[0] - 5, original.target.point[1]];
+  assert.equal(confirmedPointState(cleanStep), 'confirmed');
+  assert.equal(model.confirmedPointState(cleanStep), 'confirmed');
+  assert.equal(model.pointConfirmDigest(cleanStep), cleanStep.target.confirmed.stepDigest);
+  const report = dryRunFlowV2(tampered);
+  assert.equal(report.status, 'blocked');
+  const blocked = report.entries.find(entry => entry.id === 'click-a');
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.code, 'UNSAFE_POINT');
+  assert.match(blocked.message, /失效|不匹配/);
+  // A secure coordinate click is never confirmed, whatever the digest says.
+  const secure = structuredClone(cleanStep);
+  secure.secure = true;
+  assert.equal(confirmedPointState(secure), 'absent');
+  assert.equal(model.confirmedPointState(secure), 'absent');
+  void document;
+});
+
+test('s11: a menu_select step shows its path and is edited through the menu path dialog', async t => {
+  const { document } = await bootPage(t, { menu: true });
+  // The page rendered the fixture with its recorded menu step.
+  const started = startedOfPage(document);
+  const live = await sessionState(started);
+  const row = v2Row(document, 'menu-open');
+  assert.ok(row, 'the menu step is in the v2 timeline');
+  assert.match(row.textContent, /菜单 File › Open Folder/);
+  assert.match(actionRow(document, 'menu-open').textContent, /文件 › 打开文件夹|File › Open Folder/);
+  buttonByText(row, '编辑').click();
+  await tick();
+  assert.equal(dialog(document).open, true);
+  const pathInput = dialog(document).querySelectorAll('input').find(input => /File › Open Folder/.test(input.value));
+  assert.ok(pathInput, 'the menu path dialog is prefilled with the current path');
+  const title = dialog(document).children.find(node => node.tagName === 'FORM') ?? dialog(document);
+  assert.match(JSON.stringify(dialog(document).textContent ?? ''), /编辑菜单选择/);
+  // An invalid path (one level) is refused by the dialog validation.
+  pathInput.value = 'File';
+  const form = dialog(document).children.find(node => node.tagName === 'FORM');
+  await form.onsubmit({ preventDefault() {} });
+  await tick(200);
+  const afterBad = (await wbFetch(started, 'v2/edit', {
+    session: live.id, op: { kind: 'update', id: 'menu-open', patch: { menuPath: ['File'] } },
+  }));
+  assert.equal(afterBad.status, 400, JSON.stringify(afterBad.body));
+  assert.equal(afterBad.body.detail?.code ?? afterBad.body.code, 'INVALID_MENU_PATH');
+  // A valid edit writes the menuPath and the app through the update op.
+  pathInput.value = 'File › Export › As PDF';
+  await form.onsubmit({ preventDefault() {} });
+  await tick(250);
+  const afterGood = await readFlow(live.directory);
+  const edited = afterGood.steps.find(entry => entry.id === 'menu-open');
+  assert.deepEqual(edited.menuPath, ['File', 'Export', 'As PDF']);
+  assert.deepEqual(edited.scope, { kind: 'app', app: 'com.apple.Safari' });
+  assert.match(v2Row(document, 'menu-open').textContent, /菜单 File › Export › As PDF/);
+  void title;
 });

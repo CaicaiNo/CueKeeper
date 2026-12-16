@@ -4,7 +4,7 @@ import {
   deleteCondition, id, makeBehavior, retargetCondition, sameTarget, scopeDescription, scrollLabel, setupDraft,
   shellDraft, shellSummary, dragSummary, undoCondition, visibleRows, locatorDetail, targetLabel, roleLabel,
   V2_COPYABLE_KINDS, V2_INSERT_KINDS, V2_TARGET_KINDS, assertCheck, checkLabel, diffItems, diffSummary,
-  filterStepsByScope, scopeKey, scopeOptions, statusMap, stepTemplate, stepTiming, v2StepLabel, gapReason,
+  filterStepsByScope, scopeKey, scopeOptions, statusMap, stepTemplate, stepTiming, v2StepLabel, gapReason, confirmedPointState,
   checkpointWaitFacts, pickCandidateLabel, durationLabel, sessionDurationLabel, stateCheckLabel,
   defaultLibraryExpanded, libraryGroups, toggleLibraryGroup,
 } from './model.js';
@@ -56,7 +56,7 @@ const KIND_ICONS = {
   scroll: 'wheel', drag: 'drag', move_window: 'appWindow', hover: 'pointer', paste: 'clipboard', type: 'text', key: 'keyboard', wait: 'clock', assert: 'checkCircle',
   behavior: 'layers', shell: 'terminal',
   launch_app: 'play', activate_app: 'appWindow', focus_window: 'crosshair',
-  open_system_surface: 'layers', surface_press: 'pointer', manual_checkpoint: 'checkCircle', gap: 'list',
+  open_system_surface: 'layers', surface_press: 'pointer', menu_select: 'list', manual_checkpoint: 'checkCircle', gap: 'list',
 };
 
 /** The color a kind is read as: primary action, secondary text, accent key. */
@@ -65,21 +65,38 @@ const KIND_TONES = {
   surface_press: 'primary', scroll: 'info', drag: 'info', move_window: 'info', paste: 'secondary', type: 'secondary',
   key: 'accent', wait: 'info', assert: 'success', behavior: 'secondary', shell: 'neutral',
   launch_app: 'ghost', activate_app: 'ghost', focus_window: 'ghost', open_system_surface: 'ghost',
-  manual_checkpoint: 'warning', gap: 'warning',
+  menu_select: 'accent', manual_checkpoint: 'warning', gap: 'warning',
 };
 
 const STATUS_TONES = { resolved: 'info', passed: 'success', failed: 'error', blocked: 'warning', skipped: 'ghost' };
 // A recorded screen point is a legal step, but a dry run can only prove an
 // element target. The timeline marks it yellow before the run, so the operator
 // sees which steps to fix without running anything.
-const POINT_CONFIRM_TITLE = '屏幕坐标目标：dry-run 需先改成元素目标；实时回放仍会点窗口内坐标';
-const pointConfirmChip = step => step?.kind === 'click' && step.target?.kind === 'point'
-  ? el('span', {
-    className: 'point-confirm badge badge-soft badge-sm badge-warning',
-    title: POINT_CONFIRM_TITLE,
-    'aria-label': '需确认：坐标目标',
-  }, '需确认')
-  : undefined;
+// A coordinate target is confirmed by the operator in the step editor. The
+// confirmation is an audit/UX marker (a digest of this step's own scope and
+// click parameters), never a security boundary: editing the point, scope,
+// button or count drops it, and a hand-edited flow whose digest no longer
+// matches shows as expired.
+const POINT_CONFIRM_TITLE = '屏幕坐标目标：dry-run 需先改成元素目标或由操作者确认该坐标；实时回放仍会点窗口内坐标';
+const POINT_CONFIRMED_TITLE = confirmed => `操作者已确认此坐标目标（${confirmed.by} · ${confirmed.at}）；仅针对当前坐标与绑定，窗口移动后可能失准`;
+const POINT_STALE_TITLE = '确认已失效，需重新确认';
+function pointConfirmChip(step) {
+  if (step?.kind !== 'click' || step.target?.kind !== 'point') return undefined;
+  const state = confirmedPointState(step);
+  if (state === 'confirmed') {
+    return el('span', {
+      className: 'point-confirm badge badge-soft badge-sm badge-success confirmed',
+      title: POINT_CONFIRMED_TITLE(step.target.confirmed),
+      'aria-label': '已确认：坐标目标',
+    }, '已确认');
+  }
+  const stale = state === 'stale';
+  return el('span', {
+    className: `point-confirm badge badge-soft badge-sm badge-warning${stale ? ' stale' : ''}`,
+    title: stale ? POINT_STALE_TITLE : POINT_CONFIRM_TITLE,
+    'aria-label': stale ? '已确认（失效）：坐标目标' : '需确认：坐标目标',
+  }, stale ? '已确认（失效）' : '需确认');
+}
 // A timeline status is one 16px icon in a fixed 28px column at the right edge of
 // the row: the Chinese word lives in aria-label/title, so the badge never eats
 // width from the action name. Each status keeps its own glyph, so the row stays
@@ -268,6 +285,7 @@ function actionLabel(action, { confirmPoint = true } = {}) {
       return `人工检查点 · ${action.reason === 'system_dialog' ? 'macOS 系统弹框' : '安全输入'} · 触发 ${action.triggerStepId}`;
     case 'gap': return `缺口 · ${action.code}`;
     case 'shell': return `Shell · ${short(shellSummary(action).command)}`;
+    case 'menu_select': return `菜单 ${(action.menuPath ?? []).join(' › ')}`;
     default: return action.kind;
   }
 }
@@ -1742,6 +1760,7 @@ function v2EditDialog(step) {
     case 'wait': return v2WaitDialog(step);
     case 'assert': return v2AssertDialog(step);
     case 'shell': return v2ShellDialog(step);
+    case 'menu_select': return v2MenuPathDialog(step);
     case 'launch_app': case 'activate_app': case 'focus_window':
     case 'open_system_surface': case 'surface_press':
       return v2ScopeDialog(step);
@@ -1776,6 +1795,36 @@ function v2ShellDialog(step) {
       id: step.id,
       step: { ...rest, kind: 'shell', shell: true, command: command.value, timeoutMs },
     });
+  });
+}
+
+/**
+ * Edit one v2 menu selection: the application whose menu bar it opens and
+ * the menu path from the top-level bar item to the chosen item. The path is
+ * matched title by title (exact, no localisation guess); 2 to 4 non-empty
+ * levels, adjacent levels never the same title. There is no window target to
+ * edit here: a menu bar belongs to the application.
+ */
+function v2MenuPathDialog(step) {
+  const app = input({ value: step.scope?.app ?? '', maxLength: 256, placeholder: 'com.apple.TextEdit' });
+  const path = el('input', {
+    value: (step.menuPath ?? []).join(' › '), maxLength: 1024,
+    placeholder: 'File › Open Folder',
+  });
+  openDialog(withStepId('编辑菜单选择', step), [
+    field('App 标识', app),
+    field('菜单路径（用 › 或 / 分隔）', path, '从菜单栏顶层项到被选菜单项，按标题精确匹配；例如 File › Open Folder 或 文件 / 打开文件夹'),
+    muted('回放会在该 App 的菜单栏上逐级展开并选择末项；系统语言或菜单名称变化后需在此修改路径。'),
+  ], '应用', () => {
+    const appId = app.value.trim();
+    if (!appId) throw new Error('填写 App 标识。');
+    const parts = path.value.split(/\s*[›>\/]\s*/).map(part => part.trim()).filter(Boolean);
+    if (parts.length < 2 || parts.length > 4) throw new Error('菜单路径需 2–4 层，例如 File › Open Folder。');
+    if (parts.some(part => part.length > 256)) throw new Error('菜单路径每一层最多 256 个字符。');
+    for (let i = 1; i < parts.length; i += 1) {
+      if (parts[i] === parts[i - 1]) throw new Error('菜单路径相邻两层不能是同一个标题。');
+    }
+    return v2Edit({ kind: 'update', id: step.id, patch: { scope: { kind: 'app', app: appId }, menuPath: parts } });
   });
 }
 
@@ -1943,8 +1992,33 @@ function v2TargetDialog(step) {
     const now = shown();
     return now.role === baseline.role && now.name === baseline.name && now.index === baseline.index;
   };
+  const pointTarget = step.target?.kind === 'point' ? step.target : undefined;
+  let confirmPoint = false;
+  const confirmBox = pointTarget
+    ? (() => {
+      const owner = step.target?.confirmed;
+      const state = confirmedPointState(step);
+      // A button rather than a checkbox: the coordinate editor keeps exactly
+      // its three locator fields, and confirming is a discrete operator action
+      // with visible state.
+      const chip = pointConfirmChip(step);
+      const control = el('button', {
+        type: 'button', className: 'btn btn-sm point-confirm-action',
+        disabled: state === 'confirmed',
+        onclick: () => { confirmPoint = state !== 'confirmed'; control.textContent = '已勾选确认（应用后写入）'; control.disabled = true; },
+      }, state === 'confirmed' ? '已确认' : '确认该坐标目标');
+      return { info: el('div', { className: 'point-confirm-row' },
+        control, chip,
+        el('div', { className: 'muted' }, state === 'confirmed'
+          ? `已确认：${owner?.by ?? 'operator'} · ${owner?.at ?? ''}`
+          : state === 'stale'
+            ? '原确认已失效：坐标、作用域或点击参数已变化，需重新确认。'
+            : '未确认：dry-run 会把它标为 UNSAFE_POINT 阻塞；确认后 dry-run 通过（确认只对当前坐标与绑定有效，编辑后失效）。')) };
+    })()
+    : undefined;
   openDialog(withStepId(step.kind === 'scroll' ? '编辑滚动目标' : '编辑点击目标', step), [
     summary,
+    ...(confirmBox ? [confirmBox.info] : []),
     v2PickEntry(step, (locator, candidate) => {
       target = locator;
       picked = true;
@@ -1957,14 +2031,20 @@ function v2TargetDialog(step) {
     field('控件类型（role）', role, '控件的类别：button 按钮、textfield 输入框、menuitem 菜单项……'),
     field('控件名称（name）', name, '界面上显示的文字，例如按钮「保存」；不改沿用录制值，改成空表示不限定名称'),
     field('同名控件序号（index，可选）', index, '类型与名称相同的控件有多个时取第几个，从 0 开始；留空表示不限定'),
-  ], '应用', () => {
+  ], '应用', async () => {
     if (untouched()) {
       // A pick the operator accepted without further edits: its locator exactly.
       // Otherwise the recorded target stays as it is, including a path this
       // editor does not show.
-      return picked
-        ? v2Edit({ kind: 'update', id: step.id, patch: { target: pickedTargetPatch(target) } })
+      let applied = picked
+        ? await v2Edit({ kind: 'update', id: step.id, patch: { target: pickedTargetPatch(target) } })
         : undefined;
+      // Confirming a coordinate is an edit of its own (confirm_point), written
+      // after the target patch so the digest covers the target as it now is.
+      if (applied !== false && confirmPoint && pointTarget && confirmedPointState(step) !== 'confirmed') {
+        applied = await v2Edit({ kind: 'confirm_point', id: step.id });
+      }
+      return applied;
     }
     const now = shown();
     const roleValue = String(now.role ?? '').trim();

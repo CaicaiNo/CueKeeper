@@ -8,7 +8,8 @@ import { withDesktop } from './desktop.js';
 import type { Desktop } from './desktop.js';
 import { writeNew } from './files.js';
 import {
-  dryRunFlowV2, hashFlowV2, parseFlowV2, pointTargetSteps, screenHoverSteps, windowFallbackSteps,
+  confirmedPointSteps, dryRunFlowV2, hashFlowV2, menuSelectSteps, parseFlowV2, pointTargetSteps,
+  screenHoverSteps, windowFallbackSteps,
 } from '@cuekeeper/shared/flow-v2';
 import { Fault, flatten } from '@cuekeeper/shared/locator';
 import { pickCandidates } from './pick.js';
@@ -601,6 +602,8 @@ function flowSummary(flow: FlowV2) {
     hash: hashFlowV2(flow),
     inputs: flow.inputs ?? [],
     pointClicks: pointTargetSteps(flow).length,
+    confirmedPointClicks: confirmedPointSteps(flow).length,
+    menuSelections: menuSelectSteps(flow).length,
     screenHovers: screenHoverSteps(flow).length,
     windowFallbackSteps: windowFallbackSteps(flow).length,
   };

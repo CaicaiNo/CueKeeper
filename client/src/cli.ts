@@ -16,8 +16,8 @@ import { fixtureAppPath, offlineDesktop, withDesktop } from './desktop.js';
 import { ensureNew, readJson, writeNew } from './files.js';
 import { parseFlow, plan } from '@cuekeeper/shared/flow';
 import {
-  UnsupportedFlowVersionError, describePlannedStep, dryRunFlowV2, hashFlowV2, isFlowV2, parseFlowV2, planFlowV2,
-  screenHoverSteps, windowFallbackSteps,
+  UnsupportedFlowVersionError, confirmedPointSteps, describePlannedStep, dryRunFlowV2, hashFlowV2, isFlowV2,
+  parseFlowV2, planFlowV2, pointTargetSteps, screenHoverSteps, windowFallbackSteps,
 } from '@cuekeeper/shared/flow-v2';
 import type { FlowV2 } from '@cuekeeper/shared/contracts-v2';
 import {
@@ -528,9 +528,15 @@ async function main() {
         // A fallback is a runtime decision; the dry run only announces how many
         // steps could use one. It opens no window and changes no entry.
         const fallbacks = windowFallbackSteps(flow).length;
-        const note = fallbacks
+        const note1 = fallbacks
           ? `\n注意：${fallbacks} 个窗口步骤会在记录窗口不存在时自动定位到该 App 的前台窗口（会先确认目标）。`
           : '';
+        const points = pointTargetSteps(flow).length;
+        const confirmed = confirmedPointSteps(flow).length;
+        const note2 = points
+          ? `\n坐标点击：${points} 个，已由操作者确认 ${confirmed} 个（确认仅针对当前坐标/绑定，窗口移动后可能失准）。`
+          : '';
+        const note = note1 + note2;
         // A blocked step is not a pass: the process still exits non-zero, so a
         // script never treats a flow with recorded coordinates as ready.
         success(report, `${report.mode} ${report.status}\n${details}${note}`, report.status === 'passed' ? 0 : 1);

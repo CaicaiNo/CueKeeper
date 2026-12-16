@@ -112,6 +112,11 @@ struct WindowRecord {
     let visible: Bool
     let minimized: Bool
     let processInstance: Int?
+    /// Accessibility role of the window (`sheet`, `dialog`, `window`); absent
+    /// when AX did not name one.
+    var role: String? = nil
+    /// For a sheet: the host window's CGWindow number, when AX proved it.
+    var ownerWindowNumber: Int? = nil
 }
 
 func processInstance(_ app: AppRecord?) -> Int? {
@@ -196,7 +201,9 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
                 isFocused: false,
                 visible: record.visible,
                 minimized: minimized,
-                processInstance: record.processInstance
+                processInstance: record.processInstance,
+                role: enriched["role"] as? String,
+                ownerWindowNumber: enriched["owner_window_number"] as? Int
             )
         }
     }
@@ -235,7 +242,9 @@ func windowRecords(appFilter: String? = nil) -> [WindowRecord] {
             isFocused: focusNumber != nil && Int(record.number) == focusNumber,
             visible: record.visible,
             minimized: record.minimized,
-            processInstance: record.processInstance
+            processInstance: record.processInstance,
+            role: record.role,
+            ownerWindowNumber: record.ownerWindowNumber
         )
     }
 }
@@ -259,6 +268,8 @@ func windowInventory(_ records: [WindowRecord]) -> [[String: Any]] {
         if !window.appName.isEmpty { record["app_name"] = window.appName }
         if let bundleId = window.bundleId, !bundleId.isEmpty { record["app"] = bundleId }
         if let instance = window.processInstance { record["process_instance"] = instance }
+        if let role = window.role { record["role"] = role }
+        if let owner = window.ownerWindowNumber { record["owner_window_number"] = owner }
         return record
     }
 }

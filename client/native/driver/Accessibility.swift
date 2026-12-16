@@ -161,11 +161,100 @@ func windowNumber(for axWindow: AXUIElement, pid: pid_t) -> Int? {
 /// the driver read the same title from its AX window. Only the app being listed
 /// (and the frontmost app for focus) is enriched so a global inventory stays
 /// cheap.
+/// The accessibility role a window carries, read from the AX attributes only
+/// (never from the CGWindow layer): AXSubrole first, then AXRole. A sheet is
+/// `sheet`; an AXDialog is `dialog`, which is not a sheet. Anything else the
+/// driver does not name is absent and treated as unknown.
+func axWindowRole(_ element: AXUIElement) -> String? {
+    let subrole = axString(element, kAXSubroleAttribute as String)
+    if subrole == "AXSheet" { return "sheet" }
+    if subrole == "AXDialog" { return "dialog" }
+    let role = axString(element, kAXRoleAttribute as String)
+    if role == "AXSheet" { return "sheet" }
+    if role == "AXWindow" { return "window" }
+    return nil
+}
+
+/// Matches one AX element's frame to a layer-0 CGWindow of the pid, the same
+/// way `windowNumber(for:)` does.
+private func axWindowNumber(_ element: AXUIElement, owned: [[String: Any]]) -> Int? {
+    if let position = axPoint(element, kAXPositionAttribute as String),
+       let size = axSize(element, kAXSizeAttribute as String) {
+        for entry in owned {
+            guard let box = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: box),
+                  abs(rect.minX - position.x) <= 4,
+                  abs(rect.minY - position.y) <= 4,
+                  abs(rect.width - size.width) <= 8,
+                  abs(rect.height - size.height) <= 8,
+                  let candidate = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else {
+                continue
+            }
+            return candidate
+        }
+    }
+    if owned.count == 1, let only = (owned[0][kCGWindowNumber as String] as? NSNumber)?.intValue {
+        return only
+    }
+    return nil
+}
+
+/// The host AXWindow a sheet hangs from: its AXWindow attribute when that
+/// differs from the sheet itself, else the nearest AXWindow ancestor.
+private func axHostWindow(_ element: AXUIElement) -> AXUIElement? {
+    if let window = axAttribute(element, kAXWindowAttribute as String),
+       CFGetTypeID(window) == AXUIElementGetTypeID() {
+        let host = unsafeBitCast(window, to: AXUIElement.self)
+        if !CFEqual(host, element) { return host }
+    }
+    var node: AXUIElement? = element
+    var depth = 0
+    while let current = node, depth < 6 {
+        if axString(current, kAXRoleAttribute as String) == "AXWindow" { return current }
+        guard let parent = axAttribute(current, kAXParentAttribute as String),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+        node = unsafeBitCast(parent, to: AXUIElement.self)
+        depth += 1
+    }
+    return nil
+}
+
+/// Records one AX window's title/minimized/focused flags and its role (and,
+/// for a sheet, the host window's number) under its CGWindow number.
+private func axWindowInfoRecord(_ window: AXUIElement, number: Int, owned: [[String: Any]]) -> [String: Any] {
+    var info: [String: Any] = [:]
+    if let title = axString(window, kAXTitleAttribute as String), !title.isEmpty {
+        info["title"] = title
+    }
+    if let minimized = axBool(window, kAXMinimizedAttribute as String) {
+        info["minimized"] = minimized
+    }
+    if let focused = axBool(window, kAXFocusedAttribute as String) {
+        info["focused"] = focused
+    }
+    if let role = axWindowRole(window) {
+        info["role"] = role
+        if role == "sheet", let host = axHostWindow(window), let owner = axWindowNumber(host, owned: owned) {
+            info["owner_window_number"] = owner
+        }
+    }
+    return info
+}
+
 func axWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
-    let windows = axElements(app, kAXWindowsAttribute as String, timeout: 1.0)
-    guard !windows.isEmpty else { return [:] }
+    var windows = axElements(app, kAXWindowsAttribute as String, timeout: 1.0)
+    // A sheet can hang under a window in the tree without being listed in
+    // AXWindows (a file panel presented as a sheet). Walk the windows' direct
+    // AXSheet children and the focused/main window so such a sheet is still
+    // described.
+    for element in [axAttribute(app, kAXFocusedWindowAttribute as String),
+                    axAttribute(app, kAXMainWindowAttribute as String)] {
+        guard let element, CFGetTypeID(element) == AXUIElementGetTypeID() else { continue }
+        let window = unsafeBitCast(element, to: AXUIElement.self)
+        if !windows.contains(where: { CFEqual($0, window) }) { windows.append(window) }
+    }
     guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
                                                 kCGNullWindowID) as? [[String: Any]] else {
         return [:]
@@ -175,39 +264,17 @@ func axWindowInfo(pid: pid_t) -> [Int: [String: Any]] {
         ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
     }
     var result: [Int: [String: Any]] = [:]
+    var expanded: [AXUIElement] = []
     for window in windows {
-        var number: Int?
-        if let position = axPoint(window, kAXPositionAttribute as String),
-           let size = axSize(window, kAXSizeAttribute as String) {
-            for entry in owned {
-                guard let box = entry[kCGWindowBounds as String] as? NSDictionary,
-                      let rect = CGRect(dictionaryRepresentation: box),
-                      abs(rect.minX - position.x) <= 4,
-                      abs(rect.minY - position.y) <= 4,
-                      abs(rect.width - size.width) <= 8,
-                      abs(rect.height - size.height) <= 8,
-                      let candidate = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else {
-                    continue
-                }
-                number = candidate
-                break
-            }
+        expanded.append(window)
+        for child in axElements(window, kAXChildrenAttribute as String, timeout: 0.5) {
+            if axString(child, kAXRoleAttribute as String) == "AXSheet" { expanded.append(child) }
         }
-        if number == nil, owned.count == 1 {
-            number = (owned[0][kCGWindowNumber as String] as? NSNumber)?.intValue
-        }
-        guard let number else { continue }
-        var info: [String: Any] = [:]
-        if let title = axString(window, kAXTitleAttribute as String), !title.isEmpty {
-            info["title"] = title
-        }
-        if let minimized = axBool(window, kAXMinimizedAttribute as String) {
-            info["minimized"] = minimized
-        }
-        if let focused = axBool(window, kAXFocusedAttribute as String) {
-            info["focused"] = focused
-        }
-        result[number] = info
+    }
+    for window in expanded {
+        guard let number = axWindowNumber(window, owned: owned) else { continue }
+        let info = axWindowInfoRecord(window, number: number, owned: owned)
+        if !info.isEmpty { result[number] = info }
     }
     return result
 }

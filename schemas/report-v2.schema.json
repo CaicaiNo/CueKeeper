@@ -191,6 +191,10 @@
               {
                 "const": "shell",
                 "type": "string"
+              },
+              {
+                "const": "menu_select",
+                "type": "string"
               }
             ]
           },

@@ -1401,6 +1401,29 @@
                         "additionalItems": false,
                         "minItems": 2,
                         "maxItems": 2
+                      },
+                      "confirmed": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "properties": {
+                          "by": {
+                            "const": "operator",
+                            "type": "string"
+                          },
+                          "at": {
+                            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+                            "type": "string"
+                          },
+                          "stepDigest": {
+                            "pattern": "^[a-f0-9]{64}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "by",
+                          "at",
+                          "stepDigest"
+                        ]
                       }
                     },
                     "required": [
@@ -7886,6 +7909,58 @@
                   "command"
                 ]
               }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "id": {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "atMs": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "menu_select",
+                "type": "string"
+              },
+              "scope": {
+                "additionalProperties": false,
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "app",
+                    "type": "string"
+                  },
+                  "app": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*(?:\\.[A-Za-z0-9][A-Za-z0-9-]*)+$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "app"
+                ]
+              },
+              "menuPath": {
+                "minItems": 2,
+                "maxItems": 4,
+                "type": "array",
+                "items": {
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "scope",
+              "menuPath"
             ]
           }
         ]

@@ -1,8 +1,10 @@
-# s11 菜单动作录制/回放设计（范围与设计，修订 v2）
+# s11 菜单动作录制/回放设计（范围与设计，修订 v3 + §8 实现记录）
 
-> 状态：已按独立审查 PR #48（commit `3a34a41`）阻塞项 B1–B9 与非阻塞建议 §二 1–8 修订，待二次审查。本文件只出范围与设计，不改产品代码。
-> 分支：`CaicaiNo/ck-s11-menu-design`，基于 `origin/main` `1a0805e`（含 #44/#45/#46/#47）。
-> 修订对照见文末 §7；文中「本设计」与「本次不改」均指设计文档本身，产品代码改动在实现阶段进行。
+> 状态：已按第一轮审查 PR #48（commit `3a34a41`）阻塞项 B1–B9 与非阻塞建议 §二 1–8 修订（修订 v2，commit `784954c`）；第二轮复查通过（`REVIEW-ROUND2.md`）后的条件项 R1–R4 与注意点 R5/R6 由实现分支 `CaicaiNo/ck-s11-menu` 落地，实现记录与偏差见 §8（产品实现见该分支；本文档其余章节与 PR #48 合并版本 `c286f8a` 逐字一致，未改写）。
+> 分支：设计文档原分支 `CaicaiNo/ck-s11-menu-design`（PR #48，已合并）；实现分支 `CaicaiNo/ck-s11-menu`，基于 `origin/main` `d5a4f37`（含 #44/#45/#46/#47 与 PR #48）。
+> 修订对照见文末 §7；文中「本设计」与「本次不改」均指设计文档本身，产品代码改动见 §8。
+> 注：第一轮审查提到的「`shared/src/contracts.ts` 的 `errorCode` 列表」与代码不符：三个 `MENU_*` 错误码只登记在 `client/src/run-v2.ts` 的 `blockingCodes` 集合中，shared 契约没有错误码枚举。
+
 
 ## 1. 目标与问题
 
@@ -424,3 +426,21 @@ const pointTarget = object({
 | §二 6 `identifier` 录制来源 | **采纳（删除字段）**：`identifier` 与 `name`/`itemRole` 一并删除；`AXIdentifier` 是内部编号不稳定 | §2.1 |
 | §二 7 item 21 P0 gap detail 可观测性 | **不在本设计范围**（文档点明）；不阻塞，另立小任务 | §4 |
 | §二 8 `settleHeldPress` 首步前 / `menu_select` 首步后紧跟 gap | **采纳测试**：加「`menu_select` 为首步、其后紧跟 `decision: gap`」用例确认 `menu_select` 不被 startup 丢；`startupDropped` 语义不变 | §2.2、§5 |
+
+## 8. 实现记录（v4，实现期间与上文的偏差）
+
+实现按本文 v3 落地。以下几点在实现时与上文（§2.4 A / §5）的措辞不同，以此处为准：
+
+| 项 | 上文措辞 | 实际实现 | 原因 |
+| --- | --- | --- | --- |
+| 重读等待窗口 | 首次读 + 100 ms 间隔最多 20 次（写「共 2 s」，20×100 ms 实为 2 s 不含读取耗时）；每级一次重读 | `reread` 改为**墙钟预算** `menuRereadBudgetMs = 6000`，间隔 `menuRereadIntervalMs = 50`（`client/src/run-v2.ts`）；每次调用重新计时 | 慢读环境下按次数没有上界；按墙钟上限兜底。菜单栏与顶层项只在进入循环前等一次（`MENU_NOT_FOUND` 约 6 s，不重试）；中间级/末项等不到是 `MENU_ITEM_NOT_FOUND` 约 6 s 后进入下一轮重启（重启同样等顶层项），三轮最多约 24 s |
+| 崩溃式重试 | 「最多 2 轮完整重试」 | 总轮数 `round = 0..2`（3 轮，含首轮）；只有 `STALE_REF` / `ELEMENT_NOT_FOUND` / `ACTION_FAILED` / `DELIVERY_UNCERTAIN` / `NOT_DELIVERED` 可重启（`restartableFault`），其它 fault 立即上抛 | 稳定上界；`PERM_DENIED` 等重试无意义 |
+| 同名歧义 | 「失败」 | 顶层或任一级看到多个可见同名项立即 `MENU_ITEM_AMBIGUOUS`（不重试）；`openNow`（末项直读）多个同名同样立即阻塞 | 歧义不是瞬时状态，重试只会把阻塞拖成超时 |
+| 最终结果码 | 「`STALE_REF` / `ACTION_FAILED` 归 failed，找不到/歧义归 blocked」 | `MENU_NOT_FOUND` / `MENU_ITEM_NOT_FOUND` / `MENU_ITEM_AMBIGUOUS` 在 `blockingCodes` → `blocked`；三轮都因可重启 fault 失败时按最后一个 fault 上报（如 `ACTION_FAILED` / `NOT_DELIVERED` → `failed`），其它阻塞码（如 `PERM_DENIED`）由既有 `blockingCodes` 决定 `blocked` | 与报告条目语义一致 |
+| `menu_select` 激活 | 激活 app：`resolver.activateApp` | 实现新增 `ScopeResolver.activateMenuBar(app)`（`client/src/scope.ts`）：`requireRunning(app)` 后调 identity 的 `activate`（LaunchServices 激活并校验仍是同一实例），**不**走 `activateApp` 的窗口 `focusWindow` 兜底、**不**设置 `expectedForeground`；随后 `snapshotSurface('menubar', { app })`。`activateApp` 的兜底会挑一个 `isActivationWindow` 并 `focusWindow`（且置 `expectedForeground`），与 2.4 A「自身不设 `expectedForeground`」冲突 | 符合 R5；不抢焦点、不消费 `pendingWindowSwitch`；单测断言 `open(activate)` 先于菜单读取、菜单步骤自身不调 `focusWindow`。真机若 `activate` 后前台 app 未切换（罕见），下一次读取会报 `MENU_NOT_FOUND`（不盲按），真机用例 2 复核 |
+| 物理点回退（`AXPress` 失败 → bounds 中心） | 「`AXPress` 失败 → 物理点 bounds 中心」 | 依赖驱动 `click(ref)` 自身语义（`Accessibility.swift` 的 AXPress 优先、失败时该 App 内 bounds 中心物理点击并返回 `delivered_unverified`）；`menuSelectStep` 只调 `click(ref)` 并透传 `delivery`，不自行 `clickPoint` | 与既有点击路径一致；物理点击仍需 `--headed`，由驱动/回放参数决定 |
+| `workbench-edit` 插入 | 「`insertableKinds` 不加 `menu_select`」 | 已实现：`insertStep` 对 `menu_select` 报 `STEP_KIND_NOT_INSERTABLE`；`updateStep({menuPath})` 就地编辑并报 `INVALID_MENU_PATH` | — |
+| `pointTarget.confirmed` 编辑清除 | 「`applyStepPatch`/`mergeScope`/`mergeElement` 编辑即清除」 | `updateStep` 在 `target` / `scope` / `button` / `count` 任一被改时 `delete next.target.confirmed`（`setTarget` 把点改成元素也清除）；`confirmPoint` 写 `{by, at, stepDigest}` | — |
+| `confirmForeground` 的完整条件 | 「`role: 'sheet'`、同 pid、`isFocused === true`、`ownerWindowNumber === binding.windowNumber`」 | 实现另加「`binding.processInstance` 与 `focused.processInstance` 都存在时必须相等」（`isOwnSheetSurface`） | 同 pid 复用号（进程实例不同）的 sheet 不放行；缺失按现有规则（与 `processInstance` 类型可能不同：Swift 数字 / JS 字符串，只在都存在时比较） |
+| Swift 纯函数单测 | 「`recording-pointer-tests.swift` / `recording-focus-tests.swift` / `focus-evidence-tests.swift`」 | 新增用例全部在 `client/test/recording-focus-tests.swift`（`onFocusedSurface` 3 例、`CellLabel.resolve` 3 例、`MenuPath.collect` 3 例；现有 7 例保留，共 16/16）；`recording-pointer-tests.swift` 未新增（109/109 保持）；不存在 `focus-evidence-tests.swift` | `MenuPath.collect` 最多保留 4 个标题（点击项 + 其上级 3 级），更上面的层级只置 `truncated` |
+| 真机 §6 12 例 | 真机验收 | **全部未执行**：本轮只做离线项；桌面占用须经协调者排期后另行执行 | 项目纪律：不自行占用桌面 |

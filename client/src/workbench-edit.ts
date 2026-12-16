@@ -8,7 +8,9 @@ import type {
 } from '@cuekeeper/shared/contracts-v2';
 import { writeFileAtomic, writeNew } from './files.js';
 import { planBuiltinInsertion } from './builtin-behaviors.js';
-import { hashFlowV2, isFlowV2, validateFlowV2 } from '@cuekeeper/shared/flow-v2';
+import {
+  confirmationTimestamp, hashFlowV2, isFlowV2, pointConfirmDigest, validateFlowV2,
+} from '@cuekeeper/shared/flow-v2';
 
 // The pure editing layer behind the workbench timeline. It loads a v2 flow,
 // applies validated edits with undo/redo, and writes a new revision without
@@ -33,8 +35,12 @@ function referencedApps(flow: FlowV2): Set<string> {
   };
   for (const step of flow.steps) {
     if (step.kind === 'gap' || step.kind === 'shell') continue;
+    // A menu selection, a checkpoint and a surface press belong to an app
+    // even though they are not a plain window scope: their app must keep its
+    // pinned path when other steps are deleted.
     add(step.scope);
     add((step as { focusAfter?: Scope }).focusAfter);
+    if (step.kind === 'manual_checkpoint') add(step.resume.scope);
   }
   return apps;
 }
@@ -121,6 +127,8 @@ export type StepPatch = Partial<{
   amount: number;
   direction: 'up' | 'down' | 'left' | 'right';
   ime: boolean;
+  /** The menu path of a `menu_select` step: top-level title first, chosen item last. */
+  menuPath: string[];
 }>;
 
 /** The contract P3 consumes; every operation is one undoable edit. */
@@ -132,7 +140,13 @@ export type EditOp =
   | {
     kind: 'assert'; afterStepId: string;
     check: AssertCheckV2 | FileExistsCheck | ProcessRunningCheck;
-  };
+  }
+  /**
+   * Stamp a coordinate click as confirmed by the operator. The digest covers
+   * only this step's own scope and click parameters; it is an audit/UX marker
+   * that lets the dry run pass this step, never a security boundary.
+   */
+  | { kind: 'confirm_point'; id: string; at?: string };
 
 export type EditResult =
   | { ok: true; flow: FlowV2 }
@@ -192,8 +206,13 @@ const insertableKinds = new Set([
 const patchFields = new Set([
   'scope', 'target', 'from', 'to', 'focusAfter', 'text', 'input', 'key', 'modifiers',
   'check', 'timeoutMs', 'count', 'button', 'durationMs', 'deltaX', 'deltaY', 'amount',
-  'direction', 'ime',
+  'direction', 'ime', 'menuPath',
 ]);
+// `menu_select` is edited in place but never inserted: a hand-inserted step
+// would start with no menu up to press, and the only honest menu path is the
+// one the recording saw.
+const menuPathMin = 2;
+const menuPathMax = 4;
 const bundleIdPattern = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/;
 const windowKeyPattern = /^[a-z][a-z0-9_-]{0,63}$/;
 const parameterPattern = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
@@ -603,7 +622,17 @@ function applyStepPatch(draft: FlowV2, index: number, patch: StepPatch) {
     if (patch.focusAfter === null) delete next.focusAfter;
     else next.focusAfter = clone(patch.focusAfter);
   }
+  if (patch.menuPath !== undefined) {
+    if (step.kind !== 'menu_select') {
+      throw new EditError('FIELD_NOT_ON_STEP', `menuPath does not belong to a ${step.kind} step`, {
+        stepId: id, field: 'menuPath',
+      });
+    }
+    next.menuPath = validatedMenuPath(patch.menuPath, id);
+  }
   if (patch.target !== undefined) {
+    // A new target replaces the old one wholesale: a point target's
+    // confirmation belongs to the old coordinates and is never carried over.
     next.target = mergeElement((step as unknown as Record<string, unknown>).target, patch.target, id, 'target');
     // A recorded hover point belongs to the element it was recorded on. Once the
     // step points somewhere else (or a hand-edit corrects the locator), that
@@ -649,8 +678,79 @@ function applyStepPatch(draft: FlowV2, index: number, patch: StepPatch) {
   for (const key of passthrough) {
     if (patch[key] !== undefined) next[key] = clone(patch[key]);
   }
+  if (step.kind === 'click' && step.target.kind === 'point' &&
+      (patch.target !== undefined || patch.scope !== undefined ||
+        patch.button !== undefined || patch.count !== undefined) &&
+      isRecord(next.target)) {
+    // Editing anything the confirmation digest covers invalidates it at once;
+    // a hand-edited file that keeps a stale confirmation is caught by the
+    // digest check instead (confirmedPointState reports it 'stale').
+    delete next.target.confirmed;
+  }
   draft.steps[index] = next as unknown as StepV2;
   if (oldInput !== undefined) pruneInput(draft, oldInput);
+}
+
+/** Validate a menu path edit with the same rules the contract enforces. */
+function validatedMenuPath(input: unknown, stepId: string): string[] {
+  if (!Array.isArray(input) || !input.every(item => typeof item === 'string')) {
+    throw new EditError('INVALID_MENU_PATH', 'menuPath must be a list of menu titles', {
+      stepId, field: 'menuPath',
+    });
+  }
+  if (input.length < menuPathMin || input.length > menuPathMax) {
+    throw new EditError('INVALID_MENU_PATH',
+      `menuPath needs ${menuPathMin} to ${menuPathMax} levels (menu bar item first, chosen item last)`,
+      { stepId, field: 'menuPath' });
+  }
+  for (const [level, title] of input.entries()) {
+    if (!title.length || title.length > 256) {
+      throw new EditError('INVALID_MENU_PATH', `menuPath level ${level} must be 1-256 characters`, {
+        stepId, field: `menuPath[${level}]`,
+      });
+    }
+    if (level > 0 && title === input[level - 1]) {
+      throw new EditError('INVALID_MENU_PATH', `menuPath level ${level} repeats the level above`, {
+        stepId, field: `menuPath[${level}]`,
+      });
+    }
+  }
+  return [...input] as string[];
+}
+
+/**
+ * Confirm one coordinate click. Only a non-secure click with a point target
+ * can be confirmed; the stamped digest is what the dry run checks.
+ */
+function applyPointConfirmation(draft: FlowV2, id: string, at?: string) {
+  const index = stepIndex(draft, id);
+  const step = draft.steps[index];
+  if (step.kind !== 'click' || step.target.kind !== 'point') {
+    throw new EditError('NOT_A_POINT_CLICK', 'only a click with a point target can be confirmed', {
+      stepId: id, field: 'target',
+    });
+  }
+  if (step.secure === true) {
+    throw new EditError('SECURE_POINT_NOT_CONFIRMABLE',
+      'a secure click follows the authorization rule and takes no coordinate confirmation', {
+        stepId: id, field: 'target',
+      });
+  }
+  const stamp = at ?? confirmationTimestamp();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(stamp) || Number.isNaN(Date.parse(stamp))) {
+    throw new EditError('INVALID_CONFIRM_TIME', 'confirmation time must be UTC with millisecond precision', {
+      stepId: id, field: 'target.confirmed.at',
+    });
+  }
+  const next = clone(step) as Extract<StepV2, { kind: 'click' }>;
+  const point: [number, number] = [step.target.point[0], step.target.point[1]];
+  next.target = {
+    kind: 'point',
+    point,
+    confirmed: { by: 'operator', at: stamp, stepDigest: pointConfirmDigest({ ...next, target: { kind: 'point', point } }) },
+  };
+  draft.steps[index] = next;
+  return (next.target as Extract<typeof next.target, { kind: 'point' }>).confirmed;
 }
 
 function stepIndex(flow: FlowV2, id: string): number {
@@ -903,6 +1003,14 @@ export class EditableFlowV2 {
     return this.updateStep(id, { target });
   }
 
+  /** Confirm one coordinate click as the operator; see `confirm_point`. */
+  confirmPoint(id: string, at?: string): FlowV2 {
+    return this.commit(draft => {
+      applyPointConfirmation(draft, id, at);
+      return clone(draft);
+    });
+  }
+
   /** Change one step's app/window scope, rebuilding a key when the app changes. */
   setScope(id: string, scope: ScopePatch): FlowV2 {
     return this.updateStep(id, { scope });
@@ -1035,6 +1143,12 @@ export class EditableFlowV2 {
         case 'move': this.moveStep(op.id, op.toIndex); break;
         case 'insert': this.insertStep(op.index, op.step); break;
         case 'assert': this.addAssert(op.afterStepId, op.check); break;
+        case 'confirm_point':
+          this.commit(draft => {
+            applyPointConfirmation(draft, op.id, op.at);
+            return clone(draft);
+          });
+          break;
         default: throw new EditError('UNKNOWN_OP', `unknown edit operation ${(op as { kind?: unknown }).kind as string}`);
       }
       return { ok: true, flow: clone(this.state) };

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct RecordingFocusTests {
@@ -10,7 +11,16 @@ struct RecordingFocusTests {
         aSheetIsASurfaceOfTheWindowThatOwnsIt()
         anUntitledSurfaceIsNotANewWindow()
         anOnlyUntitledWindowKeepsItsOwnScope()
-        print("Recording focus: 7/7 passed")
+        aSheetHitIsOnTheFocusedSurface()
+        aHitOnAnotherWindowOrProcessIsNotFocused()
+        aBackgroundSheetIsNotInTheFocusedSet()
+        anAnonymousCellIsNamedFromItsRow()
+        cellLabelPrefersTheRowLabelOverTheCellName()
+        anUnnamedCellResolvesToNil()
+        aMenuPathRunsFromTheBarItemToTheItem()
+        aDeepMenuPathIsTruncatedAtFourLevels()
+        aMenuPathNeedsTheMenuBarAndTitledLevels()
+        print("Recording focus: 16/16 passed")
     }
 
     /// Finder's inline rename field makes the window probe fail. The app and its
@@ -91,5 +101,195 @@ struct RecordingFocusTests {
         let untitledMain = FocusEvidence.isTransientSurface(
             role: "AXWindow", subrole: nil, title: "  ", mainTitle: nil, isMainWindow: false)
         precondition(!untitledMain, "an untitled window without a titled owner lost its scope")
+    }
+
+    // MARK: - s11: focused surface (sheet fold)
+
+    /// A click that lands on the sheet's own CGWindow (its number is in the
+    /// focused sheet set the probe resolved) is as focused as the host window.
+    static func aSheetHitIsOnTheFocusedSurface() {
+        let onSheet = FocusEvidence.onFocusedSurface(
+            stackWindow: 13746, focusWindow: 13316, sheetNumbers: [13746], stackPid: 601, focusPid: 601)
+        precondition(onSheet, "a hit on the focused sheet was not on the focused surface")
+        let onHost = FocusEvidence.onFocusedSurface(
+            stackWindow: 13316, focusWindow: 13316, sheetNumbers: [], stackPid: 601, focusPid: 601)
+        precondition(onHost, "a hit on the host window was not on the focused surface")
+    }
+
+    /// A hit on a window number outside the focused surface, from another
+    /// process, or a missing pid or window number is never focused.
+    static func aHitOnAnotherWindowOrProcessIsNotFocused() {
+        let elsewhere = FocusEvidence.onFocusedSurface(
+            stackWindow: 13761, focusWindow: 13316, sheetNumbers: [13746], stackPid: 601, focusPid: 601)
+        precondition(!elsewhere, "a hit on another window counted as focused")
+        let otherPid = FocusEvidence.onFocusedSurface(
+            stackWindow: 13746, focusWindow: 13316, sheetNumbers: [13746], stackPid: 777, focusPid: 601)
+        precondition(!otherPid, "a hit from another process counted as focused")
+        let noStack = FocusEvidence.onFocusedSurface(
+            stackWindow: nil, focusWindow: 13316, sheetNumbers: [13746], stackPid: 601, focusPid: 601)
+        precondition(!noStack, "a missing stack window counted as focused")
+        let noFocus = FocusEvidence.onFocusedSurface(
+            stackWindow: 13746, focusWindow: nil, sheetNumbers: [13746], stackPid: 601, focusPid: nil)
+        precondition(!noFocus, "a missing focus pid counted as focused")
+    }
+
+    /// Sheet numbers are only resolved while the sheet holds the focus; when
+    /// the host window is focused (or the app is in the background) the set is
+    /// empty and a sheet hit never qualifies.
+    static func aBackgroundSheetIsNotInTheFocusedSet() {
+        let behind = FocusEvidence.onFocusedSurface(
+            stackWindow: 13746, focusWindow: 13316, sheetNumbers: [], stackPid: 601, focusPid: 601)
+        precondition(!behind, "a sheet hit qualified while the sheet was not focused")
+        let hostHit = FocusEvidence.onFocusedSurface(
+            stackWindow: 13316, focusWindow: 13316, sheetNumbers: [], stackPid: 601, focusPid: 601)
+        precondition(hostHit, "the host window hit stopped qualifying")
+    }
+
+    // MARK: - s11: anonymous AXCell label
+
+    /// The NSOpenPanel row cell has no name of its own; the row's named
+    /// static text ("下载") names it.
+    static func anAnonymousCellIsNamedFromItsRow() {
+        let label = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: nil, bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: "下载", bounds: CGRect(x: 360, y: 468, width: 80, height: 16)),
+            CellLabel.Candidate(role: "AXCell", name: nil),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(label == "下载", "an anonymous cell was named \(String(describing: label))")
+    }
+
+    /// Priority: (a) a named cell/static text/text field of the row, then (b)
+    /// the row's own value/title, then (c) a static text covering the cell,
+    /// then (d) the cell's own name. The row label wins over an overlapping
+    /// covering label and the cell's own name.
+    static func cellLabelPrefersTheRowLabelOverTheCellName() {
+        // (a) a named text field in the row beats the row's own value.
+        let field = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXRow", name: "Row value"),
+            CellLabel.Candidate(role: "AXTextField", name: "文件名"),
+            CellLabel.Candidate(role: "AXCell", name: "Cell name"),
+        ])
+        precondition(field == "文件名", "the row ordering changed: \(String(describing: field))")
+        // (b) the row value is used when no child is named; a child with empty name does not block it.
+        let rowValue = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXOutlineRow", name: "下载项"),
+            CellLabel.Candidate(role: "AXCell", name: "  "),
+        ])
+        precondition(rowValue == "下载项", "the row value was not used: \(String(describing: rowValue))")
+        // (c) an unnamed cell with a covering static text sibling (not in the row).
+        let covering = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: nil, bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: "下载", bounds: CGRect(x: 340, y: 460, width: 120, height: 30)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(covering == "下载", "the covering label was not used: \(String(describing: covering))")
+        // Priority: the cell's own name wins over a covering static text; a
+        // static text that does not intersect the cell bounds is ignored when
+        // the cell is named through its own value.
+        let namedCell = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: "单元格名", bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: "别的", bounds: CGRect(x: 340, y: 460, width: 120, height: 30)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(namedCell == "单元格名", "the named cell lost to the covering label: \(String(describing: namedCell))")
+        let noCover = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: nil, bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXStaticText", name: nil, bounds: CGRect(x: 340, y: 460, width: 120, height: 30)),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(noCover == nil, "an unnamed covering label named the cell: \(String(describing: noCover))")
+    }
+
+    /// A cell with no named candidate and no covering label stays unnamed: the
+    /// caller keeps the anonymous hit instead of inventing a label.
+    static func anUnnamedCellResolvesToNil() {
+        let unnamed = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXCell", name: "", bounds: CGRect(x: 350, y: 466, width: 200, height: 20)),
+            CellLabel.Candidate(role: "AXGroup", name: "容器"),
+            CellLabel.Candidate(role: nil, name: "无角色"),
+        ], cellBounds: CGRect(x: 350, y: 466, width: 200, height: 20))
+        precondition(unnamed == nil, "an unnamed cell got a label \(String(describing: unnamed))")
+        let tooLong = CellLabel.resolve(candidates: [
+            CellLabel.Candidate(role: "AXStaticText", name: String(repeating: "长", count: 257)),
+        ])
+        precondition(tooLong == nil, "an over-long label was accepted")
+    }
+
+    // MARK: - s11: menu path
+
+    /// [clicked item, …ancestors upward] -> path from the top-level bar item to
+    /// the chosen item. A context menu that never reaches the menu bar yields nil.
+    static func aMenuPathRunsFromTheBarItemToTheItem() {
+        let path = MenuPath.collect(item: "Open Folder", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuBarItem", title: "File"),
+            (role: "AXMenuBar", title: nil),
+            (role: "AXApplication", title: "TextEdit"),
+        ])
+        precondition(path?.path == ["File", "Open Folder"] && path?.truncated == false,
+            "menu path was \(String(describing: path))")
+        let submenu = MenuPath.collect(item: "As PDF", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "Export"),
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuBarItem", title: "File"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(submenu?.path == ["File", "Export", "As PDF"] && submenu?.truncated == false,
+            "submenu path was \(String(describing: submenu))")
+        let context = MenuPath.collect(item: "Rename", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXApplication", title: "Finder"),
+        ])
+        precondition(context == nil, "a context menu got a menu bar path \(String(describing: context))")
+    }
+
+    /// Four levels is the limit: a fifth level sets truncated and keeps the
+    /// four titles (the item plus the three levels above it).
+    static func aDeepMenuPathIsTruncatedAtFourLevels() {
+        let deep = MenuPath.collect(item: "E", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "D"),
+            (role: "AXMenuItem", title: "C"),
+            (role: "AXMenuItem", title: "B"),
+            (role: "AXMenuBarItem", title: "A"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        // The deepest four titles are kept (item plus the three levels just above it);
+        // the bar item A is the fifth and only sets truncated.
+        precondition(deep?.path == ["B", "C", "D", "E"] && deep?.truncated == true,
+            "a five-level path was \(String(describing: deep))")
+        let fiveFromBar = MenuPath.collect(item: "F", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "E"),
+            (role: "AXMenuItem", title: "D"),
+            (role: "AXMenuItem", title: "C"),
+            (role: "AXMenuBarItem", title: "B"),
+            (role: "AXMenuItem", title: "A"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(fiveFromBar?.path == ["C", "D", "E", "F"] && fiveFromBar?.truncated == true,
+            "a deeper path was \(String(describing: fiveFromBar))")
+        let exact = MenuPath.collect(item: "D", ancestors: [
+            (role: "AXMenu", title: nil),
+            (role: "AXMenuItem", title: "C"),
+            (role: "AXMenuItem", title: "B"),
+            (role: "AXMenuBarItem", title: "A"),
+            (role: "AXMenuBar", title: nil),
+        ])
+        precondition(exact?.path == ["A", "B", "C", "D"] && exact?.truncated == false,
+            "a four-level path was \(String(describing: exact))")
+    }
+
+    /// An empty title at any level, a single-level path, or a chain without a
+    /// menu bar yields no path.
+    static func aMenuPathNeedsTheMenuBarAndTitledLevels() {
+        let emptyItem = MenuPath.collect(item: "  ", ancestors: [
+            (role: "AXMenuBarItem", title: "File"), (role: "AXMenuBar", title: nil),
+        ])
+        precondition(emptyItem == nil, "an untitled item got a path")
+        let emptyLevel = MenuPath.collect(item: "Open", ancestors: [
+            (role: "AXMenuItem", title: ""), (role: "AXMenuBarItem", title: "File"), (role: "AXMenuBar", title: nil),
+        ])
+        precondition(emptyLevel == nil, "an empty level was skipped: \(String(describing: emptyLevel))")
+        let oneLevel = MenuPath.collect(item: "Open", ancestors: [(role: "AXMenuBar", title: nil)])
+        precondition(oneLevel == nil, "a one-level path was returned")
     }
 }

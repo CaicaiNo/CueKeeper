@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import { Fault, object, parseSnapshot } from '@cuekeeper/shared/locator';
 import type { Snapshot } from '@cuekeeper/shared/locator';
+import { windowRole } from './desktop.js';
 import type { DisplayInfo, RunningApp, SnapshotScope, WindowInfo } from './desktop.js';
 
 export const swiftDriverVersion = '0.1.0';
@@ -141,6 +142,9 @@ export class SwiftDriverClient {
         ...(typeof window.app === 'string' && window.app ? { bundleId: window.app } : {}),
         ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
         ...(typeof window.minimized === 'boolean' ? { minimized: window.minimized } : {}),
+        ...(windowRole(window.role) === undefined ? {} : { role: windowRole(window.role) }),
+        ...(positive(window.owner_window_number ?? window.ownerWindowNumber) === undefined
+          ? {} : { ownerWindowNumber: positive(window.owner_window_number ?? window.ownerWindowNumber) }),
         ...(bounds(window.bounds) === undefined ? {} : { bounds: bounds(window.bounds) }),
       };
       return window_;

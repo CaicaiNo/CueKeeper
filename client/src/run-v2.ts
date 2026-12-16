@@ -17,7 +17,7 @@ import type { Delivery } from '@cuekeeper/shared/contracts';
 import { appPathsFor } from './apps.js';
 import { DesktopFault } from './desktop.js';
 import type { ClickOptions, Desktop, DragEndpoint, HoverBounds, SnapshotScope, WindowInfo } from './desktop.js';
-import { flowApps, parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from '@cuekeeper/shared/flow-v2';
+import { flowApps, menuSelectFromStep, parseFlowV2, stepSupportsWindowFallback, windowFallbackLocators } from '@cuekeeper/shared/flow-v2';
 import { InstallState } from './install-state.js';
 import type { InstallStateDeps } from './install-state.js';
 import type { InputSourceManager } from './ime.js';
@@ -119,13 +119,20 @@ const blockingCodes = new Set([
   'COMMAND_TIMEOUT', 'TIMEOUT', 'DESKTOP_DEPENDENCY', 'UNSUPPORTED_PLATFORM',
   'DOWNLOAD_PATH_INVALID', 'DOWNLOAD_NOT_FOUND', 'DOWNLOAD_INCOMPLETE',
   'DOWNLOAD_AMBIGUOUS', 'PROCESS_MISMATCH',
+  'MENU_NOT_FOUND', 'MENU_ITEM_NOT_FOUND', 'MENU_ITEM_AMBIGUOUS',
 ]);
 
 // Steps that deliver input to the desktop. Before each one the run re-reads the
 // system secure input flag: an unplanned password prompt stops the step.
 const inputKinds = new Set<StepV2['kind']>([
-  'click', 'type', 'key', 'scroll', 'drag', 'hover', 'paste',
+  'click', 'type', 'key', 'scroll', 'drag', 'hover', 'paste', 'menu_select',
 ]);
+
+// A menu that is opening or the run is waiting on is re-read within this
+// wall-clock budget; a menu that is missing or unreadable for longer is
+// reported as MENU_NOT_FOUND / MENU_ITEM_NOT_FOUND rather than waited on.
+const menuRereadBudgetMs = 6000;
+const menuRereadIntervalMs = 50;
 
 const transientWaitCodes = new Set(['NOT_FOUND', 'WINDOW_NOT_FOUND', 'APP_NOT_FOUND', 'INCOMPLETE_TREE']);
 
@@ -535,7 +542,9 @@ const readinessTransientCodes = new Set([...transientWaitCodes, 'WINDOW_CHANGED'
  */
 function switchesWindow(step: StepV2): boolean {
   if (step.kind === 'activate_app' || step.kind === 'focus_window') return true;
-  if (step.kind === 'wait' || step.kind === 'hover') return false;
+  // A menu selection presses a menu bar item; it declares no hand-off and
+  // does not take the readiness gate from the step that follows.
+  if (step.kind === 'wait' || step.kind === 'hover' || step.kind === 'menu_select') return false;
   return (step as { focusAfter?: Scope }).focusAfter !== undefined;
 }
 
@@ -2206,6 +2215,211 @@ class StepRunner {
     return delivery === undefined ? {} : { delivery };
   }
 
+  /**
+   * Replays a `menu_select` step: activates the app that owns the menu bar and
+   * selects the item named by `menuPath` through the app's own `AXMenuBar`.
+   *
+   * A closed submenu still contributes its items to the accessibility tree but
+   * they carry no bounds. The main path therefore expands one level at a time:
+   * press the level's item through the driver (AXPress first, a physical click
+   * on its own bounds centre when the press is refused), re-read the menu bar
+   * from the top — every `snapshotSurface('menubar')` read invalidates the
+   * previous refs — and continue in the new snapshot. The shortcut path presses
+   * the final item directly only when it already carries bounds in the
+   * snapshot that was just read, which means its submenu is already open. A
+   * node without bounds is never pressed or clicked.
+   *
+   * The menu path is matched level by level: the name of each level must equal
+   * the recorded title exactly. No fuzzy match and no localisation guess is
+   * made; a name that changed raises MENU_ITEM_NOT_FOUND for the operator to
+   * fix in the workbench. Invisible or disabled items do not take part in the
+   * choice; more than one visible item with the same title is MENU_ITEM_AMBIGUOUS.
+   *
+   * The step is not readiness-gated and leaves `pendingWindowSwitch` alone: it
+   * does not declare a window hand-off. The activation runs without a
+   * `focusAfter`, so it does not set the expected foreground; the next window
+   * step's confirmForeground brings its bound window forward when needed.
+   */
+  private async menuSelectStep(
+    step: Pick<Extract<StepV2, { kind: 'menu_select' }>, 'scope' | 'menuPath'>,
+  ): Promise<StepOutcome> {
+    const app = step.scope.app;
+    const path = [...step.menuPath];
+    const label = path.join(' › ');
+    // The app must be running; a menu selection never launches it. The driver
+    // reads the main menu bar of the frontmost application, so the app's menu
+    // bar is brought to the front first. Unlike an `activate_app` step this
+    // never sets the expected foreground and never raises a window: the next
+    // window step's confirmForeground raises its own bound window.
+    await this.resolver.activateMenuBar(app);
+    const readMenuBar = async (): Promise<Snapshot | undefined> => {
+      try {
+        return await this.desktop.snapshotSurface('menubar', { app });
+      } catch {
+        return undefined;
+      }
+    };
+    // Re-reads the menu bar until `accept` holds. Every read is a new snapshot
+    // with new refs; refs from an earlier read are never used again. The wait
+    // is bounded by wall-clock time so a step never lingers unboundedly on a
+    // menu that does not respond, whatever the cost of each read; the very
+    // first read counts toward that budget too.
+    const reread = async (accept: (snapshot: Snapshot) => boolean): Promise<Snapshot | undefined> => {
+      const deadlineAt = performance.now() + menuRereadBudgetMs;
+      for (;;) {
+        const snapshot = await readMenuBar();
+        if (snapshot && accept(snapshot)) return snapshot;
+        if (performance.now() >= deadlineAt || this.signal?.aborted) return undefined;
+        await sleep(menuRereadIntervalMs, undefined, { signal: this.signal });
+      }
+    };
+    const visibleNode = (node: Node): boolean =>
+      node.bounds !== undefined && node.bounds.width > 0 && node.bounds.height > 0 &&
+      !node.states.includes('hidden') && !node.states.includes('disabled');
+    const named = (node: Node, title: string): boolean => node.name === title || node.value === title;
+    // The visible menu bar items and menu items that carry `title`. Disabled,
+    // hidden items and items of a closed submenu (no bounds) do not count.
+    const shown = (snapshot: Snapshot, title: string, role: 'menubaritem' | 'menuitem') =>
+      flatten(snapshot.tree).filter(({ node }) => node.role === role && named(node, title) && visibleNode(node));
+
+    // The menu bar and its top-level item are waited for once, across the
+    // whole reread budget: a bar that never answers or has no item titled
+    // menuPath[0] is MENU_NOT_FOUND, not a changing menu to retry. A menu bar
+    // that is still being rebuilt right after activation is re-read within
+    // that budget.
+    let snapshot = await reread(current => shown(current, path[0], 'menubaritem').length > 0);
+    if (!snapshot) {
+      throw new Fault('MENU_NOT_FOUND',
+        `The menu bar of ${app} could not be read or has no visible item titled "${path[0]}" (menu ${label})`);
+    }
+    let lastFault: Fault | undefined;
+    // A stale ref or a refused press means the menu closed or changed under
+    // the run. Starting again from the top is bounded: the activation is not
+    // repeated.
+    for (let round = 0; round < 3; round += 1) {
+      if (round > 0) {
+        const fresh = await reread(current => shown(current, path[0], 'menubaritem').length > 0);
+        if (!fresh) {
+          lastFault = new Fault('MENU_NOT_FOUND',
+            `The menu bar of ${app} no longer shows the item titled "${path[0]}" (menu ${label})`);
+          break;
+        }
+        snapshot = fresh;
+      }
+      let top = shown(snapshot, path[0], 'menubaritem');
+      if (top.length > 1) {
+        throw new Fault('MENU_ITEM_AMBIGUOUS',
+          `The menu bar of ${app} shows ${top.length} items titled "${path[0]}" (menu ${label})`);
+      }
+
+      // Shortcut path: the final item already carries bounds in this snapshot
+      // (its submenu is open), so it is pressed directly without expanding
+      // the levels above again. The final item is always a menu item inside a
+      // menu; a top-level bar item alone names nothing to select.
+      const last = path[path.length - 1];
+      const openNow = shown(snapshot, last, 'menuitem');
+      if (openNow.length > 1) {
+        // Two visible items share the final title: never guess between them.
+        throw new Fault('MENU_ITEM_AMBIGUOUS',
+          `Menu ${label}: ${openNow.length} visible items are titled "${last}"`);
+      }
+      if (openNow.length === 1) {
+        const result = await this.pressMenuNode(openNow[0].node);
+        if (result.outcome) return this.menuSelectOutcome(label, result.outcome);
+        if (result.fault !== undefined && !this.restartableFault(result.fault)) {
+          throw result.fault;
+        }
+        lastFault = result.fault;
+        continue;
+      }
+
+      // Main path: expand one level at a time. Level 0 is the menu bar item,
+      // which is visible already; pressing it opens its menu.
+      let current = top[0].node;
+      let restarted = false;
+      for (let level = 0; level < path.length - 1; level += 1) {
+        const pressed = await this.pressMenuNode(current);
+        if (!pressed.outcome) {
+          if (pressed.fault !== undefined && !this.restartableFault(pressed.fault)) throw pressed.fault;
+          lastFault = pressed.fault;
+          restarted = true;
+          break;
+        }
+        const nextTitle = path[level + 1];
+        const isLast = level + 1 === path.length - 1;
+        // Every deeper level is an AXMenuItem inside the opened menu.
+        const nextRole = 'menuitem' as const;
+        // The shortcut path at the top of a round runs only when the final
+        // item is the one shown; an intermediate level is always matched here
+        // by its own title, so its uniqueness is checked explicitly.
+        const fresh = await reread(candidate => shown(candidate, nextTitle, nextRole).length > 0);
+        if (!fresh) {
+          lastFault = new Fault('MENU_ITEM_NOT_FOUND',
+            `Menu ${label}: level ${level + 1} "${nextTitle}" did not appear after opening "${path[level]}"`);
+          restarted = true;
+          break;
+        }
+        const next = shown(fresh, nextTitle, nextRole);
+        if (next.length > 1) {
+          throw new Fault('MENU_ITEM_AMBIGUOUS',
+            `Menu ${label}: level ${level + 1} shows ${next.length} visible items titled "${nextTitle}"`);
+        }
+        if (isLast) {
+          const result = await this.pressMenuNode(next[0].node);
+          if (result.outcome) return this.menuSelectOutcome(label, result.outcome);
+          if (result.fault !== undefined && !this.restartableFault(result.fault)) throw result.fault;
+          lastFault = result.fault;
+          restarted = true;
+          break;
+        }
+        current = next[0].node;
+      }
+      if (restarted) continue;
+    }
+    throw lastFault ?? new Fault('MENU_ITEM_NOT_FOUND',
+      `Menu ${label} could not be selected in ${app}; the menu bar kept changing`);
+  }
+
+  /** The report entry of a pressed menu item: the delivery stays in `delivery`. */
+  private menuSelectOutcome(label: string, outcome: StepOutcome): StepOutcome {
+    // Let the menu close before the next step reads the window the selection
+    // acts on. A menu that is already gone answers at once.
+    return { ...outcome, message: `menu ${label}` };
+  }
+
+  /**
+   * Whether a failed press may be retried from the top of the menu bar in a
+   * later round. A stale reference or a press the helper refused on a
+   * control (the menu closed or changed under the run) can be retried; any
+   * other failure fails the step at once.
+   */
+  private restartableFault(fault: Fault): boolean {
+    return ['STALE_REF', 'ELEMENT_NOT_FOUND', 'ACTION_FAILED', 'DELIVERY_UNCERTAIN', 'NOT_DELIVERED'].includes(fault.code);
+  }
+
+  /**
+   * Presses one menu node from the snapshot it was read in. The driver's
+   * `click(ref)` performs AXPress first and falls back to a physical click on
+   * the node's own bounds only when AXPress is refused; a node without bounds
+   * is never pressed.
+   */
+  private async pressMenuNode(node: Node): Promise<{ outcome?: StepOutcome; fault?: Fault }> {
+    if (node.ref === undefined) {
+      return { fault: new Fault('MENU_ITEM_NOT_FOUND', `Menu item "${node.name ?? ''}" carries no reference`) };
+    }
+    if (node.bounds === undefined || node.bounds.width <= 0 || node.bounds.height <= 0) {
+      return { fault: new Fault('MENU_ITEM_NOT_FOUND',
+        `Menu item "${node.name ?? ''}" is not expanded and has no bounds to press`) };
+    }
+    try {
+      const delivery = await this.desktop.click(node.ref, {});
+      return { outcome: delivery === undefined ? {} : { delivery } };
+    } catch (error) {
+      if (error instanceof Fault) return { fault: error };
+      throw error;
+    }
+  }
+
   private async dispatch(step: StepV2): Promise<StepOutcome> {
     switch (step.kind) {
       case 'launch_app':
@@ -2452,10 +2666,20 @@ class StepRunner {
         return this.assertStep(step);
       case 'shell':
         return this.shellStep(step);
+      case 'menu_select':
+        return this.menuSelectStep(step);
       case 'open_system_surface':
-      case 'surface_press':
         throw new Fault('SURFACE_UNSUPPORTED',
           'Dock, menu bar and Spotlight surfaces arrive with HAOC-116; this run does not guess their positions');
+      case 'surface_press': {
+        // An older flow wrote "press this item on the app menu bar" as a
+        // surface_press. It is the same action as menu_select; the step object
+        // itself is never rewritten, only viewed as the menu selection here.
+        const menu = menuSelectFromStep(step);
+        if (menu) return this.menuSelectStep(menu);
+        throw new Fault('SURFACE_UNSUPPORTED',
+          'Dock, menu bar and Spotlight surfaces arrive with HAOC-116; this run does not guess their positions');
+      }
       case 'manual_checkpoint':
         return this.checkpointStep(step);
       case 'gap':

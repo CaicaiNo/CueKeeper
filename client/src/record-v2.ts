@@ -898,6 +898,30 @@ export class GlobalRecording {
     }
 
     if (this.startupOpen && event.t > startupGraceMs) this.startupOpen = false;
+    // A click on a menu is not a window click and is handled before any window
+    // binding or startup-noise rule looks at it. The menu bar's own item opens
+    // the menu and is never a step; the menu item becomes a menu_select step.
+    const menuRole = event.kind === 'click' ? bareRole(nativeLabel(event.owner?.role) ?? '') : '';
+    if (menuRole === 'menubaritem') {
+      if (this.pendingGapClick) {
+        await this.settleReadLanded(this.pendingGapClick.binding);
+        this.flushPendingGap();
+      }
+      return;
+    }
+    if (menuRole === 'menuitem') {
+      await this.recordMenuSelect(event as Extract<CaptureEvent, { kind: 'click' }>);
+      return;
+    }
+    // A menu surface other than an item (the menu itself, a menu bar) is not a
+    // window click: unless its helper call could not attribute it to the app
+    // (a gap), the flow was left and came back to it — the gap rule that
+    // applies to any press that cannot be proven keeps it a gap.
+    if ((menuRole === 'menu' || menuRole === 'menubarmenu' || menuRole === 'menubar') &&
+        event.decision !== 'gap' && event.decision !== 'navigate') {
+      await this.recordMenuRoleGap(event as Extract<CaptureEvent, { kind: 'click' }>);
+      return;
+    }
     // Before the front window is provable, an event with no window at all is
     // startup noise (a click that dismissed a dialog, a queued gap); it must not
     // become the first thing the flow reports. A scope gap is dropped later
@@ -1148,6 +1172,86 @@ export class GlobalRecording {
     const history = binding.history ??= [];
     history.push({ snapshot, at, title: windowTitleOf(snapshot) ?? '' });
     if (history.length > windowTreeHistory) history.splice(0, history.length - windowTreeHistory);
+  }
+
+  /**
+   * Records a click on an AXMenuItem as a `menu_select` step: the app's menu
+   * bar and the titles from the top-level menu bar item down to the chosen
+   * item. The path comes from the helper, which walks the item's ancestors to
+   * the menu bar; a menu selection never binds a window, never takes a window
+   * key, and never moves the flow's current window or focus generation.
+   *
+   * A click that is not a record decision (the helper saw another app's menu or
+   * could not attribute it) is a scope gap like any other unprovable click. A
+   * path that is missing, shorter than two levels or truncated records no step,
+   * and no gap either: a click on a menu bar item or a too-deep item is not a
+   * window gap. A click whose app is missing or excluded is dropped before the
+   * first step and reported as outside a window after it, like a click that
+   * named no window.
+   */
+  private async recordMenuSelect(event: Extract<CaptureEvent, { kind: 'click' }>) {
+    const owner = event.owner;
+    if (event.decision !== 'record' || event.secure === true) {
+      if (!this.steps.length) {
+        this.startupDropped += 1;
+        return;
+      }
+      this.endBursts();
+      this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
+      return;
+    }
+    const menuPath = owner?.menuPath;
+    const menuRole = bareRole(nativeLabel(owner?.role) ?? '');
+    const hasMenuBarPath = owner?.menuPathTruncated === true || (Array.isArray(menuPath) && menuPath.length > 0);
+    if (menuRole === 'menuitem' && !hasMenuBarPath) {
+      // A menu item inside a context menu or a popup has no menu bar path: it
+      // belongs to the window that opened the menu and is recorded as an
+      // ordinary menu-item press of that window, exactly as before.
+      await this.onClick(event as Extract<CaptureEvent, { kind: 'click' }>);
+      return;
+    }
+    const app = owner?.app;
+    if (!app || !bundleIdPattern.test(app) || this.exclude.has(app)) {
+      if (!this.steps.length) {
+        this.startupDropped += 1;
+        return;
+      }
+      this.warn('CLICK_OUTSIDE_WINDOW',
+        'A menu item click was not recorded because it named no app that this flow can replay');
+      return;
+    }
+    if (owner?.menuPathTruncated === true) {
+      this.warn('MENU_PATH_TOO_DEEP',
+        'A menu item click was not recorded because its menu path is deeper than the four recorded levels');
+      return;
+    }
+    const path = owner?.menuPath;
+    // Fewer than two levels is a menu bar item without a chosen item; a path
+    // that is missing is not a selectable menu. Neither is a window gap.
+    if (!Array.isArray(path) || path.length < 2) return;
+    if (path.length > 4 || path.some(title => typeof title !== 'string' || !title.trim() || title.length > 256)) return;
+    // A held unprovable click from before is flushed first, so the timeline
+    // stays the user's order; the menu step never merges into a click anchor.
+    if (this.pendingGapClick) {
+      await this.settleReadLanded(this.pendingGapClick.binding);
+      this.flushPendingGap();
+    } else {
+      await this.settlePending();
+    }
+    this.endBursts();
+    this.push({
+      kind: 'menu_select', scope: { kind: 'app', app }, menuPath: [...path],
+    } as unknown as StepDraft);
+  }
+
+  /** Records the existing menu-gap rule for a menu role that is not a menu item. */
+  private async recordMenuRoleGap(event: Extract<CaptureEvent, { kind: 'click' }>) {
+    if (!this.steps.length) {
+      this.startupDropped += 1;
+      return;
+    }
+    this.endBursts();
+    this.pushGap('CAPTURE_SCOPE_UNVERIFIED');
   }
 
   private async onClick(event: Extract<CaptureEvent, { kind: 'click' }>) {
@@ -1778,14 +1882,38 @@ export class GlobalRecording {
    * becomes an element; everything else stays a point.
    */
   private evidenceTarget(event: Extract<CaptureEvent, { kind: 'click' }>): ClickTarget | undefined {
-    const role = nativeLabel(event.owner?.role);
-    const name = nativeLabel(event.owner?.name);
-    if (!role || !name) return undefined;
-    this.warn('NATIVE_ELEMENT_FALLBACK',
-      'A click was kept from the helper\'s element evidence because the window tree did not name the element');
-    const path = nativePath(event.owner?.path, snapshotRole(role));
+    const ownerRole = nativeLabel(event.owner?.role);
+    const ownerName = nativeLabel(event.owner?.name);
+    if (ownerRole && ownerName) {
+      this.warn('NATIVE_ELEMENT_FALLBACK',
+        'A click was kept from the helper\'s element evidence because the window tree did not name the element');
+      const path = nativePath(event.owner?.path, snapshotRole(ownerRole));
+      return {
+        kind: 'element', role: snapshotRole(ownerRole), name: ownerName,
+        ...(path ? { path } : {}),
+      };
+    }
+    // An anonymous hit such as a list cell inside a sheet: the helper's row
+    // label travels in the hit metadata (never as the owner name, so the tree
+    // gets the first chance to name the control). When the tree could not name
+    // it either, this label is the remaining proof of identity.
+    const hit = event.hit;
+    const hitName = nativeLabel(hit?.name);
+    if (!hit || !hitName) return undefined;
+    if (event.secure || event.focus?.secure || event.owner?.securityAgent) return undefined;
+    const role = snapshotRole(hit.role);
+    if (!role || scopeRoles.has(role) || editableRole(role)) return undefined;
+    const [hx, hy, hw, hh] = hit.bounds;
+    if (!contains({ x: hx, y: hy, width: hw, height: hh }, event.point)) return undefined;
+    const identifier = nativeIdentifier(hit.identifier);
+    this.warn('NATIVE_HIT_FALLBACK',
+      'A click was kept from the helper\'s hit label because the window tree did not name the element');
+    // The owner path ends at the element that was hit; it addresses the label
+    // only when that element is the one the label names.
+    const path = nativePath(event.owner?.path, role);
     return {
-      kind: 'element', role: snapshotRole(role), name,
+      kind: 'element', role, name: hitName,
+      ...(identifier ? { identifier } : {}),
       ...(path ? { path } : {}),
     };
   }
@@ -1814,10 +1942,12 @@ export class GlobalRecording {
     const name = nativeLabel(hit.name);
     const identifier = nativeIdentifier(hit.identifier);
     if (scopeRoles.has(role) || (!name && !identifier)) return undefined;
+    const path = nativePath(owner.path, role);
     return {
       kind: 'element', role,
       ...(name === undefined ? {} : { name }),
       ...(identifier === undefined ? {} : { identifier }),
+      ...(path ? { path } : {}),
     };
   }
 
@@ -3366,6 +3496,32 @@ export class GlobalRecording {
     // Consecutive secure intervals merge: the previous checkpoint already ends
     // the run at this window, and no step was recorded in between.
     if (trigger?.kind === 'manual_checkpoint' && reason === 'secure_input') return;
+    // A menu selection opens its dialog on the window this flow already
+    // recorded in the same app: the checkpoint keeps that flow's window scope
+    // (the one the app's last window step recorded), and the app must agree.
+    if (trigger?.kind === 'menu_select') {
+      if (reason !== 'system_dialog') {
+        this.pushGap('SECURE_INPUT', { evidence: true });
+        return;
+      }
+      const windowScope = [...this.steps].reverse()
+        .map(step => 'scope' in step ? step.scope : undefined)
+        .find(scope => scope?.kind === 'window' && scope.app === trigger.scope.app);
+      if (!windowScope || windowScope.kind !== 'window') {
+        this.pushGap('CAPTURE_SCOPE_UNVERIFIED', { evidence: true });
+        return;
+      }
+      const scope = { ...windowScope };
+      this.push({
+        kind: 'manual_checkpoint',
+        scope,
+        triggerStepId: trigger.id,
+        reason,
+        resume: { scope, check: { kind: 'window_exists', equals: true } },
+        timeoutMs: defaultCheckpointTimeoutMs,
+      });
+      return;
+    }
     if (!trigger || !('scope' in trigger) || trigger.scope.kind !== 'window' ||
         (reason === 'system_dialog' && trigger.kind !== 'click' && trigger.kind !== 'key')) {
       this.pushGap(reason === 'secure_input' ? 'SECURE_INPUT' : 'CAPTURE_SCOPE_UNVERIFIED', { evidence: true });

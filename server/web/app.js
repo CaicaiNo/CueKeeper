@@ -142,7 +142,7 @@ const FLOW_KIND_LABELS = {
   launch_app: '启动应用', activate_app: '激活应用', focus_window: '聚焦窗口',
   open_system_surface: '打开系统界面', surface_press: '系统界面操作',
   manual_checkpoint: '人工检查点', gap: '缺口', paste: '粘贴', scroll: '滚轮',
-  drag: '拖拽', move_window: '移动窗口', hover: '悬停',
+  drag: '拖拽', move_window: '移动窗口', hover: '悬停', menu_select: '菜单选择',
 };
 
 function flowStepKind(step) {
@@ -190,6 +190,7 @@ function previewStepSummary(step) {
   if (step.kind === 'type') parts.push(step.text ?? step.input ?? '');
   else if (step.kind === 'key') parts.push([...(step.modifiers ?? []), step.key].filter(Boolean).join('+'));
   else if (step.kind === 'shell') parts.push(step.command ?? (step.argv ?? []).join(' '));
+  else if (step.kind === 'menu_select') parts.push((step.menuPath ?? []).join(' › '));
   else if (step.kind === 'wait') parts.push(step.check?.kind ?? '');
   else if (step.kind === 'assert') parts.push(previewCheck(step.check));
   const scope = previewScope(step.scope);

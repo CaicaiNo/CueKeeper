@@ -394,7 +394,8 @@ export function failureCategory(code: string | undefined): FailureCategory {
   if (!code) return 'unknown';
   if (/^(ASSERTION_|SCREENSHOT_)/.test(code) || code === 'BASELINE_MISSING') return 'assertion';
   if (['WINDOW_NOT_FOUND', 'APP_NOT_FOUND', 'ELEMENT_NOT_FOUND', 'TARGET_NOT_FOUND',
-    'AMBIGUOUS_TARGET', 'WINDOW_CHANGED', 'UNSAFE_POINT', 'STALE_REF'].includes(code)) return 'locator';
+    'AMBIGUOUS_TARGET', 'WINDOW_CHANGED', 'UNSAFE_POINT', 'STALE_REF',
+    'MENU_NOT_FOUND', 'MENU_ITEM_NOT_FOUND', 'MENU_ITEM_AMBIGUOUS'].includes(code)) return 'locator';
   if (['FOCUS_INTERRUPTED', 'ACTION_FAILED', 'HEADED_REQUIRED', 'WINDOW_MISMATCH'].includes(code)) return 'focus';
   if (code === 'SECURE_INPUT' || /^(PERM_|PERMISSION_|ACCESSIBILITY_|INPUT_MONITORING_)/.test(code)) return 'permission';
   if (/_TIMEOUT$/.test(code) || code === 'LAUNCH_TIMEOUT') return 'timeout';

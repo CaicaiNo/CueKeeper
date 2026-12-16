@@ -1000,3 +1000,200 @@ test('a system check refuses a path, a process name or a check/scope pairing it 
   ];
   for (const step of invalid) assert.throws(withStep(step), /Invalid flow version 2/, JSON.stringify(step));
 });
+
+// --- s11: menu_select contract, legacy surface_press view, confirm digest ---
+
+const {
+  confirmationTimestamp, confirmedPointState, confirmedPointSteps, menuSelectFromStep, menuSelectSteps,
+  pointConfirmDigest, validateFlowV2,
+} = await import('@cuekeeper/shared/flow-v2');
+const { canonicalJson } = await import('@cuekeeper/shared/flow');
+
+const appScope = app => ({ kind: 'app', app });
+const menuStep = (id, app, menuPath) => ({ id, kind: 'menu_select', scope: appScope(app), menuPath });
+const menuFlow = steps => ({ version: 2, id: 'menu-s11', name: 'Menu s11', steps });
+
+test('s11: a menu_select step is a closed app-scope contract with 2-4 literal title levels', () => {
+  const flow = parseFlowV2(menuFlow([
+    menuStep('m1', 'com.apple.finder', ['File', 'Open Folder']),
+    menuStep('m4', 'com.apple.TextEdit', ['File', 'Export', 'As', 'PDF']),
+  ]));
+  assert.equal(flowV2Check.Check(flow), true);
+  assert.deepEqual(planFlowV2(flow).map(step => step.id), ['m1', 'm4']);
+  assert.deepEqual(planFlowV2(flow)[0].menuPath, ['File', 'Open Folder']);
+  assert.equal(describePlannedStep(planFlowV2(flow)[0]), 'm1 menu_select · com.apple.finder · File › Open Folder');
+  assert.deepEqual(menuSelectSteps(flow).map(step => step.id), ['m1', 'm4']);
+  assert.deepEqual(flowApps(flow), ['com.apple.finder', 'com.apple.TextEdit']);
+  const report = dryRunFlowV2(flow);
+  assert.equal(report.status, 'passed');
+  assert.equal(reportV2Check.Check(report), true);
+  assert.deepEqual(report.entries.map(entry => [entry.kind, entry.status]), [['menu_select', 'resolved'], ['menu_select', 'resolved']]);
+  // A menu step carries no target, window key or name/identifier: unknown keys are refused.
+  assert.throws(() => parseFlowV2(menuFlow([{ ...menuStep('m1', 'com.apple.finder', ['File', 'New']), target: { kind: 'element', role: 'menuitem', name: 'New' } }])), /Invalid flow version 2/);
+  assert.throws(() => parseFlowV2(menuFlow([{ ...menuStep('m1', 'com.apple.finder', ['File', 'New']), identifier: 'x' }])), /Invalid flow version 2/);
+  // A window scope is not the menu scope.
+  assert.throws(() => parseFlowV2(menuFlow([{ id: 'm1', kind: 'menu_select', scope: { kind: 'window', app: 'com.apple.finder', windowKey: 'w' }, menuPath: ['File', 'New'] }])), /Invalid flow version 2/);
+  // Levels: fewer than two, more than four, empty, or the same title twice in a row are refused.
+  assert.throws(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['File'])])), /Invalid flow version 2|menuPath/);
+  assert.throws(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['A', 'B', 'C', 'D', 'E'])])), /Invalid flow version 2/);
+  assert.throws(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['File', ''])])), /menuPath|Invalid flow version 2/);
+  assert.throws(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['View', 'View'])])), /menuPath|repeats/);
+  // Whitespace-only titles parse the contract but are refused by validation as empty after trim? They are literal non-empty strings.
+  assert.doesNotThrow(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['File', '   '])])));
+});
+
+test('s11: a manual_checkpoint triggered by a menu_select must share the app; other rules stay', () => {
+  const windowScope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'notes', windowTitle: 'QA Notes' };
+  const checkpoint = (triggerStepId, extra = {}) => ({
+    id: 'cp', kind: 'manual_checkpoint', scope: windowScope, timeoutMs: 5000,
+    reason: 'system_dialog', triggerStepId,
+    resume: { scope: windowScope, check: { kind: 'window_exists', equals: true } }, ...extra,
+  });
+  const base = menuStep('m1', 'com.apple.TextEdit', ['File', 'Export']);
+  // Same app: a menu selection opens the dialog on that app's window.
+  const same = parseFlowV2(menuFlow([base, checkpoint('m1')]));
+  assert.equal(flowV2Check.Check(same), true);
+  assert.equal(same.steps[1].triggerStepId, 'm1');
+  assert.equal(same.steps[1].id, 'cp');
+  // Different app: refused.
+  assert.throws(() => parseFlowV2(menuFlow([menuStep('m1', 'com.apple.finder', ['File', 'Export']), checkpoint('m1')])),
+    /menu_select trigger must be in the checkpoint's app/);
+  // A secure_input checkpoint follows the same chain as a click: the launch
+  // that opened the window comes first (a menu_select is never launched), and
+  // the checkpoint resumes in a window of the checkpoint's app.
+  const launch = { id: 'launch', kind: 'launch_app', scope: appScope('com.apple.TextEdit'), focusAfter: windowScope };
+  const secureSame = parseFlowV2(menuFlow([launch, base, checkpoint('m1', { reason: 'secure_input' })]));
+  assert.equal(flowV2Check.Check(secureSame), true);
+  // A secure_input checkpoint triggered by a menu_select of another app is refused.
+  assert.throws(() => parseFlowV2(menuFlow([
+    { id: 'launch', kind: 'launch_app', scope: appScope('com.apple.finder'), focusAfter: windowScope },
+    menuStep('m1', 'com.apple.finder', ['File', 'Export']), checkpoint('m1', { reason: 'secure_input' }),
+  ])), /menu_select trigger must be in the checkpoint's app/);
+  // A gap or shell trigger is still refused.
+  assert.throws(() => parseFlowV2(menuFlow([
+    { id: 'g', kind: 'gap', code: 'CAPTURE_SCOPE_UNVERIFIED' },
+    checkpoint('g'),
+  ])), /gap cannot trigger/);
+  // A trigger step that is not before the checkpoint (missing id) is refused too.
+  assert.throws(() => parseFlowV2(menuFlow([base, checkpoint('nope')])), /triggerStepId|trigger/);
+});
+
+test('s11: a legacy surface_press on the app menu bar is viewed as a menu selection without rewriting or rehashing', () => {
+  const legacy = {
+    id: 'old-menu', kind: 'surface_press',
+    scope: { kind: 'surface', surface: 'app_menu_bar', app: 'com.apple.finder' },
+    selector: { kind: 'menu_item', path: ['File', 'Rename'] },
+  };
+  const parsed = parseFlowV2(menuFlow([legacy]));
+  assert.equal(flowV2Check.Check(parsed), true);
+  const view = menuSelectFromStep(parsed.steps[0]);
+  assert.deepEqual(view, {
+    scope: { kind: 'app', app: 'com.apple.finder' }, menuPath: ['File', 'Rename'], legacySurfacePress: true,
+  });
+  // The step object, its hash and menuSelectSteps (which lists menu_select only) are unchanged.
+  assert.equal(parsed.steps[0].kind, 'surface_press');
+  assert.notEqual(hashFlowV2(parsed), hashFlowV2(parseFlowV2(menuFlow([menuStep('old-menu', 'com.apple.finder', ['File', 'Rename'])]))));
+  assert.equal(menuSelectSteps(parsed).length, 0);
+  assert.equal(menuSelectFromStep(parsed.steps[0]).legacySurfacePress, true);
+  // A dock press or a context menu is not a menu selection.
+  assert.equal(menuSelectFromStep({ id: 'd', kind: 'surface_press', scope: { kind: 'surface', surface: 'dock', app: 'com.apple.dock' }, selector: { kind: 'dock_item', name: 'Finder' } }), undefined);
+  assert.equal(menuSelectFromStep({ id: 'c', kind: 'surface_press', scope: { kind: 'surface', surface: 'app_context_menu', app: 'com.apple.finder' }, selector: { kind: 'menu_item', path: ['Rename'] } }), undefined);
+  // A menu_select itself is its own view.
+  const modern = parseFlowV2(menuFlow([menuStep('m', 'com.apple.TextEdit', ['Format', 'Bold'])]));
+  assert.deepEqual(menuSelectFromStep(modern.steps[0]), {
+    scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['Format', 'Bold'], legacySurfacePress: false,
+  });
+});
+
+test('s11: existing example flows keep their hashFlowV2 snapshots', () => {
+  // Snapshotted from origin/main before s11: the new step kind and digest must not move them.
+  assert.equal(hashFlowV2(parseFlowV2(crossApp())),
+    '1abc98ae8554ad5e6e3237cb87768bbca25e2f6fbbabcd01d9f876d82e0612e9');
+  assert.equal(hashFlowV2(parseFlowV2(globalFlow())),
+    'e9ce1bcdad45b6ecd0a3e54e82a0f253d2f330b2058d004f689e6f087a5630a4');
+});
+
+test('s11: point confirmation digest covers scope, point, button, count and secure; edits make it stale', async () => {
+  const { createHash } = await import('node:crypto');
+  const scope = { kind: 'window', app: 'com.apple.Safari', windowKey: 'browser', windowTitle: 'Browser' };
+  const base = { kind: 'click', scope, target: { kind: 'point', point: [120, 80] } };
+  const digest = pointConfirmDigest(base);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.equal(digest, createHash('sha256').update(canonicalJson({
+    scope, point: [120, 80], button: 'left', count: 1, secure: false,
+  })).digest('hex'));
+  // Defaults compare equal to the explicit values.
+  assert.equal(pointConfirmDigest({ ...base, button: 'left', count: 1, secure: false }), digest);
+  const confirm = step => ({ ...step, target: { ...step.target, confirmed: { by: 'operator', at: confirmationTimestamp(new Date(Date.UTC(2026, 11, 16, 1, 2, 3, 4))), stepDigest: pointConfirmDigest(step) } } });
+  const confirmed = confirm(base);
+  assert.equal(confirmed.target.confirmed.at, '2026-12-16T01:02:03.004Z');
+  assert.equal(confirmedPointState(confirmed), 'confirmed');
+  // Each covered field changes the digest; re-digested confirmations stay valid.
+  const changed = [
+    { ...base, target: { kind: 'point', point: [121, 80] } },
+    { ...base, target: { kind: 'point', point: [120, 81] } },
+    { ...base, button: 'right' },
+    { ...base, count: 2 },
+    { ...base, scope: { ...scope, windowKey: 'browser-2' } },
+  ];
+  for (const variant of changed) {
+    assert.notEqual(pointConfirmDigest(variant), digest, JSON.stringify(variant));
+    assert.equal(confirmedPointState(confirm(variant)), 'confirmed');
+  }
+  // A forged/mismatched digest is stale; a secure point click is never confirmed; a missing marker is absent.
+  assert.equal(confirmedPointState({ ...confirmed, button: 'right' }), 'stale');
+  assert.equal(confirmedPointState({ ...confirmed, secure: true }), 'absent');
+  assert.equal(confirmedPointState({ ...confirmed, target: { kind: 'point', point: [200, 80], confirmed: confirmed.target.confirmed } }), 'stale');
+  assert.equal(confirmedPointState(base), 'absent');
+  assert.equal(confirmedPointState({ id: 'e', kind: 'click', scope, target: { kind: 'element', role: 'button', name: 'x' } }), 'absent');
+  // An earlier step that moves the window is not part of the digest: only the step's own parameters are.
+  const withMove = parseFlowV2({
+    version: 2, id: 'moved', name: 'Moved',
+    steps: [
+      { id: 'mv', kind: 'move_window', scope, delta: [10, 0] },
+      confirm({ ...base, id: 'c' }),
+    ],
+  });
+  assert.equal(confirmedPointState(withMove.steps[1]), 'confirmed');
+  assert.deepEqual(confirmedPointSteps(withMove).map(step => step.id), ['c']);
+  // A non-point step is refused by the digest function.
+  assert.throws(() => pointConfirmDigest({ scope, target: { kind: 'element', role: 'button', name: 'x' } }), /coordinate click|point/i);
+});
+
+test('s11: the dry run resolves confirmed points, blocks stale ones as UNSAFE_POINT, and never treats stale as a parse error', () => {
+  const scope = { kind: 'window', app: 'com.apple.Safari', windowKey: 'browser', windowTitle: 'Browser' };
+  const base = { id: 'pt', kind: 'click', scope, target: { kind: 'point', point: [120, 80] } };
+  const confirmed = { ...base, target: { ...base.target, confirmed: { by: 'operator', at: '2026-12-16T01:02:03.004Z', stepDigest: pointConfirmDigest(base) } } };
+  const good = parseFlowV2(menuFlow([confirmed]));
+  const ok = dryRunFlowV2(good);
+  assert.equal(ok.status, 'passed');
+  assert.equal(ok.entries[0].status, 'resolved');
+  assert.match(ok.entries[0].message, /操作者确认/);
+  assert.equal(reportV2Check.Check(ok), true);
+
+  const staleStep = { ...confirmed, button: 'right' };
+  const staleFlow = parseFlowV2(menuFlow([staleStep]));
+  assert.doesNotThrow(() => validateFlowV2(staleFlow));
+  const stale = dryRunFlowV2(staleFlow);
+  assert.equal(stale.status, 'blocked');
+  assert.equal(stale.entries[0].code, 'UNSAFE_POINT');
+  assert.equal(stale.entries[0].status, 'blocked');
+  assert.match(stale.entries[0].message, /失效/);
+  assert.equal(staleFlow.steps[0].target.confirmed.stepDigest, confirmed.target.confirmed.stepDigest,
+    'the dry run never rewrites the step');
+  // The confirmation changes the canonical hash: confirmed and unconfirmed differ.
+  assert.notEqual(hashFlowV2(good), hashFlowV2(parseFlowV2(menuFlow([base]))));
+  // A secure point click is still UNSAFE_POINT with its secure rule, never resolved by a marker.
+  const secure = parseFlowV2(menuFlow([{ ...confirmed, secure: true }]));
+  const secureReport = dryRunFlowV2(secure);
+  assert.equal(secureReport.status, 'blocked');
+  assert.equal(secureReport.entries[0].code, 'UNSAFE_POINT');
+  assert.doesNotMatch(secureReport.entries[0].message, /操作者确认/);
+});
+
+test('s11: the workbench labels a menu_select step with its menu path', async () => {
+  const { v2StepLabel } = await import('../workbench/model.js');
+  const step = { id: 'm', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['File', 'Export', 'As PDF'] };
+  assert.equal(v2StepLabel(step), '菜单 File › Export › As PDF');
+  assert.equal(v2StepLabel({ ...step, kind: 'click', target: { kind: 'element', role: 'button', name: '打开' } }), '点击 打开');
+});

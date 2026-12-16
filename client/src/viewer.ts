@@ -67,7 +67,7 @@ function imeBanners(report: Report) {
 }
 const kindLabels: Record<string, string> = {
   setup: '前置条件', click: '点击', type: '输入', key: '快捷键', wait: '等待', assert: '断言', scroll: '滚轮',
-  drag: '拖拽', hover: '悬停', paste: '粘贴',
+  drag: '拖拽', hover: '悬停', paste: '粘贴', menu_select: '菜单选择', shell: 'Shell',
 };
 const deliveryLabels: Record<string, string> = {
   delivered_verified: '已送达并验证',
@@ -247,7 +247,11 @@ function gestureLabel(action: ExecutableAction) {
 
 function summaryFor(entry: Entry, action: ExecutableAction | undefined, setup: Setup | undefined) {
   if (entry.kind === 'setup') return `前置条件 · ${setup?.name ?? entry.id.split('/').pop() ?? entry.id}`;
-  if (!action) return `${kindLabels[entry.kind] ?? entry.kind}`;
+  if (!action) {
+    const base = `${kindLabels[entry.kind] ?? entry.kind}`;
+    const menuPath = (entry as { menuPath?: unknown }).menuPath;
+    return Array.isArray(menuPath) && menuPath.length ? `${base} ${menuPath.join(' › ')}` : base;
+  }
   switch (action.kind) {
     case 'click': return `${gestureLabel(action)} ${locatorShort(action.target)}`;
     case 'drag': return `拖拽 ${locatorShort(action.from)} → ${locatorShort(action.to)}`;
@@ -321,7 +325,8 @@ function errorSection(view: StepView) {
           entry.kind === 'hover' ? '悬停目标可解析并完成移动' :
             entry.kind === 'paste' ? '粘贴目标可聚焦并完成粘贴' :
               entry.kind === 'type' ? '输入已送达并生效' :
-                entry.kind === 'key' ? '快捷键已送达并生效' : '步骤完成');
+                entry.kind === 'key' ? '快捷键已送达并生效' :
+                  (entry.kind as string) === 'menu_select' ? '菜单栏路径逐级展开并选择菜单项' : '步骤完成');
   const actual = entry.kind === 'assert' && entry.assertion?.actual !== undefined
     ? actualText(entry.assertion.actual)
     : entry.message ||
