@@ -18,6 +18,8 @@ export interface PlannedStepV2 {
   scope?: Scope;
   /** The recorded screen point of a coordinate hover, for its plan line. */
   point?: [number, number];
+  /** Display-only: the menu path a `menu_select` step presses. Never written back. */
+  menuPath?: string[];
 }
 
 /**
@@ -252,16 +254,34 @@ function validateSteps(flow: FlowV2, state: ScopeState, allowGaps = false) {
       }
       if (trigger.kind === 'gap') fail(`${where}: a gap cannot trigger a checkpoint`);
       if (trigger.kind === 'shell') fail(`${where}: a shell step cannot trigger a checkpoint`);
-      if (step.reason === 'system_dialog' && trigger.kind !== 'click' && trigger.kind !== 'key') {
-        fail(`${where}: a system dialog checkpoint requires a click or key trigger`);
+      if (step.reason === 'system_dialog' && trigger.kind !== 'click' && trigger.kind !== 'key' &&
+          trigger.kind !== 'menu_select') {
+        fail(`${where}: a system dialog checkpoint requires a click, key or menu_select trigger`);
       }
-      if (trigger.scope.kind !== 'window' ||
+      if (trigger.kind === 'menu_select') {
+        // A menu selection opens its dialog or sheet on the app's own window:
+        // it carries an app scope and no window key, so the app is the shared
+        // scope. The checkpoint itself still declares its window scope.
+        if (trigger.scope.app !== step.scope.app) {
+          fail(`${where}: a menu_select trigger must be in the checkpoint's app ${step.scope.app}`);
+        }
+      } else if (trigger.scope.kind !== 'window' ||
           trigger.scope.app !== step.scope.app || trigger.scope.windowKey !== step.scope.windowKey) {
         fail(`${where}: trigger step must share the checkpoint window scope`);
       }
       if (step.resume.scope.app !== step.scope.app ||
           step.resume.scope.windowKey !== step.scope.windowKey) {
         fail(`${where}: resume scope must share the checkpoint window scope`);
+      }
+    }
+    if (step.kind === 'menu_select') {
+      // Every level is a literal title; an empty level or a level repeated
+      // next to itself cannot name a menu item, so it is refused at parse.
+      for (const [level, title] of step.menuPath.entries()) {
+        if (!title.length) fail(`${where}: menuPath level ${level} must not be empty`);
+        if (level > 0 && title === step.menuPath[level - 1]) {
+          fail(`${where}: menuPath level ${level} repeats the level above`);
+        }
       }
     }
     if (step.kind === 'surface_press') {
@@ -396,7 +416,36 @@ export function planFlowV2(flow: FlowV2): PlannedStepV2[] {
     kind: step.kind,
     ...(step.kind === 'gap' || step.kind === 'shell' ? {} : { scope: step.scope }),
     ...(step.kind === 'hover' && step.scope.kind === 'screen' ? { point: step.point } : {}),
+    ...(step.kind === 'menu_select' ? { menuPath: [...step.menuPath] } : {}),
   }));
+}
+
+/**
+ * The menu selection a replay should perform for one step. A `menu_select`
+ * step is itself; an older `surface_press` on an app menu bar with a
+ * `menu_item` selector is the same action written another way and is viewed
+ * as one here. This is a read-only view for the consumer side: the parsed
+ * step, its canonical JSON and `hashFlowV2` are never rewritten.
+ */
+export function menuSelectFromStep(step: StepV2):
+  | { scope: { kind: 'app'; app: string }; menuPath: string[]; legacySurfacePress: boolean }
+  | undefined {
+  if (step.kind === 'menu_select') {
+    return { scope: step.scope, menuPath: [...step.menuPath], legacySurfacePress: false };
+  }
+  if (step.kind === 'surface_press' && step.scope.kind === 'surface' &&
+      step.scope.surface === 'app_menu_bar' && step.selector.kind === 'menu_item') {
+    return {
+      scope: { kind: 'app', app: step.scope.app },
+      menuPath: [...step.selector.path],
+      legacySurfacePress: true,
+    };
+  }
+  return undefined;
+}
+
+function menuPathLabel(path: readonly string[]): string {
+  return path.join(' › ');
 }
 
 /**
@@ -407,6 +456,11 @@ export function planFlowV2(flow: FlowV2): PlannedStepV2[] {
  */
 export function pointTargetSteps(flow: FlowV2): StepV2[] {
   return flow.steps.filter(step => step.kind === 'click' && step.target.kind === 'point');
+}
+
+/** The steps that select a menu item from an application's menu bar. */
+export function menuSelectSteps(flow: FlowV2): StepV2[] {
+  return flow.steps.filter(step => step.kind === 'menu_select');
 }
 
 /**
@@ -459,6 +513,83 @@ export function windowFallbackSteps(flow: FlowV2): StepV2[] {
   return flow.steps.filter(step => stepSupportsWindowFallback(step));
 }
 
+/** The fields a point confirmation digest covers. */
+export interface ConfirmedPointDigestInput {
+  scope: Scope;
+  point: [number, number];
+  button: 'left' | 'right';
+  count: number;
+  secure: boolean;
+}
+
+/**
+ * The unkeyed digest of the step parameters a coordinate confirmation was
+ * made against. It covers only this step's own scope and click parameters:
+ * there is no key, and an earlier step that moves the window or changes the
+ * screen does not change it. It is a consistency check for one step's audit
+ * marker, never a security boundary.
+ */
+export function pointConfirmDigest(step: {
+  scope: Scope;
+  target: { kind: 'point'; point: [number, number] } | { kind: 'element' };
+  button?: 'left' | 'right'; count?: number; secure?: boolean;
+}): string {
+  if (step.target.kind !== 'point') {
+    throw new Fault('INVALID_FLOW', 'Only a coordinate click carries a confirmation digest');
+  }
+  const input: ConfirmedPointDigestInput = {
+    scope: step.scope,
+    point: [step.target.point[0], step.target.point[1]],
+    button: step.button === 'right' ? 'right' : 'left',
+    count: step.count ?? 1,
+    secure: step.secure === true,
+  };
+  return createHash('sha256').update(canonicalJson(input)).digest('hex');
+}
+
+/**
+ * Whether a coordinate click carries a confirmation the operator made for the
+ * step as it is now.
+ *
+ * - `absent`: no confirmation (or not a coordinate click);
+ * - `stale`: a confirmation is present but its digest does not match the
+ *   step's current scope, point, button, count or secure flag;
+ * - `confirmed`: the digest matches and the step is one a confirmation can
+ *   apply to (a non-secure, non-hover click with a point target).
+ *
+ * `parseFlowV2`, `validateFlowV2` and `hashFlowV2` never call this: a stale
+ * confirmation is not a parse error. Only the dry run (and the workbench's
+ * display and edit checks) read it, and a stale one only turns that step back
+ * into `blocked` / `UNSAFE_POINT`.
+ */
+export function confirmedPointState(step: StepV2): 'confirmed' | 'stale' | 'absent' {
+  if (step.kind !== 'click' || step.target.kind !== 'point') return 'absent';
+  const confirmed = step.target.confirmed;
+  if (confirmed === undefined) return 'absent';
+  // A secure coordinate click is an explicit cancel/confirm of a system
+  // authorization dialog with its own rule; a confirmation never applies to it.
+  if (step.secure === true) return 'absent';
+  if (confirmed.stepDigest !== pointConfirmDigest(step)) return 'stale';
+  return 'confirmed';
+}
+
+/**
+ * The date string a new confirmation is stamped with: UTC, millisecond
+ * precision, the exact shape the contract requires.
+ */
+export function confirmationTimestamp(now: Date = new Date()): string {
+  return now.toISOString();
+}
+
+/**
+ * Coordinate clicks whose confirmation still matches the step as it is now.
+ * `pointTargetSteps` keeps returning every point step; this names the subset
+ * the dry run lets through for the operator to count.
+ */
+export function confirmedPointSteps(flow: FlowV2): StepV2[] {
+  return pointTargetSteps(flow).filter(step => confirmedPointState(step) === 'confirmed');
+}
+
 /**
  * Structural dry run. It reports each step with its declared scope as
  * `resolved` and performs no launch, focus, clipboard or input operation. A
@@ -477,6 +608,21 @@ export function dryRunFlowV2(flow: FlowV2): ReportV2 {
     // element target before the flow can pass. Mark only this step, so the
     // operator sees both the steps that are ready and the ones to fix.
     if (step.kind === 'click' && step.target.kind === 'point') {
+      const state = confirmedPointState(step);
+      if (state === 'confirmed' && step.target.confirmed !== undefined) {
+        // The operator confirmed this coordinate. The entry passes, and its
+        // message says plainly what the confirmation does not promise.
+        return {
+          id: step.id,
+          kind: step.kind,
+          scope: step.scope,
+          status: 'resolved',
+          atMs: 0,
+          durationMs: 0,
+          message: `坐标目标已由操作者确认（${step.target.confirmed.by} @ ${step.target.confirmed.at}）；` +
+            '实时回放按窗口内坐标点击，窗口移动或前置步骤改变后可能失准',
+        };
+      }
       return {
         id: step.id,
         kind: step.kind,
@@ -485,8 +631,10 @@ export function dryRunFlowV2(flow: FlowV2): ReportV2 {
         atMs: 0,
         durationMs: 0,
         code: 'UNSAFE_POINT',
-        message: `坐标 (${step.target.point.join(',')}) 需改成元素目标才能通过 dry-run；` +
-          '实时回放仍会点窗口内坐标',
+        message: state === 'stale'
+          ? `坐标 (${step.target.point.join(',')}) 的确认摘要与当前步骤不匹配，已失效；请在工作台重新确认或改成元素目标`
+          : `坐标 (${step.target.point.join(',')}) 需改成元素目标才能通过 dry-run；` +
+            '实时回放仍会点窗口内坐标',
       };
     }
     // A coordinate hover is passive: nothing is pressed, nothing takes focus,
@@ -533,6 +681,9 @@ export function dryRunFlowV2(flow: FlowV2): ReportV2 {
 export function describePlannedStep(step: PlannedStepV2): string {
   if (step.kind === 'hover' && step.scope?.kind === 'screen' && step.point) {
     return `${step.id} hover · 屏幕坐标 (${step.point.join(',')})`;
+  }
+  if (step.kind === 'menu_select' && step.scope && step.menuPath?.length) {
+    return `${step.id} ${step.kind} · ${describeScope(step.scope)} · ${menuPathLabel(step.menuPath)}`;
   }
   return step.scope ? `${step.id} ${step.kind} · ${describeScope(step.scope)}` : `${step.id} ${step.kind}`;
 }

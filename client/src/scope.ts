@@ -29,12 +29,56 @@ const runnerBundleId = 'com.cuekeeper.app';
  * always usable; an untitled window must at least have real surface area.
  */
 export function isActivationWindow(window: WindowInfo): boolean {
+  if (isSheetSurface(window)) return false;
   if (window.minimized) return false;
   const title = (window.title ?? '').trim();
   if (title) return true;
   const width = window.bounds?.width ?? 0;
   const height = window.bounds?.height ?? 0;
   return width > 64 || height > 64;
+}
+
+/**
+ * A sheet or dialog is a surface attached to a host window, not a window that
+ * steps can bind: a step recorded inside an NSOpenPanel belongs to the host
+ * window's tree. Such windows never take part in binding (same-title
+ * candidates, the activated/focused/only-window fallbacks) and never approve an
+ * app activation. A window whose role the driver did not report is unknown,
+ * not a sheet.
+ */
+export function isSheetSurface(window: Pick<WindowInfo, 'role'>): boolean {
+  return window.role === 'sheet' || window.role === 'dialog';
+}
+
+/**
+ * Whether the foreground window is a sheet of the bound host window. Every
+ * condition must hold, and a missing field fails closed:
+ * - the driver's accessibility read marks it as a sheet (an AXDialog is not);
+ * - it belongs to the same process as the bound window (an XPC file panel
+ *   service is a different pid and is never accepted);
+ * - the driver reports it as the focused window of the front app;
+ * - the driver matched its host window to the bound window's number.
+ * The title takes no part in the decision.
+ *
+ * The process-instance marker takes no part either: the binding carries the
+ * JS identity session's launch timestamp and the driver reports the pid, so
+ * the two are never equal on a real host. The pid comparison above is the
+ * same-process proof; a relaunched app has a different pid and is refused by
+ * `confirmForeground` before this check runs. The same shape as
+ * `AppIdentitySession` checks its driver windows (`window.processInstance
+ * === pid`).
+ */
+export function isOwnSheetSurface(
+  binding: Pick<WindowBinding, 'pid' | 'windowNumber'>,
+  focused: WindowInfo | undefined,
+): boolean {
+  if (!focused) return false;
+  if (focused.role !== 'sheet') return false;
+  if (focused.pid === undefined || focused.pid !== binding.pid) return false;
+  // The driver's process marker, when it reports one, is the pid.
+  if (focused.processInstance !== undefined && focused.processInstance !== binding.pid) return false;
+  if (focused.isFocused !== true) return false;
+  return focused.ownerWindowNumber !== undefined && focused.ownerWindowNumber === binding.windowNumber;
 }
 
 /** The recorded window title no longer names a window of the app. */
@@ -378,7 +422,10 @@ export class ScopeResolver {
     if (existing) return this.refresh(existing);
     const app = await this.requireRunning(scope.app);
     const identity = this.identityFor(scope.app);
-    const owned = await identity.ownedWindows(this.desktop);
+    // Sheets and dialogs are part of their host window, never binding
+    // candidates: they are dropped before the recorded-number lookup, the
+    // same-title candidates and every fallback below.
+    const owned = (await identity.ownedWindows(this.desktop)).filter(window => !isSheetSurface(window));
     // A recording may persist the physical window it acted in (native window
     // number + owner pid). When that window still belongs to the same process
     // instance, it is the recorded window even if its title drifted since —
@@ -559,7 +606,7 @@ export class ScopeResolver {
       // a sidebar item to prepare one of several windows would be a guess, and
       // the proof path must stay read-only.
       await this.openFinderSidebar(scope.windowTitle);
-      const refreshed = await identity.ownedWindows(this.desktop);
+      const refreshed = (await identity.ownedWindows(this.desktop)).filter(window => !isSheetSurface(window));
       const retry = refreshed.filter(window =>
         window.title === scope.windowTitle &&
         !(recordedNumber !== undefined && reused.reused && parseWindowId(window.id) === recordedNumber));
@@ -742,7 +789,7 @@ export class ScopeResolver {
     const identity = this.identityFor(binding.app);
     // The inventory already proves the instance and every window's owner, so a
     // single read decides whether the bound window is still open.
-    const owned = await identity.ownedWindows(this.desktop);
+    const owned = (await identity.ownedWindows(this.desktop)).filter(window => !isSheetSurface(window));
     const found = owned.find(window => window.id === binding.windowId);
     if (found) {
       binding.pid = identity.pid ?? binding.pid;
@@ -920,6 +967,16 @@ export class ScopeResolver {
       await this.focus(binding, signal, live);
       return;
     }
+    // A sheet of the bound host window holding the foreground is not a
+    // takeover: it belongs to the window the step acts in, and the host
+    // window's tree carries the sheet's controls. Accept it before the
+    // focus-hand-off branches below, which would otherwise run the same-app
+    // grace wait and stop the run. The accepted sheet becomes the expected
+    // foreground until it closes and the host window reports again.
+    if (this.isOwnSheetSurface(binding, focused)) {
+      this.expectForeground(focused!.id);
+      return;
+    }
     if (focused?.id === binding.windowId) {
       this.expectForeground(binding.windowId);
       return;
@@ -965,6 +1022,13 @@ export class ScopeResolver {
           this.expectForeground(binding.windowId);
           return;
         }
+        if (this.isOwnSheetSurface(binding, again)) {
+          // A sheet of the bound window opened while the grace was running
+          // (an open panel raised by the app itself): accept it like the
+          // sheet observed before the grace started.
+          this.expectForeground(again!.id);
+          return;
+        }
         if (again?.id === this.expectedForeground) {
           await this.focus(binding, signal, live);
           return;
@@ -996,6 +1060,11 @@ export class ScopeResolver {
    * without `is_focused`, or one that names another window, stops the step
    * instead of raising it.
    */
+  /** Whether the foreground window is a sheet of the bound host window. */
+  private isOwnSheetSurface(binding: WindowBinding, focused: WindowInfo | undefined): boolean {
+    return isOwnSheetSurface(binding, focused);
+  }
+
   private isRunnerWindow(window: WindowInfo | undefined): boolean {
     if (!window) return false;
     return window.bundleId === runnerBundleId ||
@@ -1099,6 +1168,18 @@ export class ScopeResolver {
       if (performance.now() >= deadline) return;
       await this.wait(100);
     }
+  }
+
+  /**
+   * Brings an app's menu bar to the front for a menu selection. The identity
+   * session activates the app and proves the same process instance is still
+   * running afterwards; nothing is raised and the expected foreground is left
+   * to the next window step. The app must already be running.
+   */
+  async activateMenuBar(app: string): Promise<void> {
+    this.signal.throwIfAborted();
+    await this.requireRunning(app);
+    await this.identityFor(app).activate(this.desktop);
   }
 
   /** A declared app-scope hand-off must actually bring one of its windows forward. */

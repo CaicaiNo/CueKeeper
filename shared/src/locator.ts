@@ -271,6 +271,28 @@ function ancestry(tree: Node, target: Node): Node[] | undefined {
 }
 
 /**
+ * Whether a candidate sits inside a `sheet` subtree the way the recorded path
+ * says it does. The host window carries the sheet's controls (folded by the
+ * recorder) beside its own, and the host can have a same-named control (a
+ * toolbar "Open" next to the sheet's "Open" button):
+ * - a path that contains a `sheet` segment addresses a control of that sheet
+ *   only: the candidate must sit inside a `sheet` subtree;
+ * - a path whose window root is `window` and that carries no `sheet` segment
+ *   addresses the host window: a candidate inside a sheet is never it;
+ * - a path that is absent or is not window-rooted (truncated) leaves the sheet
+ *   placement unconstrained.
+ */
+function sheetEligible(tree: Node, candidate: Located, recordedPath: readonly string[] | undefined): boolean {
+  if (recordedPath === undefined || recordedPath.length === 0) return true;
+  if (recordedPath[0] !== 'window') return true;
+  const insideSheetPath = recordedPath.includes('sheet');
+  const entry = flatten(tree).find(item => item.node === candidate.node);
+  if (!entry) return false;
+  const insideSheet = entry.path.slice(0, entry.path.length - 1).includes('sheet');
+  return insideSheetPath ? insideSheet : !insideSheet;
+}
+
+/**
  * The named ancestors a locator keeps as context. Only entries that carry a
  * name or identifier are useful; anonymous layout containers would only repeat
  * the role path. The nearest twelve are enough to separate a list's sections
@@ -425,10 +447,16 @@ function matches(
   }
   return candidates.filter(entry => {
     const nameMatches = locator.name === undefined || (names.get(entry.node) ?? '') === locator.name;
-    const pathMatches = options.path === false || locator.path === undefined ||
+    // A recorded `sheet` segment constrains every match, not just the path
+    // tie-breaker: a locator recorded inside a sheet never matches a control
+    // of the host window, and a host locator never matches a sheet control.
+    const inSheet = sheetEligible(tree, entry, locator.path);
+    if (!nameMatches || !inSheet) return false;
+    if (options.path === false) return true;
+    const pathMatches = locator.path === undefined ||
       (locator.path.length === entry.path.length &&
         locator.path.every((role, index) => family(role) === family(entry.path[index])));
-    return nameMatches && pathMatches;
+    return pathMatches;
   });
 }
 

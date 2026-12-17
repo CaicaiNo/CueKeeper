@@ -91,6 +91,17 @@ export interface CaptureOwner {
   path?: string[];
   /** The owner is the system authorization UI, not the app that opened it. */
   securityAgent?: boolean;
+  /**
+   * For a click on an AXMenuItem: the titles from the top-level menu bar item
+   * down to the chosen item (`["File", "Open Folder"]`). Absent when the
+   * helper could not walk the item's ancestors to the menu bar.
+   */
+  menuPath?: string[];
+  /**
+   * True when the item sits deeper than the path limit (top level plus three
+   * submenu levels) and the collected path is only a prefix of it.
+   */
+  menuPathTruncated?: boolean;
 }
 
 interface CaptureEventBase {
@@ -226,6 +237,33 @@ function owner(value: unknown): CaptureOwner | undefined {
   if (input.securityAgent !== undefined) {
     if (typeof input.securityAgent !== 'boolean') fail('owner.securityAgent must be a boolean');
     parsed.securityAgent = input.securityAgent;
+  }
+  if (input.menuPath !== undefined) {
+    // A truncated path is reported as collected (up to the four-level limit)
+    // together with `menuPathTruncated`; a path that is not a list of short
+    // titles is a malformed event, not an empty path.
+    const titles = Array.isArray(input.menuPath) ? input.menuPath as unknown[] : undefined;
+    // The flow parser refuses the same shapes once a step is written (2 to 4
+    // levels, adjacent levels never the same title). A list the parser would
+    // reject is not a valid menu path: an adjacent repeat or a blank/over-long
+    // title fails the event here, like a too-deep one. A one-level list (the
+    // bar item alone) is accepted by the protocol — the helper can report a bar
+    // item on its own — and `recordMenuSelect` drops it without writing a step
+    // or a gap.
+    if (titles === undefined || titles.length > 4 ||
+        !titles.every(entry => typeof entry === 'string' && entry.trim().length > 0 && entry.trim().length <= 256)) {
+      fail('owner.menuPath must be up to four non-empty titles');
+    }
+    for (let index = 1; index < titles.length; index += 1) {
+      if ((titles[index] as string).trim() === (titles[index - 1] as string).trim()) {
+        fail('owner.menuPath must not repeat an adjacent title');
+      }
+    }
+    parsed.menuPath = [...(titles as string[])];
+  }
+  if (input.menuPathTruncated !== undefined) {
+    if (typeof input.menuPathTruncated !== 'boolean') fail('owner.menuPathTruncated must be a boolean');
+    parsed.menuPathTruncated = input.menuPathTruncated;
   }
   return parsed;
 }

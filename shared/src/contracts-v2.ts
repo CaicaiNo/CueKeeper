@@ -60,7 +60,19 @@ const clickPoint = T.Tuple([
   T.Integer({ minimum: -100_000, maximum: 100_000 }),
   T.Integer({ minimum: -100_000, maximum: 100_000 }),
 ]);
-const pointTarget = object({ kind: T.Literal('point'), point: clickPoint });
+// The operator confirmed this recorded coordinate in the workbench. It is an
+// audit/UX marker, not a security boundary: the digest is unkeyed and covers
+// only this step's own scope and click parameters, never earlier steps.
+// stepDigest = sha256(canonicalJson({ button, count, point, scope, secure })).
+const pointConfirmation = object({
+  by: T.Union([T.Literal('operator')]),
+  at: timestamp,
+  stepDigest: digest,
+});
+const pointTarget = object({
+  kind: T.Literal('point'), point: clickPoint,
+  confirmed: T.Optional(pointConfirmation),
+});
 const clickTarget = T.Union([element, pointTarget]);
 
 // A coordinate hover names the whole desktop instead of one window: the recorded
@@ -457,10 +469,25 @@ const gapStep = object({
   ...stepBase, kind: T.Literal('gap'), code: gapCodes, detail: T.Optional(gapDetail),
 });
 
+// From the top-level menu bar item to the chosen item: menuPath[0] is the
+// AXMenuBarItem title, the last entry the chosen AXMenuItem title. At least
+// two levels (a menu bar item has no action of its own), at most four
+// (top level + three submenu levels); deeper clicks record no step.
+const menuPath = T.Array(label, { minItems: 2, maxItems: 4 });
+// A menu belongs to an app, so its scope is an app scope and it never takes a
+// window key. Placement is exact and literal per level (no fuzzy or localized
+// guessing); replay opens the bar level by level and presses the last item.
+const menuSelectStep = object({
+  ...stepBase,
+  kind: T.Literal('menu_select'),
+  scope: object({ kind: T.Literal('app'), app: bundleId }),
+  menuPath,
+});
+
 const step = T.Union([
   clickStep, typeStep, keyStep, scrollStep, dragStep, moveWindowStep, windowHoverStep, screenHoverStep, pasteStep,
   waitStep, assertStep, launchApp, activateApp, focusWindow, openSystemSurface,
-  surfacePress, manualCheckpoint, gapStep, shellStep,
+  surfacePress, manualCheckpoint, gapStep, shellStep, menuSelectStep,
 ]);
 
 const intent = object({
@@ -512,7 +539,7 @@ const entryKind = T.Union([
   T.Literal('drag'), T.Literal('move_window'), T.Literal('hover'), T.Literal('paste'), T.Literal('wait'),
   T.Literal('assert'), T.Literal('launch_app'), T.Literal('activate_app'),
   T.Literal('focus_window'), T.Literal('open_system_surface'), T.Literal('surface_press'),
-  T.Literal('manual_checkpoint'), T.Literal('gap'), T.Literal('shell'),
+  T.Literal('manual_checkpoint'), T.Literal('gap'), T.Literal('shell'), T.Literal('menu_select'),
 ]);
 const shellBytes = T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const shellOutput = T.Union([
@@ -767,3 +794,5 @@ export type StateCheckV2 = Static<typeof stateCheckResult>;
 export type AssertCheckV2 = Static<typeof assertCheck>;
 export type ElementV2 = Static<typeof element>;
 export type DeliveryV2 = Static<typeof deliveryState>;
+export type MenuSelectStepV2 = Static<typeof menuSelectStep>;
+export type PointConfirmationV2 = Static<typeof pointConfirmation>;

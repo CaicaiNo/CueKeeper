@@ -95,6 +95,8 @@ function fakeWorld(options = {}) {
     .map(window => ({
       id: window.id, title: window.title, processInstance: window.pid,
       ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
+      ...(window.role === undefined ? {} : { role: window.role }),
+      ...(window.ownerWindowNumber === undefined ? {} : { ownerWindowNumber: window.ownerWindowNumber }),
     }));
 
   const png = Buffer.from(
@@ -136,7 +138,14 @@ function fakeWorld(options = {}) {
     },
     async focusedWindow() {
       const window = byId(state.focused);
-      return window ? { id: window.id, title: window.title, pid: window.pid, bundleId: window.app } : undefined;
+      // The real driver's inventory shape (desktop.ts windowList): the
+      // process marker is the pid as a number, like listAllWindows below.
+      return window ? {
+        id: window.id, title: window.title, pid: window.pid, processInstance: window.pid, bundleId: window.app,
+        ...(window.role === undefined ? {} : { role: window.role }),
+        ...(window.ownerWindowNumber === undefined ? {} : { ownerWindowNumber: window.ownerWindowNumber }),
+        isFocused: window.id === state.focused,
+      } : undefined;
     },
     async listAllWindows() {
       return state.windows.map(window => ({
@@ -145,6 +154,8 @@ function fakeWorld(options = {}) {
         ...(window.data?.tree?.bounds === undefined ? {} : { bounds: window.data.tree.bounds }),
         isFocused: window.id === state.focused,
         ...(window.minimized === undefined ? {} : { minimized: window.minimized }),
+        ...(window.role === undefined ? {} : { role: window.role }),
+        ...(window.ownerWindowNumber === undefined ? {} : { ownerWindowNumber: window.ownerWindowNumber }),
       }));
     },
     async listWindows(app) { return inventoryOf(app); },
@@ -290,8 +301,10 @@ function fakeWorld(options = {}) {
   const probe = {
     async available() { return true; },
     async describe(pid) { return instanceOf(pid); },
-    async instances(bundleId) { return [...(state.apps.get(bundleId) ?? [])]; },
+    async instances(bundleId) { return [...(state.apps.get(bundleId) ?? [])].map(instance => ({ ...instance, bundlePath: instance.bundlePath ?? appPaths[bundleId] })); },
     async windows() {
+      // The native owner inventory lists every CG window of the pid, a sheet
+      // window included: the sheet is in the host app's process.
       return state.windows.map(window => ({
         number: Number(window.id.slice(2)), ownerPid: window.pid, title: window.title,
       }));
@@ -5923,4 +5936,834 @@ test('a rooted path still separates two look-alikes by its position', async t =>
   const strategies = report.entries.filter(e => e.locator).map(e => e.locator.strategy);
   assert.ok(strategies.includes('exact') || strategies.includes('path'), JSON.stringify(strategies));
   assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e1']]);
+});
+
+
+// --- s11: menu_select replay ------------------------------------------------
+
+/**
+ * A menu bar envelope: top-level AXMenuBarItem nodes each own an AXMenu. A
+ * submenu item is visible (carries bounds) only when `open` is true; a closed
+ * submenu still lists its items but they carry no bounds, like the real
+ * accessibility tree.
+ */
+function menubarEnvelope(menus) {
+  let refs = 1;
+  function node(item, depth) {
+    const open = item.open === true;
+    const states = item.enabled === false ? ['disabled'] : item.hidden ? ['hidden'] : [];
+    const out = {
+      role: item.role ?? 'menuitem', name: item.title, ref_id: `@mb:e${refs++}`, states,
+      ...(item.value === undefined ? {} : { value: item.value }),
+      ...(open ? { bounds: { x: 10, y: 24 + depth * 20, width: 140, height: 20 } } : {}),
+    };
+    if (item.items) {
+      out.children = [{
+        role: 'menu', ref_id: `@mb:e${refs++}`,
+        children: item.items.map(child => node(child, depth + 1)),
+      }];
+    }
+    return out;
+  }
+  return {
+    complete: true,
+    ref_count: 128,
+    tree: {
+      role: 'menubar', ref_id: '@mb:e0', bounds: { x: 0, y: 0, width: 1440, height: 24 }, states: [],
+      children: menus.map(menu => ({
+        role: 'menubaritem', name: menu.title, ref_id: `@mb:e${refs++}`,
+        states: menu.enabled === false ? ['disabled'] : [],
+        bounds: { x: 10, y: 0, width: 50, height: 24 },
+        children: [{
+          role: 'menu', ref_id: `@mb:e${refs++}`,
+          children: menu.items.map(item => node(item, 0)),
+        }],
+      })),
+    },
+  };
+}
+
+/**
+ * Runs one or more steps against a fake desktop whose menu bar is produced by
+ * `barRead` on every `snapshotSurface('menubar')` read. `onClick` may mutate
+ * external state (for example open a submenu) as items are pressed.
+ */
+async function runMenu(t, flow, barRead, { onClick, failMenubar, ...worldOptions } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld(worldOptions);
+  const clicks = [];
+  let reads = 0;
+  world.desktop.snapshotSurface = async (surface, surfaceOptions) => {
+    world.state.calls.push(['snapshotSurface', surface, surfaceOptions]);
+    if (surface !== 'menubar') throw new Fault('NO_SURFACE', 'no menu is open');
+    reads += 1;
+    const raw = failMenubar ? failMenubar(reads) : barRead(reads);
+    if (raw instanceof Error) throw raw;
+    return parseSurface(raw);
+  };
+  world.desktop.click = async (ref, options = {}) => {
+    world.state.calls.push(['click', ref]);
+    clicks.push(ref);
+    if (onClick) return onClick(ref, world.state);
+    return 'delivered_verified';
+  };
+  const report = await runFlowV2(flow, {
+    desktop: world.desktop,
+    signal: new AbortController().signal,
+    identityFor: identityFactory(world),
+    leaseDirectory: dir,
+    // The fake menu bar answers synchronously, so the wall-clock reread budget
+    // stays short here; one dedicated test keeps a real 250 ms budget.
+    menuRereadBudgetMs: 120,
+    menuRereadIntervalMs: 10,
+  });
+  return { report, world, clicks, dir };
+}
+
+const appMenuScope = { kind: 'app', app: textedit };
+function menuFlow(steps) {
+  return parseFlowV2({ version: 2, id: 'menu-flow', name: 'Menu select', steps });
+}
+
+test('menu_select expands the top-level menu bar item, re-reads, then presses the final item on a fresh ref', async t => {
+  // Read 1: the File menu is closed, so "Open Folder" has no bounds. The bar
+  // item is pressed. Read 2: its menu is open and the item carries bounds.
+  const { report, world, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    reads => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: reads >= 2 }] }]),
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(reportV2Check.Check(report), true);
+  const item = entry(report, 'menu');
+  assert.equal(item.kind, 'menu_select');
+  assert.equal(item.status, 'passed');
+  assert.equal(item.delivery, 'delivered_verified');
+  assert.equal(item.message, 'menu File › Open Folder');
+  assert.deepEqual(item.scope, appMenuScope);
+  assert.equal(callsOf(world, 'snapshotSurface').length, 2);
+  for (const call of callsOf(world, 'snapshotSurface')) assert.deepEqual(call[2], { app: textedit });
+  // Each read numbers its refs afresh: menubar @mb:e0, bar item @mb:e1, menu
+  // @mb:e2, item @mb:e3. The first press uses the bar item of read 1; the
+  // second press uses the item ref of read 2, not the closed item of read 1.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3']);
+});
+
+test('menu_select presses a final item that already shows bounds directly, and never presses one without bounds', async t => {
+  const open = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]),
+  );
+  assert.equal(open.report.status, 'passed', JSON.stringify(open.report.entries, null, 2));
+  assert.deepEqual(open.clicks, ['@mb:e3'], 'only the final item is pressed');
+
+  const closed = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: false }] }]),
+  );
+  assert.equal(closed.report.status, 'blocked');
+  assert.equal(entry(closed.report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  // Only the bar item was pressed; the bounds-free item was never pressed.
+  assert.deepEqual(closed.clicks, ['@mb:e1', '@mb:e1', '@mb:e1'], 'each of the bounded rounds presses the bar item only');
+  assert.ok(closed.clicks.every(ref => ref === '@mb:e1'), 'the bounds-free item ref @mb:e3 is never pressed');
+});
+
+test('menu_select: a multi-level path expands each level in turn and presses the final item from the newest snapshot', async t => {
+  // Read 1: File menu closed. Read 2: File open, Export visible, As PDF closed.
+  // Read 3: Export open, As PDF visible and carrying bounds.
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Export', 'As PDF'] }]),
+    reads => menubarEnvelope([{
+      title: 'File',
+      items: [{
+        title: 'Export', open: reads >= 2,
+        items: [{ title: 'As PDF', open: reads >= 3 }],
+      }],
+    }]),
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(entry(report, 'menu').message, 'menu File › Export › As PDF');
+  // Bar item (read 1), Export (read 2), As PDF (read 3). Each read numbers
+  // its refs from @mb:e1 again: menubar e0, bar item e1, menu e2, Export e3,
+  // submenu e4, As PDF e5.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3', '@mb:e5']);
+});
+
+test('menu_select: unreadable menu bar or a missing bar item is MENU_NOT_FOUND and presses nothing', async t => {
+  const unreadable = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([]),
+    { failMenubar: () => new Fault('ELEMENT_NOT_FOUND', 'the menubar is not open') },
+  );
+  assert.equal(unreadable.report.status, 'blocked');
+  assert.equal(entry(unreadable.report, 'menu').status, 'blocked');
+  assert.equal(entry(unreadable.report, 'menu').code, 'MENU_NOT_FOUND');
+  assert.deepEqual(unreadable.clicks, []);
+
+  const missing = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'New', open: true }] }]),
+  );
+  assert.equal(missing.report.status, 'blocked');
+  assert.equal(entry(missing.report, 'menu').code, 'MENU_NOT_FOUND');
+  assert.deepEqual(missing.clicks, []);
+});
+
+test('menu_select: two visible items with the same title are MENU_ITEM_AMBIGUOUS; hidden or disabled ones do not count', async t => {
+  const ambiguous = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    reads => menubarEnvelope([{
+      title: 'File',
+      items: [
+        { title: 'Open Folder', open: reads >= 2 },
+        { title: 'Open Folder', open: reads >= 2 },
+      ],
+    }]),
+  );
+  assert.equal(ambiguous.report.status, 'blocked');
+  assert.equal(entry(ambiguous.report, 'menu').code, 'MENU_ITEM_AMBIGUOUS');
+  // The closed menu shows no item yet, so only the bar item was opened; the
+  // two now-visible "Open Folder" items were never pressed.
+  assert.deepEqual(ambiguous.clicks, ['@mb:e1'], 'the ambiguous items are never pressed');
+
+  // A name that differs only in localisation is not guessed at. The bar item
+  // is opened; the opened menu then offers no item with that exact title.
+  const localised = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', '打开文件夹'] }]),
+    reads => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: reads >= 2 }] }]),
+  );
+  assert.equal(entry(localised.report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  assert.deepEqual(localised.clicks, ['@mb:e1', '@mb:e1', '@mb:e1']);
+
+  const visibleOnly = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{
+      title: 'File',
+      items: [
+        { title: 'Open Folder', hidden: true, open: true },
+        { title: 'Open Folder', enabled: false, open: true },
+        { title: 'Open Folder', open: true },
+      ],
+    }]),
+  );
+  assert.equal(visibleOnly.report.status, 'passed', JSON.stringify(visibleOnly.report.entries, null, 2));
+  assert.deepEqual(visibleOnly.clicks.length, 1, 'only the one visible item is pressed');
+});
+
+
+test('menu_select: an ambiguous intermediate level of a multi-level path is MENU_ITEM_AMBIGUOUS and presses nothing', async t => {
+  // File › Open appears twice in File's menu and both are expanded, each
+  // holding a visible Sub. The path File › Open › Sub is ambiguous at level 1:
+  // no item is pressed (not even the bar item).
+  const bar = menubarEnvelope([{
+    title: 'File',
+    items: [
+      { title: 'Open', open: true, items: [{ title: 'Sub', open: true }] },
+      { title: 'Open', open: true, items: [{ title: 'Sub', open: true }] },
+    ],
+  }]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open', 'Sub'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_AMBIGUOUS');
+  assert.deepEqual(clicks, []);
+});
+
+test('menu_select: while a level is being waited for, a hidden or collapsed item in another menu never satisfies the match', async t => {
+  // Read 1: File closed; Calculator › Export › Sub is visible in Calculator's
+  // closed menu (no bounds). After the bar item is pressed, File's Export is
+  // open and its Sub becomes visible only on read 3. The Calculator Sub is
+  // never pressed even though it exists in the tree from the start.
+  const bar = reads => menubarEnvelope([
+    { title: 'File', items: [{ title: 'Export', open: reads >= 2, items: [{ title: 'Sub', open: reads >= 3 }] }] },
+    { title: 'Calculator', items: [{ title: 'Export', open: false, items: [{ title: 'Sub', open: false }] }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Export', 'Sub'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // File bar item e1, File › Export e3, File › Export › Sub e5. Calculator's
+  // Export e7 and Sub e9 are never pressed.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3', '@mb:e5']);
+});
+
+test('menu_select: an uncertain press delivery stops the run and is never repeated', async t => {
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]),
+    { onClick: () => 'delivery_uncertain' },
+  );
+  // The driver's click() answers delivery_uncertain as an outcome; the step
+  // records it once and nothing repeats the press.
+  assert.equal(clicks.length, 1);
+  assert.equal(entry(report, 'menu').delivery, 'delivery_uncertain');
+});
+
+test('menu_select: a press refused with ACTION_FAILED is not retried forever and reports the driver fault', async t => {
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]),
+    { onClick: () => { throw new Fault('ACTION_FAILED', 'the item refused the press'); } },
+  );
+  // Bounded rounds restart from the top; the last fault is what the step reports.
+  assert.equal(report.status, 'failed', JSON.stringify(report.entries, null, 2));
+  assert.equal(entry(report, 'menu').code, 'ACTION_FAILED');
+  assert.equal(clicks.length, 3, 'three bounded rounds, never an unbounded retry loop');
+});
+
+test('menu_select does not consume pendingWindowSwitch; the next window click still proves its foreground', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld({ focused: 'w-22' });
+  world.desktop.snapshotSurface = async (surface) => {
+    world.state.calls.push(['snapshotSurface', surface]);
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]));
+  };
+  const report = await runFlowV2(menuFlow([
+    { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+    { id: 'click-notes', kind: 'click', scope: notesScope, target: { kind: 'element', role: 'textfield', name: 'notes' } },
+  ]), {
+    desktop: world.desktop, signal: new AbortController().signal,
+    identityFor: identityFactory(world), leaseDirectory: dir,
+  });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(entry(report, 'menu').delivery, 'delivered_verified');
+  assert.equal(entry(report, 'click-notes').status, 'passed');
+  // The menu step brings its app to the front through the identity session
+  // (open), without raising any window: the next window step's confirmForeground
+  // is what raises the bound window w-21 (w-22 was focused before the menu).
+  const calls = world.state.calls.map(call => call[0]);
+  const menuAt = calls.indexOf('snapshotSurface');
+  const beforeMenu = world.state.calls.slice(0, menuAt);
+  assert.ok(beforeMenu.some(call => call[0] === 'open' && call[2] === true), 'the menu step activated the app');
+  assert.equal(beforeMenu.some(call => call[0] === 'focusWindow'), false, 'the menu step raises no window itself');
+  assert.equal(world.state.calls.slice(menuAt + 1).some(call => call[0] === 'focusWindow'), false,
+    'the opener brought its app window forward; no raise was needed');
+  assert.equal(world.state.calls.slice(menuAt + 1).some(call => call[0] === 'snapshotWindow' && call[1] === 'w-21'), true,
+    'the click after the menu step resolved and read its bound window');
+});
+
+test('menu_select respects the secure-input gate', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const blocked = fakeWorld();
+  blocked.desktop.snapshotSurface = async (surface) => {
+    blocked.state.calls.push(['snapshotSurface', surface]);
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]));
+  };
+  const report = await runFlowV2(menuFlow([
+    { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+  ]), {
+    desktop: blocked.desktop, signal: new AbortController().signal,
+    identityFor: identityFactory(blocked), leaseDirectory: dir,
+    secureInputActive: async () => true,
+  });
+  assert.equal(report.status, 'blocked', `${JSON.stringify(report.entries)}`);
+  assert.equal(entry(report, 'menu').code, 'SECURE_INPUT');
+  assert.equal(callsOf(blocked, 'snapshotSurface').length, 0, 'no menu read before the secure-input gate');
+  assert.equal(callsOf(blocked, 'click').length, 0);
+
+  // A non-blocking flag value passes: secureInputActive false is not a gate.
+  const ok = fakeWorld();
+  ok.desktop.snapshotSurface = async (surface) => {
+    ok.state.calls.push(['snapshotSurface', surface]);
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]));
+  };
+  const passed = await runFlowV2(menuFlow([
+    { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+  ]), { desktop: ok.desktop, signal: new AbortController().signal, identityFor: identityFactory(ok), leaseDirectory: dir, secureInputActive: async () => false });
+  assert.equal(passed.status, 'passed', JSON.stringify(passed.entries));
+});
+
+test('menu_select checks the system-dialog probe before any menu read when the flow wires it', async t => {
+  // The system-dialog probe is wired only for flows that can meet a dialog
+  // (a system_dialog checkpoint or a secure cancel click), the same as for
+  // every other input kind; a menu_select step in such a flow is gated too.
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld();
+  world.desktop.snapshotSurface = async (surface) => {
+    world.state.calls.push(['snapshotSurface', surface]);
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]));
+  };
+  const flow = parseFlowV2({
+    version: 2, id: 'menu-dialog', name: 'Menu then dialog checkpoint',
+    steps: [
+      { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+      {
+        id: 'dialog', kind: 'manual_checkpoint', scope: notesScope, triggerStepId: 'menu', reason: 'system_dialog',
+        resume: { scope: notesScope, check: { kind: 'window_exists', equals: true } }, timeoutMs: 1000,
+      },
+    ],
+  });
+  let probed = 0;
+  const report = await runFlowV2(flow, {
+    desktop: world.desktop, signal: new AbortController().signal,
+    identityFor: identityFactory(world), leaseDirectory: dir,
+    secureInputActive: async () => false,
+    systemDialogVisible: async () => { probed += 1; return true; },
+    checkpoints: { async announce() {}, async confirm() { return 'continue'; } },
+  });
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'SYSTEM_DIALOG_VISIBLE');
+  assert.ok(probed >= 1, 'the wired dialog probe was consulted');
+  assert.equal(callsOf(world, 'snapshotSurface').length, 0, 'the dialog gate ran before any menu read');
+  assert.equal(callsOf(world, 'click').length, 0);
+});
+
+test('an old surface_press{app_menu_bar, menu_item} replays as menu_select without rewriting the step', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld();
+  world.desktop.snapshotSurface = async (surface) => {
+    world.state.calls.push(['snapshotSurface', surface]);
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]));
+  };
+  const flow = parseFlowV2({
+    version: 2, id: 'legacy-menu', name: 'Legacy menu',
+    steps: [{
+      id: 'press', kind: 'surface_press',
+      scope: { kind: 'surface', surface: 'app_menu_bar', app: textedit },
+      selector: { kind: 'menu_item', path: ['File', 'Open Folder'] },
+    }],
+  });
+  const report = await runFlowV2(flow, {
+    desktop: world.desktop, signal: new AbortController().signal,
+    identityFor: identityFactory(world), leaseDirectory: dir,
+  });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(report.entries[0].kind, 'surface_press');
+  assert.equal(report.entries[0].delivery, 'delivered_verified');
+  assert.equal(callsOf(world, 'click').length, 1);
+});
+
+// --- s11: sheet surfaces in confirmForeground, resolveWindow, hover and locate ---
+
+/** A host window tree carrying an AXSheet subtree (window → sheet → …). */
+function sheetHostEnvelope(windowId, title, { toolbar = [], sheet = [] } = {}) {
+  return {
+    complete: true,
+    window: { id: windowId, title },
+    tree: {
+      role: 'window', name: title, bounds: { x: 100, y: 100, width: 800, height: 600 }, states: [],
+      children: [
+        ...toolbar,
+        {
+          role: 'sheet', name: 'Open Folder', ref_id: `@${windowId.replace('-', '')}:s1`,
+          bounds: { x: 180, y: 160, width: 640, height: 420 }, states: [],
+          children: sheet,
+        },
+      ],
+    },
+  };
+}
+
+const sheetButton = (ref, name) => ({
+  role: 'button', name, ref_id: ref, bounds: { x: 600, y: 520, width: 90, height: 30 }, states: [], children: [],
+});
+const toolbarButton = (ref, name) => ({
+  role: 'button', name, ref_id: ref, bounds: { x: 700, y: 110, width: 90, height: 30 }, states: [], children: [],
+});
+
+function sheetWorldOptions(sheetProps = {}) {
+  // Notes host window w-21 (textedit pid 601) with a sheet window w-41 in the
+  // same process (the folded key focus the driver lists as is_focused: true).
+  const host = {
+    ...windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']] }),
+    data: sheetHostEnvelope('w-21', 'QA Notes', {
+      toolbar: [toolbarButton('@w21:e2', '打开')],
+      sheet: [sheetButton('@w21:e31', '打开')],
+    }),
+  };
+  const sheet = {
+    id: 'w-41', app: textedit, pid: 601, title: 'Open Folder',
+    role: sheetProps.role ?? 'sheet',
+    ...(sheetProps.ownerWindowNumber === null ? {} : { ownerWindowNumber: sheetProps.ownerWindowNumber ?? 21 }),
+    ...(sheetProps.pid === undefined ? {} : { pid: sheetProps.pid }),
+    ...(sheetProps.app === undefined ? {} : { app: sheetProps.app }),
+    ...(sheetProps.isFocused === false ? {} : {}),
+    data: sheetHostEnvelope('w-41', 'Open Folder'),
+  };
+  return { windows: [host, sheet], focused: sheetProps.isFocused === false ? 'w-21' : 'w-41' };
+}
+
+const sheetClickFlow = (target = { kind: 'element', role: 'button', name: '打开', path: ['window', 'sheet', 'button'] }) =>
+  parseFlowV2({
+    version: 2, id: 'sheet-click', name: 'Sheet click', appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{ id: 'press', kind: 'click', scope: notesScope, target }],
+  });
+
+test('s11 sheet: confirmForeground accepts the own focused sheet of the bound window and expects it as foreground', async t => {
+  const { world, run } = harness(t, sheetWorldOptions());
+  const report = await run(sheetClickFlow());
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(reportV2Check.Check(report), true);
+  const item = entry(report, 'press');
+  assert.equal(item.status, 'passed');
+  assert.equal(item.delivery, 'delivered_verified');
+  // The sheet path picked the sheet's 打开, not the host toolbar's 打开.
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e31']]);
+  // Accepted at once: no raise of the host window, no same-app grace.
+  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+  assert.equal(callsOf(world, 'snapshotWindow').length, 1);
+});
+
+test('s11 sheet: the sheet path locator never resolves the host toolbar control of the same title', async t => {
+  const { world, run } = harness(t, sheetWorldOptions());
+  // Without a path (a host-rooted target) the sheet control is not a candidate.
+  const hostTarget = await run(sheetClickFlow({ kind: 'element', role: 'button', name: '打开', path: ['window', 'toolbar', 'button'] }));
+  assert.equal(hostTarget.status, 'passed', JSON.stringify(hostTarget.entries, null, 2));
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@w21:e2']],
+    'a host-rooted path picks the toolbar 打开 and never the sheet one');
+  assert.equal(hostTarget.entries[0].locator.strategy, 'exact');
+});
+
+test('s11 sheet: hovering while the sheet holds the foreground is HOVER_NOT_FOREGROUND (a hover never accepts a sheet)', async t => {
+  const { world, run } = harness(t, sheetWorldOptions());
+  const flow = hoverFlow([{
+    id: 'hover', kind: 'hover', scope: notesScope, durationMs: 0,
+    target: { kind: 'element', role: 'button', name: '打开', path: ['window', 'sheet', 'button'] },
+  }]);
+  const report = await run(flow);
+  // A hover is read-only: when the foreground is a sheet window (not the bound
+  // host window) it stops without raising anything, like any other background
+  // window. The run reports it as a failed step, not as a blocked scope.
+  assert.equal(report.status, 'failed', JSON.stringify(report.entries, null, 2));
+  assert.equal(entry(report, 'hover').code, 'HOVER_NOT_FOREGROUND');
+  assert.match(entry(report, 'hover').message, /hover is read-only/);
+  assert.deepEqual(callsOf(world, 'hoverAt'), []);
+  assert.deepEqual(callsOf(world, 'focusWindow'), []);
+  assert.deepEqual(callsOf(world, 'hoverScreen'), []);
+});
+
+test('s11 sheet: a sheet or dialog window never binds a window scope; the host window does', async t => {
+  // The scope names the sheet's own title: only the host (role window) may be
+  // bound. The sheet is excluded from the title candidates, from only_window,
+  // from focused and from the activated fallback.
+  const sheetOnly = {
+    id: 'w-41', app: textedit, pid: 601, title: 'Open Folder', role: 'sheet', ownerWindowNumber: 21,
+    data: sheetHostEnvelope('w-41', 'Open Folder'),
+  };
+  const host = {
+    ...windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']] }),
+  };
+  const scope = { kind: 'window', app: textedit, windowKey: 'panel', windowTitle: 'Open Folder' };
+  const flow = parseFlowV2({
+    version: 2, id: 'sheet-scope', name: 'Sheet scope', appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{ id: 'press', kind: 'click', scope, target: { kind: 'element', role: 'button', name: '打开' } }],
+  });
+  const { world, run } = harness(t, { windows: [host, sheetOnly], focused: 'w-41' });
+  const report = await run(flow);
+  // The sheet is the focused window and the only one with that title, yet it is
+  // not a binding candidate: the click's target is not in the host window either.
+  assert.notEqual(report.status, 'passed');
+  assert.equal(callsOf(world, 'click').length, 0);
+  assert.ok(callsOf(world, 'snapshotWindow').every(call => call[1] !== 'w-41'),
+    'the sheet window is never read or bound as a step window');
+  assert.ok(['WINDOW_NOT_FOUND', 'TARGET_NOT_READY'].includes(entry(report, 'press').code) ||
+    ['WINDOW_NOT_FOUND', 'TARGET_NOT_READY'].includes(entry(report, 'press').failureCode ?? ''),
+    JSON.stringify(entry(report, 'press')));
+  // Now with a host window titled "Open Folder" (role window) beside the sheet
+  // titled the same: the sheet never enters the candidates.
+  const twinHost = {
+    ...windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'Open Folder', fields: [['notes', '@w21:e1']] }),
+  };
+  const second = harness(t, { windows: [twinHost, sheetOnly], focused: 'w-41' });
+  const flow2 = parseFlowV2({
+    version: 2, id: 'sheet-scope2', name: 'Sheet scope 2', appPaths: { [textedit]: appPaths[textedit] },
+    steps: [{
+      id: 'press', kind: 'click', scope,
+      target: { kind: 'element', role: 'button', name: 'Continue' },
+    }],
+  });
+  const report2 = await second.run(flow2);
+  assert.equal(report2.status, 'passed', JSON.stringify(report2.entries, null, 2));
+  assert.deepEqual(callsOf(second.world, 'click'), [['click', '@w21:e9']],
+    'bound to the host window w-21, not the sheet w-41');
+  assert.equal(callsOf(second.world, 'focusWindow').every(call => call[1] === 'w-21'), true,
+    'only the bound host window may be raised, never the sheet');
+});
+
+test('menu_select: a stale ref or a refused press restarts from the top within the bounded rounds; other faults stop at once', async t => {
+  // First press of the bar item fails with a stale ref; the next round reads
+  // the bar again and succeeds on the fresh refs.
+  let failures = 0;
+  const stale = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    reads => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: reads >= 3 }] }]),
+    {
+      onClick: () => {
+        failures += 1;
+        if (failures === 1) throw new Fault('STALE_REF', 'the reference expired');
+        return 'delivered_verified';
+      },
+    },
+  );
+  assert.equal(stale.report.status, 'passed', JSON.stringify(stale.report.entries, null, 2));
+  assert.deepEqual(stale.clicks, ['@mb:e1', '@mb:e1', '@mb:e3'], 'round 1 bar item (stale), round 2 bar item then the open item');
+
+  // A non-restartable fault (permission denied) is reported at once, not retried.
+  const denied = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]),
+    { onClick: () => { throw new Fault('PERM_DENIED', 'accessibility permission was revoked'); } },
+  );
+  assert.equal(denied.report.status, 'failed', JSON.stringify(denied.report.entries, null, 2));
+  assert.equal(entry(denied.report, 'menu').code, 'PERM_DENIED');
+  assert.equal(denied.clicks.length, 1, 'a non-restartable fault is never retried');
+});
+
+test('menu_select: a press refused by the driver as not delivered keeps the step failure code in the report', async t => {
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: true }] }]),
+    { onClick: () => { throw new DesktopFault('NOT_DELIVERED', 'click', 'not_delivered'); } },
+  );
+  assert.equal(report.status, 'failed', JSON.stringify(report.entries, null, 2));
+  assert.equal(entry(report, 'menu').code, 'NOT_DELIVERED');
+  assert.equal(clicks.length, 3, 'a not-delivered press is restartable within the three bounded rounds');
+});
+
+test('menu_select: the three MENU_* codes block the run and carry a readable path in the message', async t => {
+  const blockedCode = code => ['MENU_NOT_FOUND', 'MENU_ITEM_NOT_FOUND', 'MENU_ITEM_AMBIGUOUS'].includes(code);
+  for (const code of ['MENU_NOT_FOUND', 'MENU_ITEM_NOT_FOUND', 'MENU_ITEM_AMBIGUOUS']) {
+    assert.equal(blockedCode(code), true);
+  }
+  // MENU_NOT_FOUND (missing bar item) is a blocked run, not a failed one, and
+  // its message names the whole path the operator has to fix.
+  const missing = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    () => menubarEnvelope([{ title: 'File', items: [{ title: 'New', open: true }] }]),
+  );
+  assert.equal(missing.report.status, 'blocked');
+  const item = entry(missing.report, 'menu');
+  assert.equal(item.status, 'blocked');
+  assert.equal(item.code, 'MENU_NOT_FOUND');
+  assert.match(item.message, /Edit › Copy/);
+  assert.equal(reportV2Check.Check(missing.report), true);
+});
+
+test('menu_select: matching is scoped to the path prefix; a same-titled item in another menu is never pressed', async t => {
+  // Two top-level menus both carry a visible "Copy" (both menus pre-expanded,
+  // as after an earlier action or a keyboard shortcut). The recorded path
+  // Edit › Copy must press only the Copy inside Edit's own `menu` subtree
+  // (the prefix chain), never Color's Copy, and never the Edit bar item.
+  const bar = menubarEnvelope([
+    { title: 'Edit', items: [{ title: 'Copy', open: true }] },
+    { title: 'Color', items: [{ title: 'Copy', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // menubar e0, Edit bar item e1, Edit menu e2, Edit › Copy e3, Color bar
+  // item e4, Color menu e5, Color › Copy e6. The shortcut presses e3 (inside
+  // Edit's `menu` child, ancestor chain Edit › Copy), never e6.
+  assert.deepEqual(clicks, ['@mb:e3']);
+});
+
+test('menu_select: a same-titled item visible in another menu does not satisfy the path; the target parent must open first', async t => {
+  // Edit is closed (its Copy has no bounds); Color's Copy is visible (open).
+  // Seeking Edit › Copy must press the Edit bar item and find Copy in Edit's
+  // own menu once it opens — never press Color's visible Copy directly.
+  const bar = reads => menubarEnvelope([
+    { title: 'Edit', items: [{ title: 'Copy', open: reads >= 2 }] },
+    { title: 'Color', items: [{ title: 'Copy', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['Edit', 'Copy'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3'], 'Edit bar item, then Copy inside the Edit menu; Color Copy is never pressed');
+});
+
+test('menu_select: the final item is matched only through the recorded prefix chain (a parent-titled item is not the final item)', async t => {
+  // View has an item "Export" whose submenu holds "As PDF"; File has an item
+  // "Export" whose submenu also holds "As PDF". The recorded menuPath is
+  // View › Export › As PDF: only the As PDF inside View › Export's own menu
+  // is pressed, never File › Export › As PDF and never a parent item.
+  const bar = menubarEnvelope([
+    { title: 'View', items: [{ title: 'Export', open: true, items: [{ title: 'As PDF', open: true }] }] },
+    { title: 'File', items: [{ title: 'Export', open: true, items: [{ title: 'As PDF', open: true }] }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['View', 'Export', 'As PDF'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // The helper numbers the bar root e0, the first child e1. View bar item
+  // e1, View menu e2, View › Export e3, its submenu e4 (inside e3), As PDF e5;
+  // File bar item e6, File menu e7, File › Export e8, its submenu e9, As PDF
+  // e10. Only e5 is pressed: the File branch's As PDF is never pressed.
+  assert.deepEqual(clicks, ['@mb:e5'], 'only the item through the View prefix chain is pressed');
+});
+
+test('menu_select: a menu item whose value equals the title but whose name differs is not a candidate', async t => {
+  // Matching is by the item's title (AXTitle/AXDescription -> name), not its
+  // value: a neighbour whose value happens to equal the recorded title must
+  // not be pressed.
+  const bar = menubarEnvelope([
+    { title: 'File', items: [{ title: 'Other', value: 'Open Folder', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  // View: File bar item e1, File menu e2, the value-only item e3.
+  assert.ok(clicks.every(ref => ref !== '@mb:e3'), 'the value-only item is never pressed');
+});
+
+test('menu_select: two visible items with the final title under the same parent are MENU_ITEM_AMBIGUOUS even when others are hidden/disabled', async t => {
+  const bar = menubarEnvelope([{
+    title: 'File',
+    items: [
+      { title: 'Open', open: true, items: [{ title: 'Recent', open: true }, { title: 'Recent', open: true }] },
+    ],
+  }]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open', 'Recent'] }]),
+    () => bar,
+  );
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_AMBIGUOUS');
+  assert.deepEqual(clicks, [], 'nothing was pressed');
+});
+
+test('menu_select: a closed parent chain does not match through another menu; the recorded prefix is followed level by level', async t => {
+  // View › Export is closed (no bounds on the child "As PDF"), and Calculator
+  // has a visible As PDF. Path View › Export › As PDF must open View, open
+  // Export, then find the As PDF inside Export's submenu — not Calculator's.
+  const bar = reads => menubarEnvelope([
+    { title: 'View', items: [{ title: 'Export', open: reads >= 2, items: [{ title: 'As PDF', open: reads >= 3 }] }] },
+    { title: 'Calculator', items: [{ title: 'As PDF', open: true }] },
+  ]);
+  const { report, clicks } = await runMenu(
+    t,
+    menuFlow([{ id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['View', 'Export', 'As PDF'] }]),
+    bar,
+  );
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  // Read 1: View bar item e1; Calculator bar item e6, its As PDF e8 (no
+  // bounds? Calculator As PDF is open, so it has bounds). Read 2: View menu
+  // open: View › Export e3, Calculator As PDF e8 visible. Press e3 (opens its
+  // submenu, e4). Read 3: As PDF e5 visible; press e5.
+  assert.deepEqual(clicks, ['@mb:e1', '@mb:e3', '@mb:e5']);
+});
+
+test('menu_select: the real wall-clock reread budget is bounded (a missing item fails after the budget, not forever)', async t => {
+  // One test keeps the wall-clock path with the production default budget
+  // shortened to 250 ms so the file stays fast while the loop is real.
+  const started = performance.now();
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld();
+  let reads = 0;
+  world.desktop.snapshotSurface = async (surface) => {
+    world.state.calls.push(['snapshotSurface', surface]);
+    reads += 1;
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: false }] }]));
+  };
+  const report = await runFlowV2(menuFlow([
+    { id: 'menu', kind: 'menu_select', scope: appMenuScope, menuPath: ['File', 'Open Folder'] },
+  ]), {
+    desktop: world.desktop, signal: new AbortController().signal, identityFor: identityFactory(world), leaseDirectory: dir,
+    menuRereadBudgetMs: 250, menuRereadIntervalMs: 20,
+  });
+  const elapsed = performance.now() - started;
+  assert.equal(report.status, 'blocked');
+  assert.equal(entry(report, 'menu').code, 'MENU_ITEM_NOT_FOUND');
+  assert.ok(elapsed >= 200 && elapsed < 3000, `the reread waited within its wall-clock budget (${Math.round(elapsed)} ms)`);
+  assert.ok(reads >= 2, 'the bar was re-read while waiting');
+});
+
+test('menu_select: a menu step followed by a sheet step (host window holds the sheet subtree) replays through the opened sheet', async t => {
+  // s11 shape: File › Open Folder, then the host window's AX tree carries the
+  // opened sheet whose 打开 button appears only after the menu step's press.
+  const host = {
+    ...windowRecord({ id: 'w-21', app: textedit, pid: 601, title: 'QA Notes', fields: [['notes', '@w21:e1']] }),
+  };
+  host.data = sheetHostEnvelope('w-21', 'QA Notes', { toolbar: [toolbarButton('@w21:e2', '打开')] });
+  const openedHost = sheetHostEnvelope('w-21', 'QA Notes', {
+    toolbar: [toolbarButton('@w21:e2', '打开')],
+    sheet: [sheetButton('@w21:e31', '打开'), {
+      role: 'textfield', name: 'notes', ref_id: '@w21:e1',
+      bounds: { x: 220, y: 200, width: 300, height: 30 }, states: ['focused'], children: [],
+    }],
+  });
+  const sheetWindow = {
+    id: 'w-41', app: textedit, pid: 601, title: 'Open Folder', role: 'sheet', ownerWindowNumber: 21,
+    data: openedHost,
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'cuekeeper-menu-sheet-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const world = fakeWorld({ windows: [host, sheetWindow], focused: 'w-41' });
+  let menuReads = 0;
+  world.desktop.snapshotSurface = async (surface, surfaceOptions) => {
+    world.state.calls.push(['snapshotSurface', surface, surfaceOptions]);
+    menuReads += 1;
+    return parseSurface(menubarEnvelope([{ title: 'File', items: [{ title: 'Open Folder', open: menuReads >= 2 }] }]));
+  };
+  const baseClick = world.desktop.click.bind(world.desktop);
+  world.desktop.click = async (ref, options = {}) => {
+    const delivery = await baseClick(ref, options);
+    if (ref === '@mb:e3') {
+      // Pressing the final item opens the sheet into the host window's tree.
+      host.data = openedHost;
+    }
+    return delivery;
+  };
+  const flow = parseFlowV2({
+    version: 2, id: 's11-shape', name: 's11 shape', appPaths: { [textedit]: appPaths[textedit] },
+    steps: [
+      { id: 'menu-open', kind: 'menu_select', scope: { kind: 'app', app: textedit }, menuPath: ['File', 'Open Folder'] },
+      {
+        id: 'click-open', kind: 'click', scope: notesScope,
+        target: { kind: 'element', role: 'button', name: '打开', path: ['window', 'sheet', 'button'] },
+      },
+      { id: 'assert-notes', kind: 'assert', scope: notesScope, check: { target: { kind: 'element', role: 'textfield', name: 'notes' }, expect: { property: 'exists', equals: true } } },
+    ],
+  });
+  const report = await runFlowV2(flow, {
+    desktop: world.desktop, signal: new AbortController().signal,
+    identityFor: identityFactory(world), leaseDirectory: dir,
+  });
+  assert.equal(report.status, 'passed', JSON.stringify(report.entries, null, 2));
+  assert.equal(reportV2Check.Check(report), true);
+  for (const id of ['menu-open', 'click-open', 'assert-notes']) assert.equal(entry(report, id).status, 'passed', id);
+  assert.deepEqual(callsOf(world, 'click'), [['click', '@mb:e1'], ['click', '@mb:e3'], ['click', '@w21:e31']],
+    'menu bar item, then the opened item, then the sheet 打开 (never the toolbar 打开)');
+  assert.equal(report.entries.some(item => ['WINDOW_NOT_FOUND', 'FOCUS_INTERRUPTED', 'UNSAFE_POINT'].includes(item.code)), false);
+  assert.deepEqual(callsOf(world, 'focusWindow'), [], 'the sheet of the bound host window needs no raise');
+  // The menu step activated the app (open with activate) before reading the bar.
+  const allCalls = world.state.calls.map(call => call[0]);
+  assert.ok(allCalls.indexOf('open') < allCalls.indexOf('snapshotSurface'));
 });

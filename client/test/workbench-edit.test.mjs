@@ -608,3 +608,123 @@ test('a system check is inserted, edited and saved through the same edit contrac
   });
   assert.equal(reopened.validate().ok, true);
 });
+
+// --- s11: menu_select edit, confirm_point, app paths, insert policy ---
+
+const { EditError } = await import('../dist/workbench-edit.js');
+
+async function menuFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'cuekeeper-workbench-menu-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'flow.json');
+  const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'notes', windowTitle: 'QA Notes' };
+  await writeFile(path, JSON.stringify({
+    version: 2, id: 'menu-edit', name: 'Menu edit',
+    appPaths: { 'com.apple.TextEdit': '/Applications/TextEdit.app', 'com.apple.Finder': '/System/Library/CoreServices/Finder.app' },
+    steps: [
+      { id: 'menu', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['File', 'Open Folder'] },
+      { id: 'click-ok', kind: 'click', scope, target: { kind: 'element', role: 'button', name: 'Open' } },
+      { id: 'point', kind: 'click', scope, target: { kind: 'point', point: [120, 80] } },
+      { id: 'menu-finder', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.Finder' }, menuPath: ['File', 'New Finder Window'] },
+    ],
+  }, null, 2));
+  return { root, path, editor: await loadEditableFlow(path) };
+}
+
+test('s11: menu_select menuPath is edited in place with the contract rules, and menu_select cannot be hand-inserted', async t => {
+  const { editor } = await menuFixture(t);
+  assert.deepEqual(step(editor, 'menu').menuPath, ['File', 'Open Folder']);
+  editor.updateStep('menu', { menuPath: ['File', 'Export', 'As PDF'] });
+  assert.deepEqual(step(editor, 'menu').menuPath, ['File', 'Export', 'As PDF']);
+  editor.undo();
+  assert.deepEqual(step(editor, 'menu').menuPath, ['File', 'Open Folder']);
+
+  // Invalid paths refuse the edit with INVALID_MENU_PATH and leave the document untouched.
+  const before = JSON.stringify(editor.flow);
+  for (const [bad, pattern] of [
+    [['File'], /2 to 4 levels/],
+    [['A', 'B', 'C', 'D', 'E'], /2 to 4 levels/],
+    [['File', ''], /1-256/],
+    [['File', 'x'.repeat(257)], /1-256/],
+    [['View', 'View'], /repeats/],
+  ]) {
+    assert.throws(() => editor.updateStep('menu', { menuPath: bad }), error => {
+      assert.equal(error.code, 'INVALID_MENU_PATH');
+      assert.equal(error.stepId, 'menu');
+      assert.match(error.message, pattern);
+      return true;
+    });
+  }
+  assert.throws(() => editor.updateStep('menu', { menuPath: 'File' }), error => error.code === 'INVALID_MENU_PATH');
+  assert.equal(JSON.stringify(editor.flow), before, 'a refused menu path edit changes nothing');
+  assert.equal(editor.validate().ok, true);
+
+  // menuPath belongs only to menu_select.
+  assert.throws(() => editor.updateStep('click-ok', { menuPath: ['File', 'Save'] }), error => error.code === 'FIELD_NOT_ON_STEP');
+
+  // A menu step is edited in place but never inserted by hand.
+  assert.throws(() => editor.insertStep(0, {
+    id: 'hand-menu', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['File', 'Save'],
+  }), error => error.code === 'STEP_KIND_NOT_INSERTABLE');
+});
+
+test('s11: deleting other steps keeps the pinned appPaths of menu_select apps; pruning drops unused apps only', async t => {
+  const { editor } = await menuFixture(t);
+  editor.deleteStep('menu-finder');
+  assert.deepEqual(Object.keys(editor.flow.appPaths), ['com.apple.TextEdit'],
+    'the Finder menu step was the last user of its app path');
+  editor.deleteStep('menu');
+  assert.deepEqual(Object.keys(editor.flow.appPaths), ['com.apple.TextEdit'],
+    'the menu_select step still references TextEdit');
+  assert.equal(editor.validate().ok, true, JSON.stringify(editor.validate()));
+});
+
+test('s11: confirm_point stamps a UTC millisecond at and a digest; confirmPoint validates its inputs', async t => {
+  const { editor } = await menuFixture(t);
+  const { confirmedPointState, pointConfirmDigest, dryRunFlowV2 } = await import('@cuekeeper/shared/flow-v2');
+  editor.confirmPoint('point', '2026-12-16T01:02:03.004Z');
+  const confirmed = step(editor, 'point').target.confirmed;
+  assert.deepEqual(confirmed, {
+    by: 'operator', at: '2026-12-16T01:02:03.004Z',
+    stepDigest: pointConfirmDigest({ scope: step(editor, 'point').scope, target: { kind: 'point', point: [120, 80] } }),
+  });
+  assert.equal(confirmedPointState(step(editor, 'point')), 'confirmed');
+  assert.equal(dryRunFlowV2(editor.flow).entries.find(entry => entry.id === 'point').status, 'resolved');
+
+  // Bad timestamps, non-point steps and element clicks are refused.
+  assert.throws(() => editor.confirmPoint('point', '2026-12-16 01:02:03'), error => error.code === 'INVALID_CONFIRM_TIME');
+  assert.throws(() => editor.confirmPoint('point', '2026-12-16T01:02:03Z'), error => error.code === 'INVALID_CONFIRM_TIME');
+  assert.throws(() => editor.confirmPoint('click-ok'), error => error.code === 'NOT_A_POINT_CLICK');
+  assert.throws(() => editor.confirmPoint('nope'), error => error.stepId === 'nope');
+
+  // Replacing the target with an element clears the confirmation with the point.
+  editor.confirmPoint('point', '2026-12-16T01:02:03.004Z');
+  editor.setTarget('point', { kind: 'point', x: 130, y: 80, element: { role: 'group', name: 'canvas' } });
+  assert.equal(step(editor, 'point').target.kind, 'element');
+  assert.equal(step(editor, 'point').target.confirmed, undefined);
+  // Editing button / count / scope clears the confirmation so the chip returns to 需确认.
+  const fresh = await menuFixture(t);
+  fresh.editor.confirmPoint('point', '2026-12-16T01:02:03.004Z');
+  fresh.editor.updateStep('point', { button: 'right' });
+  assert.equal(step(fresh.editor, 'point').target.confirmed, undefined);
+  fresh.editor.confirmPoint('point', '2026-12-16T01:02:03.004Z');
+  fresh.editor.updateStep('point', { count: 2 });
+  assert.equal(step(fresh.editor, 'point').target.confirmed, undefined);
+  fresh.editor.confirmPoint('point', '2026-12-16T01:02:03.004Z');
+  fresh.editor.updateStep('point', { scope: { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'other', windowTitle: 'Other' } });
+  assert.equal(step(fresh.editor, 'point').target.confirmed, undefined);
+});
+
+test('s11: confirm_point via apply() and the batch failureCategory maps MENU_* codes to locator', async t => {
+  const { editor } = await menuFixture(t);
+  const result = editor.apply({ kind: 'confirm_point', id: 'point', at: '2026-12-16T01:02:03.004Z' });
+  assert.equal(result.flow.steps.find(entry => entry.id === 'point').target.confirmed.by, 'operator');
+  const { failureCategory } = await import('../dist/workbench-batch.js');
+  for (const code of ['MENU_NOT_FOUND', 'MENU_ITEM_NOT_FOUND', 'MENU_ITEM_AMBIGUOUS']) {
+    assert.equal(failureCategory(code), 'locator', code);
+  }
+  assert.equal(failureCategory('SECURE_INPUT'), 'permission');
+  assert.equal(failureCategory('UNSAFE_POINT'), 'locator');
+  assert.equal(failureCategory('SOMETHING_NEW'), 'unknown');
+  void EditError;
+});

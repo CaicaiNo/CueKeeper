@@ -27,6 +27,22 @@ export interface WindowInfo {
   isFocused?: boolean;
   /** A minimized window cannot be clicked, so it never stands in for another. */
   minimized?: boolean;
+  /**
+   * What the driver's accessibility read says the window is. `sheet` is a
+   * surface attached to a host window (NSOpenPanel and friends); `dialog` is an
+   * AXDialog, which is not a sheet. Absent when the driver is old or could not
+   * tell, and an unknown value never counts as a sheet.
+   */
+  role?: WindowRole;
+  /** For a sheet: the native window number of the host window it belongs to. */
+  ownerWindowNumber?: number;
+}
+
+export type WindowRole = 'window' | 'sheet' | 'dialog';
+
+/** A window role the driver reported; anything else is unknown and ignored. */
+export function windowRole(value: unknown): WindowRole | undefined {
+  return value === 'window' || value === 'sheet' || value === 'dialog' ? value : undefined;
 }
 
 /**
@@ -310,6 +326,8 @@ function windowList(data: unknown): WindowInfo[] {
       (box.width as number) > 0 && (box.height as number) > 0
       ? { x: box.x as number, y: box.y as number, width: box.width as number, height: box.height as number }
       : undefined;
+    const role = windowRole(window.role);
+    const ownerWindowNumber = positiveInteger(window.owner_window_number ?? window.ownerWindowNumber);
     return {
       id: window.id,
       title: typeof window.title === 'string' ? window.title : '',
@@ -320,6 +338,8 @@ function windowList(data: unknown): WindowInfo[] {
       ...(typeof window.app === 'string' && window.app ? { bundleId: window.app } : {}),
       ...(typeof window.is_focused === 'boolean' ? { isFocused: window.is_focused } : {}),
       ...(typeof window.minimized === 'boolean' ? { minimized: window.minimized } : {}),
+      ...(role === undefined ? {} : { role }),
+      ...(ownerWindowNumber === undefined ? {} : { ownerWindowNumber }),
     };
   });
 }

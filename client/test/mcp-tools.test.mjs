@@ -254,3 +254,60 @@ test('the protocol exposes tools and turns a tool failure into an MCP result', a
   }, async () => ({}));
   assert.equal(notification, undefined);
 });
+
+test('s11: validate and dry-run count menu selections and confirmed point clicks, and block a stale confirmation', async t => {
+  const { options } = await state(t);
+  const { pointConfirmDigest } = await import('@cuekeeper/shared/flow-v2');
+  const scope = { kind: 'window', app: 'com.apple.TextEdit', windowKey: 'notes', windowTitle: 'QA Notes' };
+  const pointStep = { id: 'point', kind: 'click', scope, target: { kind: 'point', point: [120, 80] } };
+  const flow = {
+    version: 2, id: 'mcp-s11', name: 'MCP s11',
+    steps: [
+      { id: 'menu', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['File', 'Save'] },
+      pointStep,
+      { id: 'menu2', kind: 'menu_select', scope: { kind: 'app', app: 'com.apple.TextEdit' }, menuPath: ['Format', 'Bold'] },
+    ],
+  };
+  const validated = await callMcpTool('cuekeeper_validate_flow', { flow }, options);
+  assert.equal(validated.valid, true, JSON.stringify(validated));
+  assert.equal(validated.menuSelections, 2);
+  assert.equal(validated.pointClicks, 1);
+  assert.equal(validated.confirmedPointClicks, 0);
+
+  // Unconfirmed: the dry run blocks the point click and resolves the menu steps.
+  const blocked = await callMcpTool('cuekeeper_dry_run_flow', { flow }, options);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.menuSelections, 2);
+  assert.equal(blocked.confirmedPointClicks, 0);
+  assert.deepEqual(blocked.entries.map(entry => [entry.id, entry.kind, entry.status, entry.code]),
+    [['menu', 'menu_select', 'resolved', undefined], ['point', 'click', 'blocked', 'UNSAFE_POINT'],
+      ['menu2', 'menu_select', 'resolved', undefined]]);
+
+  // Confirmed with a matching digest: the dry run passes and counts it.
+  const confirmed = structuredClone(flow);
+  confirmed.steps[1].target.confirmed = {
+    by: 'operator', at: '2026-12-16T01:02:03.004Z', stepDigest: pointConfirmDigest(pointStep),
+  };
+  const passed = await callMcpTool('cuekeeper_dry_run_flow', { flow: confirmed }, options);
+  assert.equal(passed.status, 'passed', JSON.stringify(passed));
+  assert.equal(passed.confirmedPointClicks, 1);
+  assert.equal(passed.entries[1].status, 'resolved');
+  assert.match(passed.entries[1].message, /operator/);
+
+  // A forged or stale digest is still valid to validate, but the dry run blocks it.
+  const stale = structuredClone(confirmed);
+  stale.steps[1].target.confirmed.stepDigest = '0'.repeat(64);
+  const staleValid = await callMcpTool('cuekeeper_validate_flow', { flow: stale }, options);
+  assert.equal(staleValid.valid, true);
+  assert.equal(staleValid.confirmedPointClicks, 0);
+  const staleDry = await callMcpTool('cuekeeper_dry_run_flow', { flow: stale }, options);
+  assert.equal(staleDry.status, 'blocked');
+  assert.equal(staleDry.entries[1].code, 'UNSAFE_POINT');
+  assert.equal(staleDry.confirmedPointClicks, 0);
+
+  // A malformed menu_select (single level) is a validation error, not a crash.
+  const bad = structuredClone(flow);
+  bad.steps[0].menuPath = ['File'];
+  const invalid = await callMcpTool('cuekeeper_validate_flow', { flow: bad }, options);
+  assert.equal(invalid.valid, false);
+});
